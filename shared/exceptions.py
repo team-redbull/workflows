@@ -568,6 +568,27 @@ class InfraEnvAgentLabelsError(OrchestratorError):
     site in its labels is in no InfraEnv's. A label missing, or not one
     lowercase word of letters and digits, fails the run before anything is
     allocated; the message names each. A named install needs none of them.
+    Its `topology.kubernetes.io/zone`, when present, must be `az<N>` too
+    (it narrows the draw to that zone in server-scan).
+    """
+
+
+class AgentServiceConfigMissingError(OrchestratorError):
+    """WORKFLOW-RAISED. The MCE has no AgentServiceConfig `agent`.
+
+    The infrastructure operator deploys assisted-service and the image service
+    only from it, so no host could boot a discovery image or register an Agent
+    there. add-server-to-mce fails at once, before anything is allocated or made;
+    nothing to wait for — a person creates it.
+    """
+
+
+class AssistedServiceNotRunningError(OrchestratorError):
+    """WORKFLOW-RAISED. assisted-service or assisted-image-service had no Ready pod for 10 minutes.
+
+    add-server-to-mce waits for both, bounded, before anything is allocated or
+    made (a rollout restarts them in about a minute); past the deadline the run
+    fails naming each component and its pods' states. Nothing was held.
     """
 
 

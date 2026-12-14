@@ -48,6 +48,7 @@ from activities.cluster_upgrade.activities import read_hosted_cluster, sync_argo
 from activities.server_lifecycle.activities import (
     acquire_servers,
     allocate_server,
+    check_assisted_service,
     check_bmc_credentials,
     check_hosted_node,
     check_infra_env,
@@ -113,6 +114,7 @@ async def main() -> None:
         task_queue=_TASK_QUEUE,
         activities=[
             # add-server-to-mce (acquire_servers: runs recorded before allocate_server)
+            check_assisted_service,
             check_infra_env,
             allocate_server,
             acquire_servers,

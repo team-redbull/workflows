@@ -587,6 +587,55 @@ async def list_cluster_custom_objects(
     return await asyncio.to_thread(_list)
 
 
+async def read_cluster_custom_object(
+    *, group: str, version: str, plural: str, kind: str, name: str
+) -> dict[str, Any] | None:
+    """One CLUSTER-scoped custom resource, or None when it — or its type — does not exist.
+
+    The AgentServiceConfig check: a 404 is the answer "not there" whether the
+    object or the whole CRD (the Assisted Installer never installed) is missing,
+    and both mean the same to the caller. 403 stays classified.
+    """
+
+    def _read() -> dict[str, Any] | None:
+        _load_kube()
+        try:
+            return k8s_client.CustomObjectsApi().get_cluster_custom_object(
+                group=group, version=version, plural=plural, name=name,
+                _request_timeout=_REQUEST_TIMEOUT,
+            )
+        except k8s_client.ApiException as exc:
+            if exc.status == _NOT_FOUND:
+                return None
+            raise _classify(exc, "read", kind, name) from None
+
+    return await asyncio.to_thread(_read)
+
+
+async def list_pods(namespace: str, label_selector: str) -> list[dict[str, Any]]:
+    """The Pods of one namespace matching `label_selector`, as plain JSON dicts.
+
+    A namespace that does not exist lists nothing (the API answers 200 with no
+    items), which the caller reads as "no pod". 403 stays classified.
+    """
+
+    def _list() -> list[dict[str, Any]]:
+        _load_kube()
+        try:
+            response = k8s_client.CoreV1Api().list_namespaced_pod(
+                namespace=namespace, label_selector=label_selector,
+                _request_timeout=_REQUEST_TIMEOUT,
+            )
+        except k8s_client.ApiException as exc:
+            if exc.status == _NOT_FOUND:
+                return []
+            raise _classify(exc, "list", "Pod", f"{namespace} ({label_selector})") from None
+        sanitized = k8s_client.ApiClient().sanitize_for_serialization(response)
+        return list(sanitized.get("items") or []) if isinstance(sanitized, dict) else []
+
+    return await asyncio.to_thread(_list)
+
+
 async def read_secret_data(namespace: str, name: str) -> dict[str, str] | None:
     """One Secret's `data` (base64 values, as the API returns them), or None when absent.
 

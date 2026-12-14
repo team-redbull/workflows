@@ -362,9 +362,23 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   judges them, publish-infraenv-to-pxe-server needs none); a POOL draw judges them
   in `validating-infraenv` (`agent_label_problems`: each present and ONE lowercase
   `[a-z0-9]+` word) and fails `InfraEnvAgentLabelsError`, every label named,
-  before anything is allocated; a named install needs none. The zone label is NOT
-  filtered on: server-scan's allocation takes no zone yet (the convention's open
-  item 2). Gated on the KEY's presence, not a patch (§5(a)): a limb predating it,
+  before anything is allocated; a named install needs none. THE ZONE NARROWS A
+  POOL DRAW (2026-12-13, the user; the convention's §2 rule 1, server-scan's
+  PR #61 zone filter on `POST /servers/available`): an InfraEnv whose agentLabels
+  carry `topology.kubernetes.io/zone` — the convention's key, NOT a
+  `redbull.io/zone` (asked for first, settled on the convention's) — is judged
+  `az<N>` with the others (`pool_zone_problem`, the convention's
+  `zone_problem`, not server-scan's `az1`-`az3` list: a zone it does not know is
+  its 422, the permanent `ServerScanRequestInvalidError`, nothing locked) and sent
+  as `zone`; server-scan allocates only a server an admin put in that zone, one
+  with NO zone never matching, so a zoned InfraEnv draws nothing until its
+  servers are zoned there. No label (an unzoned InfraEnv, `c300-mtl`), a named
+  install and a VM send none. Gated `add-server-draws-by-zone`, asked LAZILY
+  (only for a pool draw on a zoned InfraEnv): every run recorded before draws
+  from every zone. The limb sends the key only when set (`exclude_none`):
+  server-scan's body forbids unknown fields, so a server-scan from before PR #61
+  answers a zoned draw 422 — deploy server-scan FIRST; a limb older than the
+  field drops it (draws from every zone). Gated on the KEY's presence, not a patch (§5(a)): a limb predating it,
   and every run recorded before, keep the InfraEnv name's FIRST THREE words
   (the operator, 2026-11-19: `c200-mtl-haifa-az1` → `^ocp-c200-mtl-haifa-`,
   `pool_prefix_from_name`, `_POOL_WORDS`) — the allocation's input is not
@@ -483,11 +497,26 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   child releases no lock from 2026-11-17; a child that still did, `lock_released`,
   is not released twice); when the child finds nothing on the MCE, or nothing
   was written, an IPMI mapping is unmapped and the lock released here. After the Agent (`_installed`) a cancel
-  undoes NOTHING: the server stays, the wait for server-scan just stops (the
+  undoes nothing ON THE MCE: the server stays, the wait for server-scan just stops (the
   operator's choice). Before any lock there is nothing to undo. The rollback
   never raises — a failing step is named in `progress.cancel_rollback` — and
   TERMINATE runs no code, so it never rolls back. Gated
   `add-server-rollback-on-cancel`: a run recorded before it stops as it did.
+  **EVERY CANCEL RELEASES THE SERVER-SCAN LOCK** (2026-12-14, the user: "every time i
+  send request to cancel the flow it release the lock from server scanner"; gated
+  `add-server-cancel-releases-every-lock`, asked lazily in the rollback, so every
+  recorded cancel replays as it ran). The four cases it used to leave to the TTL:
+  (1) a cancel DURING the allocation — `allocate_server` runs as a task of its own
+  (`asyncio.ensure_future` + `workflow.wait`, the create-vm child's pattern, §5), so the
+  rollback (phase `cancel-awaiting-allocation`) waits for server-scan's answer and
+  releases the server it locked, no settle needed; (2) AFTER THE AGENT — released at
+  once, the server staying installed (the user's choice over waiting for server-scan
+  to see it: another MCE's draw may meet the server in the ~5-15 min before
+  server-scan's agents job does), after the settle only when the day-long extension
+  (`holding-server`) may still be in flight; (3) remove-server-from-mce FAILING — its
+  leftovers named, released anyway; (4) its PXE cleanup failing — named (the host may
+  still boot this MCE's discovery image), released anyway. Only server-scan refusing
+  the release itself leaves a lock, said in `cancel_rollback`. Do not re-add a kept lock.
 - **An IPMI server boots from the NETWORK, so add-server-to-mce maps it on the
   site's PXE VM first.** IPMI (a UCS-managed `CISCO` blade; `boots_from_network`
   in `shared/bmc_address.py`) has no virtual media. After the install lock and
@@ -588,6 +617,29 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   early-bound InfraEnv (`spec.clusterRef`) is logged, not refused. The API
   defaults `namespace` to `inventory` — on the edge model only, so a recorded
   run's input never changes on replay.
+- **add-server-to-mce checks the MCE's ASSISTED INSTALLER before anything is
+  allocated or made** (2026-12-14, the user; `check_assisted_service`, phase
+  `checking-assisted-service`, right after `resolving-vlan`, so bare metal and the
+  VM branch alike; gated `add-server-assisted-service-precheck`). Observe-only, on
+  the MCE's queue: the cluster-scoped AgentServiceConfig `agent` (the one name the
+  infrastructure operator reconciles; absent, or its CRD absent, =
+  `AgentServiceConfigMissingError` at once — nothing deploys the Installer without
+  it) and a READY pod (Running, Ready condition, not terminating) of BOTH
+  `app=assisted-service` and `app=assisted-image-service` in
+  `ASSISTED_SERVICE_NAMESPACE` (default `multicluster-engine`; the user chose both
+  components). A component down is WAITED FOR, bounded (the user's choice of three):
+  15 s workflow polls for 10 min (`_ASSISTED_SERVICE_*`, the `publishing-pxe-boot`
+  precedent), then `AssistedServiceNotRunningError` naming each pod and its state.
+  Both WORKFLOW-RAISED; nothing is held yet, so nothing is undone. The rule is
+  `activities/server_lifecycle/assisted_service.py` (pure); the chart adds a
+  ClusterRole (`get` agentserviceconfigs, `resourceNames: [agent]`) and a Role
+  (`list` pods in `assistedService.namespace`) under `rbac.create`. Deploy order:
+  the CHART before the image (the new image on the old RBAC answers 403,
+  `BmhPrerequisiteMissingError`, permanent — every install fails at once); the
+  brain before the limb leaves runs waiting at `checking-assisted-service`
+  ("not registered", retried) until each MCE's worker is new.
+  redbull-platform's own `server-lifecycle-worker` chart is not synced from here:
+  it needs the same RBAC by hand.
 - **An MCE name is accepted with or without its `ocp4-` prefix, and always used
   WITH it** (`shared/cluster_names.canonical_mce_cluster`). Applied on the
   server-lifecycle API's request models and to the worker's `MCE_CLUSTER`
@@ -1325,8 +1377,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     string, now `ocp-<flavor>-kv<cpu>-<site>-<serial>`. add-server-to-mce's pool match holds for
     it again: since 2026-11-22 it draws `^ocp-<flavor>-<size>-<site>-` from the InfraEnv's
     agentLabels (the server-scan bullet), which for a KubeVirt InfraEnv labelled
-    `redbull.io/size: kv<cpu>` is exactly this VM's prefix; the zone is not filtered on yet (the
-    convention's open item 2). Its InfraEnv-name fallback (the first three words, 2026-11-19, for a
+    `redbull.io/size: kv<cpu>` is exactly this VM's prefix; a pool draw is narrowed to the
+    InfraEnv's zone since 2026-12-13 (the server-scan bullet). Its InfraEnv-name fallback (the first three words, 2026-11-19, for a
     limb predating the labels) matches no VM: under the convention the name has no site. The
     KubeVirt branch (2026-11-25, its own bullet below) draws no pool anyway: the install puts
     exactly the VM it had made in.

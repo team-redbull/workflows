@@ -34,6 +34,8 @@ from shared.models.server_lifecycle import (
     AgentReleaseRequest,
     AgentState,
     AllocateServerRequest,
+    AssistedServiceCheckRequest,
+    AssistedServiceState,
     BmcCredentialsCheck,
     BmcSecretRef,
     BmhRef,
@@ -323,6 +325,22 @@ async def delete_bmc_secret(ref: BmcSecretRef) -> bool:
     gone itself: metal3 hands it to the garbage collector with the host. It is
     deleted explicitly when it outlives the host, so no BMC credential is left
     behind.
+    """
+    ...
+
+
+@activity.defn
+async def check_assisted_service(request: AssistedServiceCheckRequest) -> AssistedServiceState:
+    """Whether the Assisted Installer on THIS MCE can take a host — observe-only, before any draw.
+
+    Reads the cluster-scoped AgentServiceConfig `agent` (absent, or its CRD
+    absent = `agent_service_config` False) and the pods of assisted-service and
+    assisted-image-service (by their `app` label, in ASSISTED_SERVICE_NAMESPACE),
+    reporting each component with no Ready pod in `not_ready`. Never raises on
+    what it finds — the workflow fails a missing config at once and waits,
+    bounded, for a component that is down. Raises only the cluster read's
+    BmhPrerequisiteMissingError (403: no `get` on agentserviceconfigs or `list`
+    on pods in that namespace — a chart older than the check).
     """
     ...
 

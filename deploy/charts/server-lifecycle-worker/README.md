@@ -504,6 +504,19 @@ With it, a **Role in `argo.namespace`** (default `openshift-gitops`):
 |---|---|---|
 | `argoproj.io` applications | get, patch | update-nodepool syncs the cluster's Application to exactly its day1 commit: read it, then patch its `operation` |
 
+Always rendered with `rbac.create` (since 2026-12-14), for add-server-to-mce's
+check of the Assisted Installer before anything is allocated
+(`check_assisted_service`, phase `checking-assisted-service`) — a ClusterRole
+and a Role in `assistedService.namespace` (default `multicluster-engine`):
+
+| group / resource | verbs | why |
+|---|---|---|
+| `agent-install.openshift.io` agentserviceconfigs, name `agent` only | get | the cluster-scoped config the infrastructure operator deploys the Installer from; absent = the run fails at once |
+| `""` pods, in `assistedService.namespace` | list | a Ready pod of `app=assisted-service` and of `app=assisted-image-service`; none = the run waits up to 10 min, then fails |
+
+Ship this chart BEFORE the image: the new image on the old RBAC answers 403
+(`BmhPrerequisiteMissingError`), which fails every install at its first step.
+
 They are cluster-wide because a hosted cluster's Machines live in its
 control-plane namespace (`<hc-ns>-<hc>`) and its kubeconfig in the
 HostedCluster's own, neither of which is an InfraEnv namespace or named in
@@ -588,6 +601,7 @@ temporal task-queue describe \
 | `day1.repoUrl` | | update-nodepool's day1 repo, `https://`; empty = update-nodepool refused on this MCE |
 | `day1.validateCommand` | | Run in the clone before the replicas push |
 | `day1.tokenSecret.name` / `.key` | | An existing Secret holding `DAY1_GIT_TOKEN`, instead of the credentials Secret |
+| `assistedService.namespace` | | Where assisted-service and assisted-image-service run (`multicluster-engine`): the pods add-server-to-mce checks before it allocates |
 | `argo.namespace` / `argo.valuesRef` | | Where the hosted clusters' Applications live (`openshift-gitops`), and their day1 source's `ref` (`values`) |
 | `rbac.targetNamespaces` | | InfraEnv namespaces the worker may write to |
 | `rbac.hostedClusters` | | The hosted-cluster ClusterRole (Machines, AgentMachines, HostedClusters, NodePools, Secrets get) and the Argo CD Role; default `true` |

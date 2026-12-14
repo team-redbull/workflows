@@ -86,6 +86,15 @@ day1:
     name: ""
     key: DAY1_GIT_TOKEN
 
+# The Assisted Installer on THIS MCE. add-server-to-mce checks, before it
+# allocates a server or has a VM made, that the cluster-scoped AgentServiceConfig
+# `agent` exists and that assisted-service and assisted-image-service each have
+# a Ready pod in this namespace (where the infrastructure operator deploys them:
+# MCE's own). rbac.yaml grants get on agentserviceconfigs (a ClusterRole) and
+# list on pods HERE only.
+assistedService:
+  namespace: multicluster-engine
+
 # Argo CD on THIS MCE, for update-nodepool's sync of the cluster's Application:
 # the namespace the hcAppset renders the Applications in (rbac.yaml grants
 # get/patch on Applications there), and the `ref` of their day1 values source.

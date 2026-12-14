@@ -211,10 +211,16 @@ class AllocateServerRequest(BaseModel):
     `max_health` is the worst acceptable tier (HEALTHY: that tier only);
     server-scan also requires its network category Healthy whatever this
     says. `min_nic_macs` 2: a bond needs two MACs read.
+
+    `zone` (`az<N>`) narrows a pool draw to servers an admin put in that zone
+    in server-scan — a server with no zone never matches (server-scan PR #61).
+    None = any zone, and the key is then NOT sent: server-scan's body forbids
+    unknown fields, so one from before the filter refuses it with a 422.
     """
 
     pattern: str | None = None
     name: str | None = None
+    zone: str | None = None
     max_health: str = "HEALTHY"
     min_nic_macs: int = Field(default=2, ge=0, le=16)
     holder: str = Field(min_length=1, max_length=64)
@@ -545,6 +551,31 @@ class InfraEnvState(BaseModel):
     # from three of them. Always emitted, so a workflow can tell this limb from
     # one predating the field (`"agent_labels" in model_fields_set`).
     agent_labels: dict[str, str] = Field(default_factory=dict)
+
+
+class AssistedServiceCheckRequest(BaseModel):
+    """check_assisted_service: which install asks — carried for the worker's log."""
+
+    infra_env: str = Field(min_length=1)
+    namespace: str = Field(min_length=1)
+
+
+class AssistedServiceState(BaseModel):
+    """The Assisted Installer on this MCE, as read — observe-only, never raised on.
+
+    `agent_service_config`: the AgentServiceConfig `agent` exists (the only name
+    the infrastructure operator reconciles; without it nothing deploys
+    assisted-service and no host can register). `not_ready`: one line per
+    component (`assisted-service`, `assisted-image-service`) with NO Ready pod in
+    `pods_namespace`, naming each pod found and its state; empty = both up.
+    The workflow judges it: a missing config fails at once, a component down is
+    waited for, bounded.
+    """
+
+    agent_service_config: bool
+    pods_namespace: str
+    not_ready: list[str] = Field(default_factory=list)
+    ready: list[str] = Field(default_factory=list)
 
 
 class KubevirtBmcConfigRequest(BaseModel):

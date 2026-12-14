@@ -64,6 +64,7 @@ from temporalio.worker import Replayer
 from shared.consts import ADD_SERVER_TO_MCE_WORKFLOW_QUEUE
 from shared.exceptions import (
     AgentNeverAppearedError,
+    AgentServiceConfigMissingError,
     BmcCredentialsMissingError,
     BmhConflictError,
     BmhDeletionTimeoutError,
@@ -79,6 +80,7 @@ from shared.models.server_lifecycle import (
     ServerLockRecord,
 )
 from tests.test_add_server_to_mce_workflow import (
+    AGENT_LABELS,
     INPUT,
     SERVER_NAME,
     _application_error,
@@ -286,6 +288,26 @@ SCENARIOS: dict[str, Callable[[], Scenario]] = {
             "no_bmc_login": {standalone_ipmi_server().name},
         },
         fails_with=BmcCredentialsMissingError.__name__,
+    ),
+    # Since 2026-12-13 (`add-server-draws-by-zone`) a pool draw on an InfraEnv
+    # labelled `topology.kubernetes.io/zone` asks server-scan for that zone only
+    # (every golden above, zoned labels included, draws from every zone) ...
+    "zoned-pool-install": lambda: Scenario(),
+    # ... and a zone label that is no `az<N>` fails before the draw.
+    "infraenv-zone-not-a-zone": lambda: Scenario(
+        mocks={"agent_labels": {**AGENT_LABELS, "topology.kubernetes.io/zone": "zone-a"}},
+        fails_with=InfraEnvAgentLabelsError.__name__,
+    ),
+    # Since 2026-12-14 (`add-server-assisted-service-precheck`) the MCE's
+    # Assisted Installer is checked before anything: an image service coming
+    # up is waited for (15 s polls) ...
+    "assisted-service-waited-for": lambda: Scenario(
+        mocks={"assisted_ready_after_polls": 3},
+    ),
+    # ... and no AgentServiceConfig fails the run at once.
+    "no-agentserviceconfig": lambda: Scenario(
+        mocks={"assisted_config_missing": True},
+        fails_with=AgentServiceConfigMissingError.__name__,
     ),
 }
 

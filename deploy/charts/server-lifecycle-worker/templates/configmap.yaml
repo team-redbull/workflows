@@ -33,5 +33,6 @@ data:
   {{- with .Values.day1.validateCommand }}
   DAY1_VALIDATE_COMMAND: {{ . | quote }}
   {{- end }}
+  ASSISTED_SERVICE_NAMESPACE: {{ .Values.assistedService.namespace | quote }}
   ARGO_NAMESPACE: {{ .Values.argo.namespace | quote }}
   ARGO_VALUES_REF: {{ .Values.argo.valuesRef | quote }}

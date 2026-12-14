@@ -84,7 +84,7 @@
         <thead><tr><th></th><th><code>server_names</code> omitted</th><th><code>server_names</code> given</th></tr></thead>
         <tbody>
           <tr><td class="k">reads as</td><td class="muted"><em>&ldquo;fill this InfraEnv&rdquo;</em></td><td class="muted"><em>&ldquo;install this machine&rdquo;</em></td></tr>
-          <tr><td class="k">server-scan allocation</td><td class="muted"><code>POST /servers/available {"pattern": "^ocp-&lt;flavor&gt;-&lt;size&gt;-&lt;site&gt;-", …}</code>, from the InfraEnv&rsquo;s <code>agentLabels</code></td><td class="muted"><code>POST /servers/available {"name": "&lt;server&gt;", …}</code></td></tr>
+          <tr><td class="k">server-scan allocation</td><td class="muted"><code>POST /servers/available {"pattern": "^ocp-&lt;flavor&gt;-&lt;size&gt;-&lt;site&gt;-", "zone": "&lt;zone&gt;", …}</code>, from the InfraEnv&rsquo;s <code>agentLabels</code> (<code>zone</code> only when it has one)</td><td class="muted"><code>POST /servers/available {"name": "&lt;server&gt;", …}</code></td></tr>
           <tr><td class="k">servers per run</td><td class="muted">one &mdash; server-scan picks it, locks it for the run and live-checks it</td><td class="muted">one &mdash; that one</td></tr>
           <tr><td class="k">already has a BareMetalHost</td><td class="muted">its lock <b>given back</b>, the run fails</td><td class="muted"><b>converged</b> &mdash; that is the point</td></tr>
           <tr><td class="k">workflow id</td><td class="muted"><code>add-server-to-mce-&lt;mce&gt;_&lt;infraEnv&gt;_&lt;slot&gt;</code>, the first free slot</td><td class="muted"><code>add-server-to-mce-&lt;mce&gt;_&lt;server&gt;</code></td></tr>
@@ -106,7 +106,7 @@
         expected state rather than a reason to give the server back.</p>
       </div>
       <div class="panel">
-        <h3>The pool: the InfraEnv&rsquo;s flavor, size and site labels</h3>
+        <h3>The pool: the InfraEnv&rsquo;s flavor, size, site and zone labels</h3>
         <p>Under the naming convention (since 2026-11-22) a server is named
         <code>ocp-&lt;flavor&gt;-&lt;size&gt;-&lt;site&gt;-&lt;serial&gt;</code> and an InfraEnv
         <code>&lt;flavor&gt;-&lt;size&gt;-&lt;zone&gt;</code>, so the InfraEnv&rsquo;s name no longer says
@@ -119,17 +119,27 @@ spec:
     redbull.io/flavor: c200
     redbull.io/size: mtl
     redbull.io/site: five
-    topology.kubernetes.io/zone: az1   # not part of the query</code></pre>
-        <p>draws from <code>^ocp-c200-mtl-five-</code>. The trailing <code>-</code> is load-bearing
-        (the operator, 2026-11-17): the site must end where the server&rsquo;s next word begins, so
-        <code>five</code> never draws a server of <code>five2</code>. Each of the three must be present and
-        one lowercase word of letters and digits, or the run fails before anything is allocated
-        (<code>InfraEnvAgentLabelsError</code>, naming each label). A named install needs none of them.</p>
+    topology.kubernetes.io/zone: az1   # sent as server-scan's zone filter</code></pre>
+        <p>draws from <code>^ocp-c200-mtl-five-</code> <b>in zone <code>az1</code></b>. The trailing
+        <code>-</code> is load-bearing (the operator, 2026-11-17): the site must end where the
+        server&rsquo;s next word begins, so <code>five</code> never draws a server of <code>five2</code>.
+        Each of the three must be present and one lowercase word of letters and digits, or the run fails
+        before anything is allocated (<code>InfraEnvAgentLabelsError</code>, naming each label). A named
+        install needs none of them.</p>
+        <p>The zone (since 2026-12-13; the naming convention&rsquo;s &sect;2 rule 1): when the InfraEnv
+        carries <code>topology.kubernetes.io/zone</code>, the allocation sends it as
+        <code>"zone"</code>, and server-scan hands out only a server an admin put in that zone &mdash;
+        <b>a server with no zone in server-scan never matches</b>, so a zoned InfraEnv draws nothing
+        until its servers are zoned there (<code>ServerNotAvailableError</code>). The value must be
+        <code>az&lt;N&gt;</code> or the run fails before the draw (<code>InfraEnvAgentLabelsError</code>);
+        one server-scan does not know (it accepts <code>az1</code>&ndash;<code>az3</code> today) is its 422,
+        <code>ServerScanRequestInvalidError</code>, nothing locked. An InfraEnv with no zone label
+        (an unzoned one, <code>c300-mtl</code>) draws from every zone, as does a named install.</p>
         <p class="note">A <code>server-lifecycle-worker</code> older than this rule reports no labels; a
         run against it, and every run started before it, still draws from the InfraEnv name&rsquo;s
         first three words (<code>c200-mtl-haifa-az1</code> &rarr; <code>^ocp-c200-mtl-haifa-</code>).
-        The zone is not filtered on yet: drawing only servers whose zone in server-scan matches the
-        InfraEnv&rsquo;s waits on server-scan&rsquo;s allocation taking a zone.</p>
+        A run started before the zone rule draws from every zone; a worker older than it drops the
+        zone and does the same.</p>
       </div>
     </div>
   </section>
@@ -227,7 +237,9 @@ spec:
       <table>
         <thead><tr><th>Situation</th><th>What the run does</th><th>Where the lock ends up</th></tr></thead>
         <tbody>
-          <tr><td>The InfraEnv is not on the MCE, or (a pool draw) its <code>agentLabels</code> lack a flavor, size or site that can name a server</td><td class="muted">Fails at once, before the draw: <code>InfraEnvNotFoundError</code> / <code>InfraEnvAgentLabelsError</code> naming each label</td><td class="muted">never taken</td></tr>
+          <tr><td>The MCE has no AgentServiceConfig <code>agent</code></td><td class="muted">Fails at once, before anything: <code>AgentServiceConfigMissingError</code></td><td class="muted">never taken</td></tr>
+          <tr><td>assisted-service or assisted-image-service has no Ready pod</td><td class="muted">Waits, re-reading every 15 s; still down after 10 min, fails <code>AssistedServiceNotRunningError</code> naming each component&rsquo;s pods and states</td><td class="muted">never taken</td></tr>
+          <tr><td>The InfraEnv is not on the MCE, or (a pool draw) its <code>agentLabels</code> lack a flavor, size or site that can name a server, or carry a zone that is no <code>az&lt;N&gt;</code></td><td class="muted">Fails at once, before the draw: <code>InfraEnvNotFoundError</code> / <code>InfraEnvAgentLabelsError</code> naming each label</td><td class="muted">never taken</td></tr>
           <tr><td>server-scan has nothing to allocate &mdash; nothing healthy, all claimed or locked, every candidate failing its live check</td><td class="muted">Fails at once, <code>ServerNotAvailableError</code> with server-scan&rsquo;s reasons</td><td class="muted">never taken</td></tr>
           <tr><td>The allocated server fails a check</td><td class="muted">Gives it back and fails, saying which check</td><td class="muted">released at once</td></tr>
           <tr><td>The Agent appears</td><td class="muted">Installed; then waits (up to 24 h, server-scan read every 5 min) for server-scan to show it <code>INSTALLED_TO_INVENTORY</code> / <code>INSTALLED</code>, and completes</td><td class="muted">held 24 h, then <b>released</b> as soon as server-scan shows it installed (<code>lock_released: true</code>)</td></tr>
@@ -236,11 +248,11 @@ spec:
           <tr><td>No Agent within 1 h</td><td class="muted">Deletes the server&rsquo;s resources and waits for metal3 to let the BareMetalHost go, puts it <b>in maintenance</b> in server-scan (so no run draws it again until someone ends that), then fails (<code>AgentNeverAppearedError</code>)</td><td class="muted">released once it is in maintenance; <b>kept</b> to expire (2 h) if server-scan refuses the maintenance</td></tr>
           <tr><td>metal3 has not let the deleted BareMetalHost go 15 min into a rollback (usually a BMC it cannot reach)</td><td class="muted">Fails (<code>BmhDeletionTimeoutError</code>) with nothing after the delete &mdash; no PXE unmap, no maintenance; the BareMetalHost stays <code>Deleting</code>, its finalizer left to metal3</td><td class="muted">kept, expires on its own (2 h)</td></tr>
           <tr><td>The lock lapsed mid-install and another run took the machine</td><td class="muted">Deletes <em>its own</em> resources, then fails (<code>ServerReservedError</code>)</td><td class="muted">the other run&rsquo;s, untouched</td></tr>
-          <tr><td>An operator cancels it while server-scan is still allocating</td><td class="muted">Ends CANCELED; it never learns which server server-scan may still lock for it</td><td class="muted">that one expires on its own (2 h)</td></tr>
+          <tr><td>An operator cancels it while server-scan is still allocating</td><td class="muted">Waits for the allocation&rsquo;s answer (<code>cancel-awaiting-allocation</code>), then ends CANCELED</td><td class="muted"><b>released</b>: the server server-scan locked for it (since 2026-12-14)</td></tr>
           <tr><td>The allocation&rsquo;s answer is lost and it is retried (a worker died mid-call)</td><td class="muted">The retry is allocated <em>another</em> server: server-scan matches a lock to the request that took it</td><td class="muted">the first one expires on its own (2 h)</td></tr>
           <tr><td>The run crashes or fails while creating resources (e.g. <code>BmhConflictError</code>)</td><td class="muted">Stops; resources are <b>left</b> on the MCE</td><td class="muted">expires after 2 h; a re-run of the same named install extends it</td></tr>
-          <tr><td>An operator <b>cancels</b> the run before the Agent</td><td class="muted"><b>Rolls back</b> the server being installed (since 2026-11-09), then ends CANCELED: waits 2 min for a call already sent to land, then &mdash; anything written on the MCE &mdash; runs <b>remove-server-from-mce</b> for it (BareMetalHost and NMStateConfig deleted and waited on until metal3 powers the host off, any Agent deleted, PXE MACs cleared, verified); nothing written &mdash; removes an IPMI PXE mapping itself. <code>progress.cancel_rollback</code> says what was done</td><td class="muted">released here, after remove-server-from-mce when it ran (which releases no lock since 2026-11-17); kept to expiry when its PXE cleanup failed</td></tr>
-          <tr><td>An operator cancels it after the Agent (waiting for server-scan)</td><td class="muted">Stops waiting, ends CANCELED; the server <b>stays installed</b></td><td class="muted">kept, expires on its own</td></tr>
+          <tr><td>An operator <b>cancels</b> the run before the Agent</td><td class="muted"><b>Rolls back</b> the server being installed (since 2026-11-09), then ends CANCELED: waits 2 min for a call already sent to land, then &mdash; anything written on the MCE &mdash; runs <b>remove-server-from-mce</b> for it (BareMetalHost and NMStateConfig deleted and waited on until metal3 powers the host off, any Agent deleted, PXE MACs cleared, verified); nothing written &mdash; removes an IPMI PXE mapping itself. <code>progress.cancel_rollback</code> says what was done</td><td class="muted">released here, after remove-server-from-mce when it ran (which releases no lock since 2026-11-17) &mdash; since 2026-12-14 also when its PXE cleanup or the removal itself failed, named in <code>cancel_rollback</code></td></tr>
+          <tr><td>An operator cancels it after the Agent (holding the lock, or waiting for server-scan)</td><td class="muted">Stops waiting, ends CANCELED; the server <b>stays installed</b></td><td class="muted"><b>released</b> at once (since 2026-12-14; after the 2-min settle when the day-long extension was in flight). Server-scan may list the server AVAILABLE to another MCE for ~5&ndash;15 min, until its agents job sees it</td></tr>
           <tr><td>An operator <b>terminates</b> the run</td><td class="muted">Stops at once, no code runs: <b>nothing is rolled back</b>, resources are left. Use Cancel to roll back</td><td class="muted">expires on its own</td></tr>
           <tr><td>No worker is running in that MCE</td><td class="muted">Waits; the <code>progress</code> query names the unserved queue</td><td class="muted">&mdash;</td></tr>
           <tr><td>The server-scan token lacks the admin role</td><td class="muted">Fails at the allocation (a write: it locks), <code>ServerScanAuthError</code></td><td class="muted">never taken</td></tr>
@@ -312,6 +324,36 @@ spec:
         </div>
       </div>
 
+      <!-- 1b -->
+      <div class="step">
+        <div class="marker">1b</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>check_assisted_service</h3>
+            <span class="phase">phase <b>checking-assisted-service</b></span>
+          </div>
+          <p>Before any server is allocated or VM made (since 2026-12-14): can the MCE&rsquo;s
+          <b>Assisted Installer</b> take a host? The cluster-scoped <code>AgentServiceConfig</code>
+          <code>agent</code> must exist &mdash; the infrastructure operator deploys the Installer only
+          from it &mdash; and <code>assisted-service</code> (registers the Agent) and
+          <code>assisted-image-service</code> (serves the discovery image) must each have a
+          <b>Ready</b> pod, found by their <code>app</code> label in
+          <code>ASSISTED_SERVICE_NAMESPACE</code> (<code>multicluster-engine</code>). Without them a host
+          would boot into nothing and the run would wait its whole hour for an Agent.</p>
+          <div class="calls">
+            <div class="call sm"><span class="verb">GET</span><span class="path">agentserviceconfigs/agent <em>&middot; cluster-scoped</em></span></div>
+            <div class="call sm"><span class="verb">LIST</span><span class="path">pods ?labelSelector=app=assisted-service | app=assisted-image-service <em>&middot; in the Installer&rsquo;s namespace</em></span></div>
+          </div>
+          <p class="note">No AgentServiceConfig &rarr; <code>AgentServiceConfigMissingError</code> at once
+          (nothing to wait for). A component with no Ready pod is read again every 15 s &mdash; a
+          rollout restarts it in about a minute &mdash; and still down at <b>10 min</b> &rarr;
+          <code>AssistedServiceNotRunningError</code>, naming each pod and its state
+          (<code>Pending, ImagePullBackOff</code>, <code>Running, CrashLoopBackOff</code>&hellip;). Nothing
+          is held yet, so nothing is undone. Observe-only; a worker on a chart without the new RBAC
+          answers 403 (<code>BmhPrerequisiteMissingError</code>). A run started before it skips it.</p>
+        </div>
+      </div>
+
       <!-- 2 -->
       <div class="step">
         <div class="marker">2</div>
@@ -328,7 +370,7 @@ spec:
           five. So the server that comes back is already the run&rsquo;s, and freshness is server-scan&rsquo;s
           problem rather than ours.</p>
           <div class="calls">
-            <div class="call sm"><span class="verb">POST</span><span class="path">/servers/available {pattern | name, max_health, min_nic_macs: 2, holder, workflow_id, mce_cluster, infra_env, namespace, ttl_seconds: 7200}</span></div>
+            <div class="call sm"><span class="verb">POST</span><span class="path">/servers/available {pattern [+ zone] | name, max_health, min_nic_macs: 2, holder, workflow_id, mce_cluster, infra_env, namespace, ttl_seconds: 7200}</span></div>
           </div>
           <p class="note"><code>max_health</code> is the request&rsquo;s, <code>HEALTHY</code> unless it said
           otherwise (the operator, 2026-11-26): the worst tier accepted, every better one with it, and
@@ -346,7 +388,8 @@ spec:
           server-scan&rsquo;s worst (five live checks), so the activity heartbeats and allows 30.</p>
           <p class="note"><b>Not idempotent</b>: server-scan matches a lock to the request that took it, so a
           retry after a lost answer is allocated <em>another</em> server, and the first frees itself at its
-          2 h TTL; a cancel during the call leaves the same. A run started before 2026-11-17 still asks
+          2 h TTL. A cancel during the call does not: the allocation runs off the cancel, and the
+          rollback waits for its answer and releases that server (since 2026-12-14). A run started before 2026-11-17 still asks
           <code>GET /servers/available</code> (stored data, unlocked) for several candidates, as it did.</p>
         </div>
       </div>
@@ -1107,7 +1150,7 @@ spec:
       <table>
         <thead><tr><th>Field</th><th>Type</th><th>Rules</th><th>What it&rsquo;s for</th></tr></thead>
         <tbody>
-          <tr><td class="k">infra_env</td><td class="k">str</td><td class="muted">required, non-empty</td><td class="muted">The InfraEnv to fill. Labels both resources, <b>and</b> its flavor, size and site <code>agentLabels</code> are a pool draw&rsquo;s server query (<code>c200</code>, <code>mtl</code>, <code>five</code> &rarr; <code>^ocp-c200-mtl-five-</code>). Must already exist, in <code>namespace</code>.</td></tr>
+          <tr><td class="k">infra_env</td><td class="k">str</td><td class="muted">required, non-empty</td><td class="muted">The InfraEnv to fill. Labels both resources, <b>and</b> its flavor, size and site <code>agentLabels</code> are a pool draw&rsquo;s server query (<code>c200</code>, <code>mtl</code>, <code>five</code> &rarr; <code>^ocp-c200-mtl-five-</code>), and its <code>topology.kubernetes.io/zone</code>, when set, the draw&rsquo;s zone. Must already exist, in <code>namespace</code>.</td></tr>
           <tr><td class="k">mce_cluster</td><td class="k">str</td><td class="muted">required, non-empty</td><td class="muted">Which MCE. Selects the <code>INVENTORY</code> segment the VLAN comes from <b>and</b> the activity queue the cluster writes go to.</td></tr>
           <tr><td class="k">namespace</td><td class="k">str</td><td class="muted">non-empty, default <code>inventory</code></td><td class="muted">Where the three resources go. Must be the InfraEnv&rsquo;s own namespace.</td></tr>
           <tr><td class="k">server_names</td><td class="k">str | list | null</td><td class="muted">default <code>null</code>; a list is 1&ndash;20 names, each once</td><td class="muted">Install these machines instead of letting the pool pick: one name, or a list &mdash; one run per name. Turns the already-installed refusal off; changes the workflow id.</td></tr>
@@ -1134,7 +1177,8 @@ spec:
         <tbody>
           <tr><td class="k">pending</td><td class="muted">Run accepted, nothing read yet</td><td class="muted">instant</td></tr>
           <tr><td class="k">resolving-vlan</td><td class="muted">Reading the MCE&rsquo;s <code>INVENTORY</code> segment from the Segments Manager</td><td class="muted">instant</td></tr>
-          <tr><td class="k">validating-infraenv</td><td class="muted">Reading the InfraEnv on the MCE: it must exist and, for a pool draw, its <code>agentLabels</code> name the servers to ask for</td><td class="muted">instant</td></tr>
+          <tr><td class="k">checking-assisted-service</td><td class="muted">The MCE&rsquo;s AgentServiceConfig <code>agent</code> exists, and assisted-service and assisted-image-service each have a Ready pod &mdash; <b>bounded, &le; 10 min</b> (15 s polls), else <code>AssistedServiceNotRunningError</code>; no config fails at once</td><td class="muted">instant</td></tr>
+          <tr><td class="k">validating-infraenv</td><td class="muted">Reading the InfraEnv on the MCE: it must exist and, for a pool draw, its <code>agentLabels</code> name the servers to ask for (and its zone, when it has one)</td><td class="muted">instant</td></tr>
           <tr><td class="k">checking-kubevirt-bmc</td><td class="muted"><a href="#kubevirt">A VM InfraEnv</a> only: asking this MCE&rsquo;s worker for the kubevirt-redfish host pattern and that its Redfish user is set, before any VM is made</td><td class="muted">instant</td></tr>
           <tr><td class="k">creating-vm</td><td class="muted">A VM InfraEnv only: create-vm, as this run&rsquo;s child, making ONE VM on a KV cluster of the zone (instead of every server-scan phase)</td><td class="muted">~30 s&ndash;1 min; up to ~45 min when the zone&rsquo;s lock is contended or clusters do not answer</td></tr>
           <tr><td class="k">deleting-vm</td><td class="muted">A VM InfraEnv only: the run will not end with an Agent, its host is out of the MCE, and its VM is deleted on its KV cluster &mdash; no deadline, on a failure or a cancel</td><td class="muted">seconds</td></tr>
@@ -1167,11 +1211,13 @@ spec:
           <tr><td class="k">MCE_CLUSTER</td><td class="muted"><code>server-lifecycle-config</code></td><td class="muted"><b>Required, no default.</b> Names the queue this worker polls, so it must equal callers&rsquo; <code>mce_cluster</code>.</td></tr>
           <tr><td class="k">SERVER_SCAN_URL</td><td class="muted"><code>server-lifecycle-config</code></td><td class="muted">Inventory API base, <b>including</b> <code>/api/v1</code>.</td></tr>
           <tr><td class="k">SERVER_SCAN_API_TOKEN</td><td class="muted"><code>server-lifecycle-credentials</code></td><td class="muted">An <b>admin</b> token &mdash; the install lock is taken and released, and a server with no Agent put in maintenance, through server-scan&rsquo;s mutation endpoints, and a viewer token fails every run with <code>ServerScanAuthError</code>. May be empty where server-scan runs with auth disabled.</td></tr>
+          <tr><td class="k">ASSISTED_SERVICE_NAMESPACE</td><td class="muted"><code>server-lifecycle-config</code>, from the chart&rsquo;s <code>assistedService.namespace</code></td><td class="muted"><b>Optional</b>, default <code>multicluster-engine</code>: where assisted-service and assisted-image-service run, whose Ready pods the run checks before it allocates.</td></tr>
           <tr><td class="k">KUBEVIRT_BMC_HOST_TEMPLATE</td><td class="muted"><code>server-lifecycle-config</code></td><td class="muted"><b>Optional</b>; only <a href="#kubevirt">a VM InfraEnv</a> needs it. The kubevirt-redfish Route host of a KV cluster: <code>host[:port]</code>, no scheme, no path, naming <code>{kv_cluster}</code> (the cluster&rsquo;s day1 file name) and nothing else in braces. Another shape stops the worker at start.</td></tr>
           <tr><td class="k">KUBEVIRT_BMC_USERNAME / _PASSWORD</td><td class="muted"><code>server-lifecycle-credentials</code></td><td class="muted"><b>Optional</b>; the kubevirt-redfish user, the same on every KV cluster. Without the template or the pair a VM install fails at its first step, <code>KubevirtBmcNotConfiguredError</code>, before any VM is made.</td></tr>
           <tr><td class="k">{HP,DELL,CISCO,INTERSIGHT}_BMC_USERNAME / _PASSWORD</td><td class="muted"><code>server-lifecycle-credentials</code></td><td class="muted">What Ironic uses to drive the BMC. server-scan never holds these. A vendor with no pair fails its run with <code>BmcCredentialsMissingError</code>.</td></tr>
           <tr><td class="k">STANDALONE_BMC_CREDENTIALS_DIR</td><td class="muted"><code>server-lifecycle-config</code>, set by the chart&rsquo;s <code>standaloneBmc.credentialsSecret</code></td><td class="muted">Where a SEPARATE Secret of STANDALONE servers&rsquo; own logins is mounted as files: <code>&lt;server&gt;.username</code> / <code>&lt;server&gt;.password</code>, the name lowercased. Read on every install, so a server&rsquo;s entry added to the Secret needs no rollout. Empty: no STANDALONE install on this MCE. The MCE must reach the BMC on UDP 623, and its site needs a <code>PXE_MAP_URLS</code> entry.</td></tr>
           <tr><td class="k">RBAC</td><td class="muted">the chart&rsquo;s Role</td><td class="muted">Namespace-scoped. <code>get</code>,<code>create</code>,<code>delete</code> on <code>secrets</code>; <code>get</code>,<code>create</code>,<code>delete</code>,<code>patch</code> on <code>metal3.io/baremetalhosts</code>; <code>get</code>,<code>create</code>,<code>delete</code> on <code>agent-install.openshift.io/nmstateconfigs</code>; <code>get</code>,<code>list</code> on <code>agent-install.openshift.io/agents</code>; <code>get</code> on <code>agent-install.openshift.io/infraenvs</code> (an IPMI server&rsquo;s network boot reads its InfraEnv). <code>delete</code> is the rollback (<code>patch</code> too for a run started before 2026-11-24, which detached the host and dropped its finalizer); <code>list</code> on agents cannot be a <code>get</code>, because an Agent is matched by MAC. Still no <code>update</code> &mdash; nothing here overwrites an existing resource. A missing verb is a non-retryable <code>BmhPrerequisiteMissingError</code>, not a silent retry loop.</td></tr>
+          <tr><td class="k">RBAC (Assisted Installer)</td><td class="muted">the chart&rsquo;s <code>-assisted-service</code> ClusterRole + Role</td><td class="muted"><code>get</code> on <code>agent-install.openshift.io/agentserviceconfigs</code>, name <code>agent</code> only (cluster-scoped), and <code>list</code> on <code>pods</code> in <code>assistedService.namespace</code> only. Ship the chart before the image: the check runs first in every install.</td></tr>
         </tbody>
       </table>
     </div>
@@ -1187,6 +1233,7 @@ spec:
     <span>activities/server_lifecycle/activities.py</span>
     <span>activities/server_lifecycle/server_scan.py</span>
     <span>activities/server_lifecycle/cluster_api.py</span>
+    <span>activities/server_lifecycle/assisted_service.py</span>
     <span>activities/server_lifecycle/bmh_resources.py</span>
     <span>shared/models/server_lifecycle.py</span>
     <span>shared/bmc_address.py</span>

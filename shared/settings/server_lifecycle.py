@@ -135,6 +135,14 @@ class ServerLifecycleActivitySettings(BaseSettings):
     pxe_map_urls: dict[str, str] = {}
     pxe_map_token: str = ""
 
+    # --- the Assisted Installer on this MCE ---------------------------------
+    # Where its pods run: the namespace the infrastructure operator deploys
+    # assisted-service and assisted-image-service into from the AgentServiceConfig
+    # (MCE's own namespace). add-server-to-mce checks a Ready pod of each there
+    # before anything is allocated (check_assisted_service). Defaulted, so the
+    # image may ship before a chart renders it.
+    assisted_service_namespace: str = "multicluster-engine"
+
     # --- day1: update-nodepool's cluster file and its replicas commit --------
     # The same repo and keys as the segment-lifecycle and upgrade-gitops limbs
     # (one Secret may serve all). This limb reads a cluster file at `main` and

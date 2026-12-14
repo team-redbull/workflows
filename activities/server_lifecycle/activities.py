@@ -41,6 +41,7 @@ from datetime import UTC, datetime, timedelta
 from temporalio import activity
 
 from activities.server_lifecycle import (
+    assisted_service,
     bmc_credentials,
     cluster_api,
     hosted_cluster_api,
@@ -121,6 +122,8 @@ from shared.models.server_lifecycle import (
     AgentReleaseRequest,
     AgentState,
     AllocateServerRequest,
+    AssistedServiceCheckRequest,
+    AssistedServiceState,
     BmcCredentialsCheck,
     BmcSecretRef,
     BmhRef,
@@ -660,6 +663,44 @@ async def delete_bmc_secret(ref: BmcSecretRef) -> bool:
         "deleted: it outlived its BareMetalHost" if deleted else "already gone with its host",
     )
     return deleted
+
+
+@activity.defn
+async def check_assisted_service(request: AssistedServiceCheckRequest) -> AssistedServiceState:
+    """The AgentServiceConfig and a Ready pod of each Assisted Installer component — observe-only."""
+    config = await cluster_api.read_cluster_custom_object(
+        group=assisted_service.AGENT_SERVICE_CONFIG_GROUP,
+        version=assisted_service.AGENT_SERVICE_CONFIG_VERSION,
+        plural=assisted_service.AGENT_SERVICE_CONFIG_PLURAL,
+        kind=assisted_service.AGENT_SERVICE_CONFIG_KIND,
+        name=assisted_service.AGENT_SERVICE_CONFIG_NAME,
+    )
+    pods_namespace = _settings.assisted_service_namespace
+    ready: list[str] = []
+    not_ready: list[str] = []
+    for component in assisted_service.COMPONENTS:
+        pods = await cluster_api.list_pods(
+            pods_namespace, assisted_service.label_selector(component)
+        )
+        names, problem = assisted_service.component_verdict(component, pods)
+        ready.extend(f"{component}: {name}" for name in names)
+        if problem:
+            not_ready.append(problem)
+    activity.logger.info(
+        "Assisted Installer on MCE %s for InfraEnv %s/%s: AgentServiceConfig %s %s; %s",
+        _settings.mce_cluster,
+        request.namespace,
+        request.infra_env,
+        assisted_service.AGENT_SERVICE_CONFIG_NAME,
+        "exists" if config is not None else "MISSING",
+        "; ".join(not_ready) if not_ready else f"ready in {pods_namespace}: {', '.join(ready)}",
+    )
+    return AssistedServiceState(
+        agent_service_config=config is not None,
+        pods_namespace=pods_namespace,
+        not_ready=not_ready,
+        ready=ready,
+    )
 
 
 @activity.defn

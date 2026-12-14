@@ -501,6 +501,33 @@ class TestTheAllocation:
         }
 
     @respx.mock
+    async def test_a_zoned_pool_allocation_sends_the_zone(self):
+        route = respx.post(AVAILABLE).mock(return_value=httpx.Response(200, json=_payload(_ITEM)))
+        await allocate_available_server(
+            SS, "tok", ALLOCATE_POOL.model_copy(update={"zone": "az2"})
+        )
+        body = json.loads(route.calls.last.request.content)
+        assert body["zone"] == "az2" and body["pattern"] == "^ocp-dell-r650-tlv"
+
+    @respx.mock
+    async def test_without_a_zone_the_key_is_not_sent(self):
+        # server-scan's body forbids unknown fields: one from before its zone
+        # filter must never see the key from an unzoned draw.
+        route = respx.post(AVAILABLE).mock(return_value=httpx.Response(200, json=_payload(_ITEM)))
+        await allocate_available_server(SS, "tok", ALLOCATE_POOL)
+        assert "zone" not in json.loads(route.calls.last.request.content)
+
+    @respx.mock
+    async def test_a_zone_server_scan_refuses_is_a_permanent_request_error_naming_it(self):
+        respx.post(AVAILABLE).mock(
+            return_value=_problem(422, "zone must be one of az1, az2, az3")
+        )
+        with pytest.raises(ServerScanRequestInvalidError, match="az1, az2, az3"):
+            await allocate_available_server(
+                SS, "tok", ALLOCATE_POOL.model_copy(update={"zone": "az7"})
+            )
+
+    @respx.mock
     async def test_a_named_allocation_sends_the_name_and_no_pattern(self):
         route = respx.post(AVAILABLE).mock(return_value=httpx.Response(200, json=_payload(_ITEM)))
         await allocate_available_server(SS, "tok", ALLOCATE_NAMED)

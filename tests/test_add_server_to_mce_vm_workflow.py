@@ -370,7 +370,7 @@ class TestAVmIsMadeThenInstalled:
         _no_server_scan(calls)
         # The NMStateConfig first: the host must not boot an image from before its own network config.
         assert calls["order"] == [
-            "check_infra_env", "read_kubevirt_bmc_config",
+            "check_assisted_service", "check_infra_env", "read_kubevirt_bmc_config",
             "create_nmstate_config", "create_bmc_secret", "create_baremetal_host",
         ]
         assert calls["replace_conflicting_nmstate_config"] == []

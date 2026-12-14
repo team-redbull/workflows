@@ -307,11 +307,11 @@ before the BareMetalHost or the NMStateConfig is written.
 | server-scan never shows it in 24 h, is unreadable, or names another MCE | **completes** all the same | kept, expires (`lock_released: false`, `lock_detail` says why) |
 | no Agent within 1 h | deletes the server's resources, puts it **in maintenance** in server-scan, then fails (`AgentNeverAppearedError`) | released once in maintenance; **kept** to expire (2 h) if server-scan refuses the maintenance |
 | the lock lapsed and another run took the machine | deletes its *own* resources, then fails (`ServerReservedError`) | theirs, untouched |
-| cancelled while server-scan is still allocating | ends CANCELED, never learning which server server-scan may still lock for it | that one expires (2 h) |
+| cancelled while server-scan is still allocating | waits for the allocation's answer (`cancel-awaiting-allocation`), then ends CANCELED | the server it locked is **released** (since 2026-12-14) |
 | the allocation's answer is lost and it is retried | the retry is allocated *another* server — server-scan ties a lock to the request that took it | the first expires (2 h) |
 | crash/failure while creating resources | stops, resources **left** on the MCE | expires after 2 h; a re-run of the same named install extends it |
-| operator **cancels** before the Agent | **rolls back** (since 2026-11-09): after 2 min for calls in flight, **remove-server-from-mce** takes the server out of the MCE (delete, wait for metal3 to power it off, Agent, PXE, verify) — or, nothing written, its PXE mapping is removed here; ends CANCELED, `progress.cancel_rollback` says what was done | released here, after the child (which releases no lock since 2026-11-17); kept to expire if its PXE cleanup failed |
-| operator cancels after the Agent | stops the wait for server-scan, ends CANCELED; the server **stays installed** | expires |
+| operator **cancels** before the Agent | **rolls back** (since 2026-11-09): after 2 min for calls in flight, **remove-server-from-mce** takes the server out of the MCE (delete, wait for metal3 to power it off, Agent, PXE, verify) — or, nothing written, its PXE mapping is removed here; ends CANCELED, `progress.cancel_rollback` says what was done | released here, after the child (which releases no lock since 2026-11-17) — since 2026-12-14 also when its PXE cleanup or the child itself failed (named in `cancel_rollback`) |
+| operator cancels after the Agent | stops the wait for server-scan, ends CANCELED; the server **stays installed** | **released** at once (since 2026-12-14; after 2 min when the day-long extension was in flight) |
 | operator **terminates** | stops at once — no rollback, resources left (use Cancel to roll back) | expires |
 | no worker in that MCE | waits; `progress` names the queue | — |
 | server-scan token not admin | fails at the allocation, which locks (`ServerScanAuthError`) | never taken |
@@ -338,10 +338,16 @@ maintenance, its health — fails saying which.
    Manager by **cluster name**. Before the allocation, because no server could
    make a missing allocation usable (and one allocated first would sit locked).
    Runs on the *segment-lifecycle* queue, where that credential already lives.
+   **checking-assisted-service** — the MCE's AgentServiceConfig `agent` must
+   exist (`AgentServiceConfigMissingError` at once) and assisted-service and
+   assisted-image-service each have a Ready pod in `ASSISTED_SERVICE_NAMESPACE`,
+   re-read every 15 s for up to 10 min (`AssistedServiceNotRunningError`, each
+   pod and its state named). Nothing is allocated or made before it.
    **validating-infraenv** — the InfraEnv must exist on the MCE
    (`InfraEnvNotFoundError`), and for a pool draw its `spec.agentLabels` must
    name its servers (below; `InfraEnvAgentLabelsError` naming each label
-   missing or not one lowercase word). Nothing is allocated before it.
+   missing or not one lowercase word, or a zone label that is no `az<N>`).
+   Nothing is allocated before it.
 2. **acquiring-server** — `POST /servers/available`: server-scan **allocates**
    ONE server, locked for this run (holder `add-server-to-mce`, the run's
    workflow id, 2 h) and live-checked while locked (its ADR-0063). The
@@ -350,7 +356,10 @@ maintenance, its health — fails saying which.
    (the naming convention, since 2026-11-22): InfraEnv `c200-mtl-az1` labelled
    `c200` / `mtl` / `five` draws from `^ocp-c200-mtl-five-`. Its name cannot
    say it: the zone in it is in no server's name, and the site is in no
-   InfraEnv's. The zone label is not filtered on yet. The trailing `-` ends the
+   InfraEnv's. An InfraEnv labelled `topology.kubernetes.io/zone` also sends
+   it as `zone` (since 2026-12-13): server-scan then allocates only a server an
+   admin put in that zone, and a server with NO zone there never matches; no
+   label (an unzoned InfraEnv) or a named install draws from every zone. The trailing `-` ends the
    site, so `five` never draws `five2-…`; `max_health` the request's
    (`HEALTHY` unless sent — server-scan tries the best tier first, so at `MAJOR`
    a HEALTHY server, else a WARNING one, else a MAJOR one, and requires the
@@ -1315,6 +1324,7 @@ would hide which segments actually got a workflow.
 | `SERVER_SCAN_URL` | `server-lifecycle-config` | inventory API base, INCLUDING `/api/v1` |
 | `SERVER_SCAN_API_TOKEN` | Secret | an **admin** token — add-server-to-mce takes and releases the install lock, and puts a server with no Agent in maintenance |
 | `{HP,DELL,CISCO,INTERSIGHT}_BMC_USERNAME`/`_PASSWORD` | Secret | what Ironic drives the BMC with |
+| `ASSISTED_SERVICE_NAMESPACE` | `server-lifecycle-config`, optional | where assisted-service and assisted-image-service run on the MCE (default `multicluster-engine`): add-server-to-mce checks a Ready pod of each there before it allocates |
 | `KUBEVIRT_BMC_HOST_TEMPLATE` | `server-lifecycle-config`, optional | a VM InfraEnv's hosts: the kubevirt-redfish Route host of a KV cluster, `host[:port]` naming `{kv_cluster}` (its day1 file name) and nothing else. Unset, only VM installs are refused on that MCE, before any VM is made |
 | `KUBEVIRT_BMC_USERNAME`/`_PASSWORD` | Secret, optional | the kubevirt-redfish user, the same on every KV cluster |
 | `STANDALONE_BMC_CREDENTIALS_DIR` | `server-lifecycle-config` (set by the chart's `standaloneBmc.credentialsSecret`) | where the SEPARATE Secret of STANDALONE servers' own logins is mounted, `<server>.username` / `<server>.password`; read on every install; empty = no STANDALONE install |

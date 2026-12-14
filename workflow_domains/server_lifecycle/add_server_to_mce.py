@@ -30,6 +30,11 @@ Shape of the run:
                            segment, looked up in the Segments Manager by
                            cluster name. Runs on the SEGMENT-LIFECYCLE queue,
                            where that credential already lives.
+     checking-assisted-service — the MCE's AgentServiceConfig `agent` must
+                           exist (else the run fails at once) and
+                           assisted-service and assisted-image-service each
+                           have a Ready pod — waited for, 15 s polls, 10 min,
+                           then the run fails. Nothing allocated or made yet.
      validating-infraenv — the InfraEnv must exist on the MCE, in the run's
                            namespace, before any server is drawn; missing
                            fails the run (no candidate could fix it). For a
@@ -245,7 +250,7 @@ from temporalio.workflow import ActivityCancellationType, ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
     from shared.cluster_names import canonical_mce_cluster
-    from shared.infraenv_names import CREATED_BY_LABEL, KV_CLUSTER_LABEL
+    from shared.infraenv_names import CREATED_BY_LABEL, KV_CLUSTER_LABEL, zone_problem
     from shared.bmc_address import (
         BMC_VENDORS,
         KUBEVIRT_BMC_VENDOR,
@@ -264,7 +269,9 @@ with workflow.unsafe.imports_passed_through():
     )
     from shared.workflow_ids import create_vm_child_workflow_id, remove_server_from_mce_workflow_id
     from shared.exceptions import (
+        AgentServiceConfigMissingError,
         AllowUnhealthyNeedsServerNameError,
+        AssistedServiceNotRunningError,
         AmbiguousInventorySegmentError,
         AmbiguousServerNameError,
         BmcCredentialsMissingError,
@@ -317,6 +324,7 @@ with workflow.unsafe.imports_passed_through():
     from shared.interfaces.server_lifecycle import (
         acquire_servers,
         allocate_server,
+        check_assisted_service,
         check_bmc_credentials,
         check_infra_env,
         create_baremetal_host,
@@ -348,6 +356,8 @@ with workflow.unsafe.imports_passed_through():
         AgentRef,
         AgentState,
         AllocateServerRequest,
+        AssistedServiceCheckRequest,
+        AssistedServiceState,
         BmcSecretRef,
         BmhRef,
         BmhResourceRequest,
@@ -597,6 +607,37 @@ _VM_RUN_LABEL = CREATED_BY_LABEL
 # server entry an operator can miss). A run recorded before it met a missing
 # login at create_bmc_secret, after an IPMI host's NMStateConfig and PXE map.
 _BMC_CREDENTIALS_PATCH = "bmc-credentials-precheck"
+# Gates the ZONE of a pool draw (2026-12-13, the naming convention's §2 rule 1;
+# server-scan's zone filter, its PR #61): an InfraEnv whose agentLabels carry
+# `topology.kubernetes.io/zone` draws only servers server-scan has in that
+# zone, the value judged `az<N>` with the other labels before anything is
+# allocated. Asked LAZILY — only for a pool draw on such an InfraEnv — so an
+# unzoned InfraEnv's run, a named install and a VM record no marker, and a run
+# recorded before it draws from every zone, as it did.
+_ZONE_DRAW_PATCH = "add-server-draws-by-zone"
+# Gates the ASSISTED INSTALLER check before anything is allocated or made
+# (2026-12-14, the user): the MCE's AgentServiceConfig `agent` must exist — else
+# AgentServiceConfigMissingError at once — and assisted-service and
+# assisted-image-service must each have a Ready pod, waited for every 15 s for
+# up to 10 min (a rollout restarts them in about a minute), else
+# AssistedServiceNotRunningError. A run recorded before it goes straight on.
+_ASSISTED_SERVICE_PATCH = "add-server-assisted-service-precheck"
+# Gates a cancel that gives back EVERY lock this run holds (2026-12-14, the
+# user: "every time i send request to cancel the flow it release the lock").
+# The cases it used to leave to the lock's TTL: a cancel DURING the allocation
+# (the server it locks for this run is waited for, then released — the
+# allocation runs off the cancel, _acquire); a cancel AFTER the Agent (the
+# server stays installed; its lock, extended to a day, is released at once —
+# the user's choice over waiting for server-scan to see it, so another MCE's
+# draw may meet the server in the ~5-15 min before server-scan's agents job
+# does); remove-server-from-mce failing (its leftovers named, released anyway);
+# and its PXE cleanup failing (named, released anyway — the host may still
+# boot this MCE's discovery image). Only server-scan refusing the release
+# leaves a lock, said in `cancel_rollback`. Asked lazily, in the rollback, only
+# in those cases: every recorded cancel replays as it ran.
+_CANCEL_RELEASES_EVERY_LOCK_PATCH = "add-server-cancel-releases-every-lock"
+_ASSISTED_SERVICE_DEADLINE = timedelta(minutes=10)
+_ASSISTED_SERVICE_POLL_INTERVAL = timedelta(seconds=15)
 # The allocation live-checks each candidate it locks, one at a time, against
 # its vendor manager — seconds as a rule, ~22 minutes at server-scan's worst
 # (five candidates, UCS Central's probe deadline each). Its HTTP client gives up
@@ -685,6 +726,20 @@ def agent_label_problems(agent_labels: Mapping[str, str]) -> list[str]:
     return problems
 
 
+def pool_zone_problem(agent_labels: Mapping[str, str]) -> str | None:
+    """Why the InfraEnv's zone label cannot narrow a draw; None when it can or is absent.
+
+    Judged by the convention's own zone rule (`shared.infraenv_names.zone_problem`,
+    `az<N>`), not server-scan's list of zones: a zone server-scan does not know
+    is its 422, ServerScanRequestInvalidError, with nothing locked either.
+    """
+    zone = agent_labels.get(vm_install.ZONE_LABEL)
+    if zone is None:
+        return None
+    problem = zone_problem(zone)
+    return f"{vm_install.ZONE_LABEL}: {problem}" if problem else None
+
+
 def pool_prefix_from_labels(agent_labels: Mapping[str, str]) -> str:
     """What the names of an InfraEnv's servers start with after `ocp-`: `<flavor>-<size>-<site>`.
 
@@ -699,16 +754,18 @@ def pool_prefix_from_name(infra_env: str) -> str:
 
 
 def _allocation_request(
-    install_input: AddServerToMceInput, pool_prefix: str
+    install_input: AddServerToMceInput, pool_prefix: str, zone: str | None = None
 ) -> AllocateServerRequest:
     """What to ask server-scan to allocate: the named machine, or one from the InfraEnv's pool.
 
     Locked for this run's holder and workflow id for the install's TTL, which
     the run renews as the Agent wait begins, exactly as a lock it took itself.
+    A pool draw on a zoned InfraEnv also names its zone (_ZONE_DRAW_PATCH).
     """
     server_name = install_input.server_name
     return AllocateServerRequest(
         name=server_name or None,
+        zone=None if server_name else zone,
         # `<flavor>-<size>-<site>` from the InfraEnv's agentLabels (or its
         # name's first three words, from a limb predating them). Escaped: it
         # is caller data going into a regex (see _acquire_request). The
@@ -1006,10 +1063,14 @@ class AddServerToMceWorkflow:
         self._rollback_on_cancel = False
         self._allocating = False
         self._checking_credentials = False
+        self._checking_assisted_service = False
         # A pool draw's server names after `ocp-`, from the InfraEnv's
         # agentLabels; None = from its name (a limb predating the labels, a
         # run recorded before) or a named install.
         self._pool_prefix: str | None = None
+        # A pool draw's zone, from the InfraEnv's zone label (_ZONE_DRAW_PATCH);
+        # None = any zone (unzoned InfraEnv, named install, a run recorded before).
+        self._pool_zone: str | None = None
         # What a cancel would have to undo, set BEFORE each call that may lock,
         # write or map (a call a cancel cuts off may still land): the candidate
         # being installed, whether anything may be on the MCE for it, and its PXE
@@ -1019,6 +1080,9 @@ class AddServerToMceWorkflow:
         self._mce_written = False
         self._pxe_mapped: tuple[list[BondMember], str] | None = None
         self._installed = False
+        # The allocation in flight (_acquire): a task of its own, so a cancel
+        # never cuts the run off from the server server-scan locks for it.
+        self._allocation: asyncio.Future[AcquiredServer] | None = None
         self._cancel_rollback: str | None = None
         # The KubeVirt branch's own state (None on every other run): its
         # create-vm child, the VM once made, and what was written for it.
@@ -1090,6 +1154,7 @@ class AddServerToMceWorkflow:
         self._rollback_on_cancel = workflow.patched(_ROLLBACK_ON_CANCEL_PATCH)
         self._allocating = workflow.patched(_ALLOCATE_PATCH)
         self._checking_credentials = workflow.patched(_BMC_CREDENTIALS_PATCH)
+        self._checking_assisted_service = workflow.patched(_ASSISTED_SERVICE_PATCH)
         workflow.logger.info(
             "Installing a server into InfraEnv=%s for MCE=%s",
             infra_env,
@@ -1113,6 +1178,13 @@ class AddServerToMceWorkflow:
         # the segment-lifecycle queue, which already holds that credential.
         self._phase = "resolving-vlan"
         segment = await self._inventory_segment(install_input.mce_cluster)
+
+        # The Assisted Installer must be able to take a host before one is
+        # allocated or a VM made: its AgentServiceConfig, and a Ready pod of
+        # assisted-service and assisted-image-service (_ASSISTED_SERVICE_PATCH).
+        if self._checking_assisted_service:
+            self._phase = "checking-assisted-service"
+            await self._await_assisted_service(install_input, activity_queue)
 
         # The InfraEnv must exist on the MCE before any server is drawn: every
         # resource carries its label and every host registers into it, so a
@@ -1157,6 +1229,13 @@ class AddServerToMceWorkflow:
             # every run recorded before, draw by the name's first three words.
             if not install_input.server_name and "agent_labels" in state.model_fields_set:
                 problems = agent_label_problems(state.agent_labels)
+                # The zone, when the InfraEnv has one (_ZONE_DRAW_PATCH, asked
+                # only then): judged with the others, sent with the draw.
+                zoned = vm_install.ZONE_LABEL in state.agent_labels and workflow.patched(
+                    _ZONE_DRAW_PATCH
+                )
+                if zoned and (zone_label_problem := pool_zone_problem(state.agent_labels)):
+                    problems.append(zone_label_problem)
                 if problems:
                     raise ApplicationError(
                         f"InfraEnv {namespace}/{infra_env} on MCE {install_input.mce_cluster} "
@@ -1168,6 +1247,8 @@ class AddServerToMceWorkflow:
                         type=InfraEnvAgentLabelsError.__name__,
                     )
                 self._pool_prefix = pool_prefix_from_labels(state.agent_labels)
+                if zoned:
+                    self._pool_zone = state.agent_labels[vm_install.ZONE_LABEL]
 
         # Step 2 — the hardware query. A named machine is asked for by name; a
         # pool draw by `ocp-<flavor>-<size>-<site>-`, from the InfraEnv's
@@ -1652,19 +1733,29 @@ class AddServerToMceWorkflow:
         """
         try:
             if self._allocating:
-                server = await workflow.execute_activity(
-                    allocate_server,
-                    _allocation_request(
-                        install_input,
-                        self._pool_prefix or pool_prefix_from_name(install_input.infra_env),
-                    ),
-                    task_queue=task_queue,
-                    start_to_close_timeout=_ALLOCATE_TIMEOUT,
-                    heartbeat_timeout=_ALLOCATE_HEARTBEAT_TIMEOUT,
-                    schedule_to_start_timeout=_SCHEDULE_TO_START_TIMEOUT,
-                    retry_policy=_RETRY_POLICY,
-                    cancellation_type=_ON_CANCEL,
+                # A task of its own, waited with workflow.wait, which leaves it
+                # alone when THIS run is cancelled: server-scan may lock a server
+                # for the run however the call is cut off, and the cancel
+                # rollback reads the answer to give that lock back
+                # (_CANCEL_RELEASES_EVERY_LOCK_PATCH). The same command either way.
+                self._allocation = asyncio.ensure_future(
+                    workflow.execute_activity(
+                        allocate_server,
+                        _allocation_request(
+                            install_input,
+                            self._pool_prefix or pool_prefix_from_name(install_input.infra_env),
+                            self._pool_zone,
+                        ),
+                        task_queue=task_queue,
+                        start_to_close_timeout=_ALLOCATE_TIMEOUT,
+                        heartbeat_timeout=_ALLOCATE_HEARTBEAT_TIMEOUT,
+                        schedule_to_start_timeout=_SCHEDULE_TO_START_TIMEOUT,
+                        retry_policy=_RETRY_POLICY,
+                        cancellation_type=_ON_CANCEL,
+                    )
                 )
+                await workflow.wait([self._allocation])
+                server = self._allocation.result()
                 tier = accepted_below_healthy(
                     {"overall": server.health_overall}, install_input.max_health
                 )
@@ -2044,6 +2135,60 @@ class AddServerToMceWorkflow:
             if workflow.now() - started_at >= _INFRAENV_IMAGE_DEADLINE:
                 return state
             await workflow.sleep(_INFRAENV_IMAGE_POLL_INTERVAL)  # durable, replay-safe
+
+    async def _await_assisted_service(
+        self, install_input: AddServerToMceInput, task_queue: str
+    ) -> AssistedServiceState:
+        """Until the MCE's Assisted Installer can take a host — bounded; fails the run otherwise.
+
+        No AgentServiceConfig fails at once: nothing deploys the Installer
+        without it, so waiting would change nothing. A component with no Ready
+        pod is read again every 15 s for up to 10 min, then fails the run with
+        each component's pods and states. Nothing is held yet, so nothing is
+        undone.
+        """
+        request = AssistedServiceCheckRequest(
+            infra_env=install_input.infra_env, namespace=install_input.namespace
+        )
+        started_at = workflow.now()
+        while True:
+            state = await workflow.execute_activity(
+                check_assisted_service,
+                request,
+                task_queue=task_queue,
+                start_to_close_timeout=_ACTIVITY_TIMEOUT,
+                schedule_to_start_timeout=_SCHEDULE_TO_START_TIMEOUT,
+                retry_policy=_RETRY_POLICY,
+                cancellation_type=_ON_CANCEL,
+            )
+            if not state.agent_service_config:
+                raise ApplicationError(
+                    f"MCE {install_input.mce_cluster} has no AgentServiceConfig `agent`: the "
+                    "Assisted Installer is not deployed there, so no host could boot a "
+                    "discovery image or register an Agent. Create it (the MCE's "
+                    "infrastructure operator deploys assisted-service from it) and run "
+                    "again. Nothing was allocated",
+                    type=AgentServiceConfigMissingError.__name__,
+                )
+            if not state.not_ready:
+                return state
+            waited = workflow.now() - started_at
+            if waited >= _ASSISTED_SERVICE_DEADLINE:
+                minutes = int(_ASSISTED_SERVICE_DEADLINE.total_seconds() // 60)
+                raise ApplicationError(
+                    f"The Assisted Installer on MCE {install_input.mce_cluster} is not "
+                    f"running after {minutes} min, in namespace {state.pods_namespace}: "
+                    + "; ".join(state.not_ready)
+                    + ". Nothing was allocated; run again once its pods are Ready",
+                    type=AssistedServiceNotRunningError.__name__,
+                )
+            workflow.logger.warning(
+                "Waiting for the Assisted Installer on MCE %s (%ss so far): %s",
+                install_input.mce_cluster,
+                int(waited.total_seconds()),
+                "; ".join(state.not_ready),
+            )
+            await workflow.sleep(_ASSISTED_SERVICE_POLL_INTERVAL)  # durable, replay-safe
 
     async def _unregister_pxe_boot(
         self,
@@ -2596,8 +2741,10 @@ class AddServerToMceWorkflow:
         """Undo the candidate this cancelled run was installing (the operator, 2026-11-09).
 
         Before it a cancel left everything in place. Nothing to undo before a
-        lock, and nothing once the Agent proved the install: the server stays,
-        the cancel only stops the wait for server-scan, and the lock expires.
+        lock, and nothing on the MCE once the Agent proved the install: the
+        server stays, the cancel only stops the wait for server-scan — and, since
+        _CANCEL_RELEASES_EVERY_LOCK_PATCH, gives the lock back at once. A cancel
+        during the allocation waits for its answer and releases what it locked.
         Otherwise, after _CANCEL_SETTLE (a call the cancel cut off may still land):
 
           * anything possibly written on the MCE is taken out by
@@ -2619,6 +2766,41 @@ class AddServerToMceWorkflow:
             await self._roll_back_vm(install_input)
             return
         candidate = self._held
+        task_queue = server_lifecycle_activity_queue(install_input.mce_cluster)
+        allocated_during_cancel = False
+        if (
+            candidate is None
+            and self._allocation is not None
+            and self._phase == "acquiring-server"
+            and workflow.patched(_CANCEL_RELEASES_EVERY_LOCK_PATCH)
+        ):
+            # The cancel came while server-scan allocated: its answer is the
+            # server it locked for this run, if any. Waited for (seconds as a
+            # rule, ~22 min at server-scan's worst), then given back below.
+            self._phase = "cancel-awaiting-allocation"
+            await workflow.wait([self._allocation])
+            failure = None if self._allocation.cancelled() else self._allocation.exception()
+            if self._allocation.cancelled() or failure is not None:
+                self._phase = "cancelled"
+                self._cancel_rollback = (
+                    "nothing to undo: the allocation the cancel came during took no server ("
+                    + (
+                        _activity_failure(failure)
+                        if isinstance(failure, ActivityError)
+                        else type(failure or asyncio.CancelledError()).__name__
+                    )
+                    + ")"
+                )
+                return
+            candidate = self._held = self._allocation.result()
+            allocated_during_cancel = True
+        if (
+            candidate is not None
+            and self._installed
+            and workflow.patched(_CANCEL_RELEASES_EVERY_LOCK_PATCH)
+        ):
+            await self._release_installed_after_cancel(candidate, task_queue)
+            return
         if candidate is None or self._installed:
             if candidate is not None:
                 why = f"{candidate.name} is installed and stays: the lock expires on its own"
@@ -2636,20 +2818,26 @@ class AddServerToMceWorkflow:
             self._phase = "cancelled"
             self._cancel_rollback = why
             return
-        task_queue = server_lifecycle_activity_queue(install_input.mce_cluster)
-        self._phase = "cancel-settling"
-        await workflow.sleep(_CANCEL_SETTLE)
+        if not allocated_during_cancel:
+            # Nothing but the allocation was sent when the cancel came during
+            # it, and its answer is in: no call left to land.
+            self._phase = "cancel-settling"
+            await workflow.sleep(_CANCEL_SETTLE)
         removal: RemoveServerFromMceResult | None = None
         if self._mce_written:
             self._phase = "cancel-removing-server"
             child_id = remove_server_from_mce_workflow_id(candidate.name)
             removal, why = await self._take_out_of_mce(candidate.name, install_input)
             if removal is None:
+                left = f"{child_id} could not take {candidate.name} out of the MCE ({why}): what it left is still there"
+                if workflow.patched(_CANCEL_RELEASES_EVERY_LOCK_PATCH):
+                    # Every cancel gives its lock back (the user, 2026-12-14),
+                    # even with the host's objects left on the MCE.
+                    left += "; " + await self._release_after_cancel(candidate, task_queue)
+                else:
+                    left += ", and the install lock expires on its own"
                 self._phase = "cancelled"
-                self._cancel_rollback = (
-                    f"{child_id} could not take {candidate.name} out of the MCE ({why}): what it "
-                    "left is still there, and the install lock expires on its own"
-                )
+                self._cancel_rollback = left
                 return
         done: str | None = None
         if removal is not None and removal.found:
@@ -2678,6 +2866,27 @@ class AddServerToMceWorkflow:
                 workflow.logger.warning("Rollback of cancelled %s: %s", candidate.name, why)
                 done = f"{candidate.name}: cleanup incomplete ({why}); the install lock expires on its own"
         workflow.logger.info("Cancelled run rolled back: %s", done)
+        self._phase = "cancelled"
+        self._cancel_rollback = done
+
+    async def _release_installed_after_cancel(
+        self, candidate: AcquiredServer, task_queue: str
+    ) -> None:
+        """A cancel after the Agent: the server stays installed, its lock goes back at once.
+
+        In `holding-server` the day-long extension may still be in flight (a
+        cancel stops waiting for a call, not the call), and one landing after
+        the release would lock the server again for a day: the usual settle
+        first. Never raises — a refused release leaves the lock to its TTL and
+        says so.
+        """
+        if self._phase == "holding-server":
+            self._phase = "cancel-settling"
+            await workflow.sleep(_CANCEL_SETTLE)
+        done = f"{candidate.name} is installed and stays in the InfraEnv; " + (
+            await self._release_after_cancel(candidate, task_queue)
+        )
+        workflow.logger.info("Cancelled run after its Agent: %s", done)
         self._phase = "cancelled"
         self._cancel_rollback = done
 
@@ -2721,16 +2930,23 @@ class AddServerToMceWorkflow:
     ) -> str:
         """The cancel rollback's own lock, once remove-server-from-mce took the server out.
 
-        Kept when the child's PXE cleanup failed: the host's MACs may still
-        chain to this MCE's discovery image. Never raises — a refusal leaves the
-        lock to its TTL and says so.
+        Kept, for a run recorded before _CANCEL_RELEASES_EVERY_LOCK_PATCH, when
+        the child's PXE cleanup failed: the host's MACs may still chain to this
+        MCE's discovery image. Since that patch every cancel releases (the user,
+        2026-12-14), the PXE failure named beside it. Never raises — a refusal
+        leaves the lock to its TTL and says so.
         """
         if removal.pxe_failed:
-            return (
-                "lock kept: the PXE cleanup failed ("
-                + "; ".join(removal.pxe_failed)
-                + "), so it expires on its own"
+            pxe = "the PXE cleanup failed (" + "; ".join(removal.pxe_failed) + ")"
+            if not workflow.patched(_CANCEL_RELEASES_EVERY_LOCK_PATCH):
+                return f"lock kept: {pxe}, so it expires on its own"
+            return f"{pxe}, its MACs may still boot this MCE's discovery image; " + (
+                await self._release_after_cancel(candidate, task_queue)
             )
+        return await self._release_after_cancel(candidate, task_queue)
+
+    async def _release_after_cancel(self, candidate: AcquiredServer, task_queue: str) -> str:
+        """A cancel's release of this run's lock, as a note; never raises."""
         self._phase = "cancel-releasing-lock"
         try:
             await self._release(candidate, task_queue)

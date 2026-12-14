@@ -258,11 +258,16 @@ async def allocate_available_server(
     `detail` names each candidate's failure and `details.reasons` the codes:
     ServerNotAvailableError, permanent, as the GET's 404 was. A 503 without
     that code is not server-scan's answer (a proxy, a restart) and is waited out.
+
+    `zone` is sent only when set (`exclude_none`): server-scan's body forbids
+    unknown fields, so a server-scan from before its zone filter would answer a
+    zoned request with a 422 — ServerScanRequestInvalidError, nothing locked.
     """
     body = request.model_dump(
         include={
             "pattern",
             "name",
+            "zone",
             "max_health",
             "min_nic_macs",
             "holder",
@@ -280,6 +285,8 @@ async def allocate_available_server(
         resp = await client.post(_AVAILABLE_PATH, json=body, headers=_headers(token))
 
     asked = f"name={request.name!r}" if request.name else f"pattern={request.pattern!r}"
+    if request.zone:
+        asked += f", zone={request.zone!r}"
     if resp.status_code == 200:
         items = resp.json().get("items") or []
         if len(items) != 1:

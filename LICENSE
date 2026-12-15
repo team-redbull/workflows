@@ -1,0 +1,53 @@
+Team Redbull Proprietary License
+Version 1.0, December 2026
+
+Copyright (c) 2026 Roi Blum, Tomer Karniol, Itay Herzberg,
+Ilay Gilad, Ido Heled, Eilon Lifshitz and Idan Maimon (the "Authors").
+All rights reserved.
+
+1. The Project
+"The Project" means everything in this repository and its history:
+source code, documentation, configuration, scripts, designs and any other
+material, in every version, including copies made before this license was
+added. Third-party material in the repository stays under its own license
+and is not covered by this license.
+
+2. No license is granted
+The Project belongs to the Authors. Making it publicly visible does not
+grant any license or right, whether express, implied, by estoppel or
+otherwise. It is not open-source software.
+
+3. What you may do
+You may view the Project on the hosting platform, and use that platform's
+features only as far as its terms of service require (for example,
+viewing and forking on the platform itself). Nothing else is permitted.
+
+4. What you may not do
+Without prior written permission under section 5, you may not, in whole
+or in part:
+  (a) copy, download, clone or store the Project outside the hosting
+      platform;
+  (b) run, install, compile, deploy or operate it;
+  (c) modify, adapt or translate it, or create derivative works from it;
+  (d) distribute, publish, sublicense, sell, rent or transfer it;
+  (e) include it in any product, service or system, whether commercial
+      or not;
+  (f) use it to build or offer a product or service, whether commercial
+      or not;
+  (g) use it to train or improve artificial-intelligence or
+      machine-learning models;
+  (h) remove or alter this license or any copyright notice.
+
+5. Permission
+Any permission must be in writing and signed by all of the Authors.
+Permission given by only some of them is not valid.
+
+6. Enforcement
+Any use outside section 3 is copyright infringement. The Authors keep
+every remedy the law provides, including injunctions, damages and the
+recovery of profits.
+
+7. No warranty
+THE PROJECT IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. THE
+AUTHORS ARE NOT LIABLE FOR ANY CLAIM OR DAMAGE ARISING FROM ANY ACCESS TO
+OR USE OF THE PROJECT.

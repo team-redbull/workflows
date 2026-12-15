@@ -1464,3 +1464,9 @@ python3 scripts/check_conventions.py --file path/to/x.py   # one file, what the 
 
 Personal settings go in `.claude/settings.local.json` (gitignored); `.claude/settings.json`
 is shared and holds only the hook.
+
+## License
+
+Copyright (c) 2026 the Authors listed in [LICENSE](LICENSE). All rights reserved.
+This repository is visible for viewing only: copying, running, modifying or using it
+in any way requires written permission from all of the Authors.

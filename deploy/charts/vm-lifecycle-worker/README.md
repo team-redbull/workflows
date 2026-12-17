@@ -122,15 +122,19 @@ minutes later, by deleting its VM again (`VmRootDiskNotBoundError`). ceph-rbd re
 | `kvCluster` | `KV_CLUSTER` | — (required) | The KV cluster this worker runs in: exactly its day1 file name; names its queue |
 | `vm.storageClassName` | `VM_STORAGE_CLASS_NAME` | — (required) | The root disk's storage class (Immediate binding, RWX + Filesystem) |
 | `vm.networkName` | `VM_NETWORK_NAME` | `openshift-cnv/vm-external-network` | `<namespace>/<name>` of the NetworkAttachmentDefinition every VM boots on. The VM's network is ALWAYS multus, as in the platform's `vm.yaml`; only its name is a value, for a cluster whose NAD has another |
-| `vm.nodeSelector` | `VM_NODE_SELECTOR` (JSON) | `{}` | The VM template's nodeSelector. Capacity is measured on the nodes matching it only |
+| `vm.nodeSelector` | `VM_NODE_SELECTOR` (JSON) | unset (`{}`) | The VM template's nodeSelector. Capacity is measured on the nodes matching it only |
 | `vm.redfishLabel` | `VM_REDFISH_LABEL` | `redfish-enabled=true` | The label kubevirt-redfish exposes a VM by, and the one stopped VMs are counted by |
 | `vm.rootDiskSize` | `VM_ROOT_DISK_SIZE` | `120Gi` | The root disk's size |
 | `temporal.host` | `TEMPORAL_HOST` | — (required) | Temporal as reachable from this KV cluster |
 | `temporal.namespace` | `TEMPORAL_NAMESPACE` | `default` | The Temporal namespace; must match the hub |
 | `temporal.tls.*` | `TEMPORAL_TLS_CA`, `TEMPORAL_TLS_SERVER_NAME` | off | TLS to Temporal (a Route) |
-| `rbac.create` | | `true` | Render the RBAC below |
+| `rbac.create` | | unset (`true`) | Render the RBAC below. `false` leaves it to whoever manages RBAC; the ServiceAccount then needs the same grants |
+| `serviceAccount.create` / `serviceAccount.name` | | unset (`true` / the release's full name) | The worker's ServiceAccount, its only identity on the cluster. `create: false` runs it as an existing one, named by `name` |
 | `replicaCount` | | `2` | Pods polling the queue (load sharing and failover) |
 | `image.repository` / `image.tag` | | ghcr / appVersion | Mirror path and tag in a disconnected environment |
+| `resources` | | unset: requests `cpu: 50m`, `memory: 128Mi`; limits `memory: 512Mi` | The container's resources, merged key by key over the default (set `limits.memory` alone and the requests stay) |
+| `terminationGracePeriodSeconds` | | unset (`30`) | Keep it above the worker's 20 s graceful shutdown |
+| `imagePullSecrets`, `nodeSelector`, `tolerations`, `affinity`, `podAnnotations` | | unset | The pod's own, rendered only when set |
 
 The render fails (and so does the worker's start, on the same rules) without `kvCluster`,
 `vm.storageClassName` or `temporal.host`; on a `vm.networkName` that is not

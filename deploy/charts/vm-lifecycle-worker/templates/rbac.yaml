@@ -1,4 +1,6 @@
-{{- if .Values.rbac.create }}
+{{- /* Unset = true; `rbac.create: false` leaves it to whoever manages RBAC, and the
+ServiceAccount then needs the same grants (README "RBAC"). */}}
+{{- if dig "create" true (.Values.rbac | default dict) }}
 # Exactly the verbs activities/vm_lifecycle/kubevirt_api.py uses on THIS KV
 # cluster, each from a call in the code (README "RBAC"). Cluster-wide because
 # the figures count pods and stopped VMs in EVERY namespace, a run's VM is

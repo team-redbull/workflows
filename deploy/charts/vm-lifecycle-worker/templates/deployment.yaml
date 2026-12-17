@@ -25,7 +25,9 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "vlw.serviceAccountName" . }}
-      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- /* In-flight activities get 20s to finish after SIGTERM (worker_init.py);
+      an override must stay above it. */}}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 30 }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -58,8 +60,11 @@ spec:
             # want a temp dir on a read-only root.
             - name: tmp
               mountPath: /tmp
+          {{- /* The default, with `resources` merged over it key by key: setting
+          only limits.memory keeps the requests. */}}
+          {{- $resources := dict "requests" (dict "cpu" "50m" "memory" "128Mi") "limits" (dict "memory" "512Mi") }}
           resources:
-            {{- toYaml .Values.resources | nindent 12 }}
+            {{- toYaml (mergeOverwrite $resources (.Values.resources | default dict)) | nindent 12 }}
       volumes:
         - name: tmp
           emptyDir: {}

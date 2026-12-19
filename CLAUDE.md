@@ -1135,7 +1135,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     `ocp4-prod-kv-five-az1-a`); `<id>` a letter given in creation order, flavors `mce`, `seed` and
     `kv` reserved. An InfraEnv is `<flavor>-mtl-<zone>` (bare metal) or `<flavor>-kv<cpu>-<zone>`
     (KubeVirt: `<cpu>` vCPUs), the zone `az<N>`, the flavor carrying its optional variant letter, and NO SITE: an
-    InfraEnv belongs to one MCE, so the run's SITE and LIFECYCLE come from the MCE's name. A VM is
+    InfraEnv belongs to one MCE, so the run's SITE comes from the MCE's name (its lifecycle does not
+    matter: seeds and KV clusters are always prod, 2026-12-19). A VM is
     `ocp-<flavor>-kv<cpu>-<site>-<serial>` (`ocp-c200-kv32-five-k7q2m9xd`; until 2026-11-25 the
     convention's `<its MAC, 12 hex>`, below — a divergence from the convention, still to be
     raised with its owner, not changed there): the zone is a label, never in the name. Its size LABEL is `redbull.io/size: kv<cpu>` (`kv32`), the
@@ -1160,10 +1161,17 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     never parses a name). VOCABULARY the operator insists on: "day1" names only the REPO; a seed
     cluster is a "seed", never an "mce"; a KubeVirt cluster is a "KV cluster"; in day1 the two
     kinds are `hc` and `kv`.
-  - **The zone's clusters are the FILES of its seeds' folders, of the MCE's LIFECYCLE**,
-    `sites/<site>/mces/ocp4-<lifecycle>-seed-<site>-<zone>-<id>/hostedClusters/` at day1 `main`
-    (a zone may have several seeds, `-a`, `-b`: their clusters are ordered together; a prod MCE's
-    VMs go on prod KV clusters only — the operator, 2026-11-22), read by the
+  - **The zone's clusters are the FILES of its PROD seeds' folders, whatever the MCE's lifecycle**,
+    `sites/<site>/mces/ocp4-prod-seed-<site>-<zone>-<id>/hostedClusters/` at day1 `main`
+    (a zone may have several seeds, `-a`, `-b`: their clusters are ordered together). SEEDS AND KV
+    CLUSTERS ARE ALWAYS PROD (the operator, 2026-12-19): a VM of a prep, test or dev MCE goes on the
+    prod KV clusters of its site and zone. This REVERSES 2026-11-22's "of the MCE's LIFECYCLE",
+    which sent a prep MCE's runs to `ocp4-prep-seed-<site>-<zone>-*` folders that do not exist
+    (`NoKvClusterError` on every one) — do not restore it. The value is ONE constant,
+    `workflow_domains/vm_lifecycle/placement.KV_CLUSTER_LIFECYCLE`, put in
+    `CreateVmInput.lifecycle` by create-vm's route and add-server-to-mce's KubeVirt branch
+    (`vm_install.derive`); the workflow and the limb did not change (a run recorded before still
+    sends its MCE's lifecycle), so no patch. The MCE's name must still parse, for its SITE. Read by the
     **cluster-lifecycle limb** (`list_kv_clusters`, §2: it holds the day1 token) through the `Day1`
     query library (`activities/day1_repo.py`: `Day1.kv_clusters(site, zone, lifecycle)`) on the
     snapshot of `main` cached by commit (§5), sorted by the name's `id` letter: OLDEST FIRST. The
@@ -1183,8 +1191,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     record) is in `problems` and blocks NOTHING; only `blocking` (the zone label, the name, the
     site) takes a file out, because placement depends on those. The
     list is read BEFORE the lock, so the locked part stays short, and carries the commit
-    (`day1_revision` in the result). The zone lock stays per (site, zone), whatever the lifecycle:
-    runs of two lifecycles choose among disjoint clusters, and only wait for each other.
+    (`day1_revision` in the result). The zone lock is per (site, zone): the runs of every MCE of
+    the site, whatever its lifecycle, choose among the same prod clusters, one at a time.
   - **ONE RUN AT A TIME CHOOSES AND CREATES IN A ZONE: the zone lock**
     (`workflow_domains/vm_lifecycle/kv_zone_lock.py`, `KvZoneLockWorkflow`, §5). The run takes its
     zone's lock, reads figures, chooses, has the VM created, and **releases as soon as the VM OBJECT
@@ -1434,8 +1442,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     What it found or confirmed: the memory the placement counts for a VM is 6.6 MiB OVER a real
     launcher pod's request, never under, and its CPU 5 m UNDER (the console-log sidecar asks
     for 5 m that `pod_cpu_millicores` does not count — reported, the operator's number); two
-    seeds of one zone are read in id order across both, and a prep MCE's VMs never reach a prod
-    cluster though both lifecycles wait on the one lock; a hundred runs at once end in 30 s
+    seeds of one zone are read in id order across both, and a prep MCE's VMs never reached a prod
+    cluster though both lifecycles waited on the one lock (the lifecycle filter of then, reversed
+    2026-12-19); a hundred runs at once end in 30 s
     with every cluster at or under its buffer. On real time: a lease used up by ten dead
     clusters is followed by a second, twenty-six take three (`KvZoneLeaseExpiredError` needs
     more than thirty no-worker clusters, more than one lifecycle of a zone can name with its
@@ -1468,7 +1477,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     zone from `redbull.io/flavor`, `redbull.io/size`, `topology.kubernetes.io/zone`, each judged
     by the rule the InfraEnv NAME parser applies to that part (`flavor_problem`,
     `kubevirt_size_problem`, `zone_problem` — `parse_infraenv` calls the same checks, one copy
-    of each rule); site and lifecycle from `parse_mce_cluster`, the `redbull.io/site` label
+    of each rule); the site from `parse_mce_cluster` (the seeds' lifecycle always prod), the `redbull.io/site` label
     required to equal it. A test pins that this equals what create-vm's own route derives from a
     conventional name. Every problem in ONE failure before any VM: `InfraEnvAgentLabelsError`,
     or `MceNameNotConventionalError` when it is the MCE's name (so the branch needs an MCE named
@@ -3201,10 +3210,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   InfraEnv of the convention, `<flavor>-kv<cpu>-<zone>` (zone `az<N>`, 1..256 vCPUs; a
   `-mtl-` InfraEnv, the draft's `<flavor>-kv<cpu>-<site>-<zone>` and the 2026-11-04
   `…-zone-<zone>-<cpu>` form are refused), `mce_cluster` as `ocp4-<lifecycle>-mce-<site>-<id>` (its
-  site is the VM's, its lifecycle picks the seeds), and the VM name the cluster's worker will build —
+  site is the VM's; its lifecycle does not matter, the seeds are always prod), and the VM name the cluster's worker will build —
   the InfraEnv's flavor and size, the MCE's site — must fit a Kubernetes name with its `-root`
   DataVolume — each a 422 otherwise. The flavor, zone, cpu and memory (the InfraEnv's) and the site
-  and lifecycle (the MCE's) are derived here once and carried. `count` runs are ordinary parallel runs: each takes its zone's lock in
+  (the MCE's) are derived here once and carried, with the seeds' lifecycle, always `prod`. `count` runs are ordinary parallel runs: each takes its zone's lock in
   turn, so they no longer all land on one cluster.
   `POST /workflows/segment-lifecycle/initialize-segment` is ASYNC (202 + workflow id) and takes
   the full segment definition; poll `GET /workflows/runs/{workflow_id}` for progress/result. The

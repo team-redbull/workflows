@@ -15,7 +15,8 @@ what an InfraEnv is FOR is stated by the labels its Agents receive — the same
 three the bare-metal pool draw is built from, plus the zone. So the flavor,
 the vCPU count and the zone come from the labels, each judged by the rule the
 name's parser applies to that part (shared/infraenv_names.py — one copy of
-each rule), and the site and the lifecycle from the MCE's name, as create-vm's
+each rule), and the site from the MCE's name (the seeds' lifecycle is always
+prod, `placement.KV_CLUSTER_LIFECYCLE`, whatever the MCE's), as create-vm's
 route takes them. The InfraEnv's own name need not follow the convention.
 
 REPLAY. Nothing here is carried in the run's input: it is recomputed, from an
@@ -50,6 +51,7 @@ with workflow.unsafe.imports_passed_through():
         zone_problem,
     )
     from shared.models.vm_lifecycle import CreateVmInput
+    from workflow_domains.vm_lifecycle.placement import KV_CLUSTER_LIFECYCLE
     from shared.upgrade_layout import ZONE_LABEL
 
 # The InfraEnv's agentLabels that state what its hosts are (the convention's §4.a).
@@ -110,13 +112,11 @@ def derive(
     site = _label(agent_labels, SITE_LABEL, label_problems)
 
     mce_problem: str | None = None
-    lifecycle: str | None = None
     try:
         mce = parse_mce_cluster(mce_cluster)
     except MceNameError as err:
         mce_problem = str(err)
     else:
-        lifecycle = mce.lifecycle
         if site is not None and site != mce.site:
             label_problems.append(
                 f"{SITE_LABEL}={site!r} is not its MCE's site ({mce.site!r}, from {mce_cluster}): "
@@ -142,6 +142,6 @@ def derive(
             zone=zone,
             cpu=cpu,
             memory_gib=vm_memory_gib(cpu),
-            lifecycle=lifecycle,
+            lifecycle=KV_CLUSTER_LIFECYCLE,
         )
     )

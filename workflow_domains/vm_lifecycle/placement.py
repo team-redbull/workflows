@@ -39,6 +39,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Every seed and every KV cluster is PROD, whatever the MCE's own lifecycle (the
+# operator, 2026-12-19, reversing 2026-11-22's "a prod MCE's VMs go on prod KV clusters
+# only", which made a prep MCE look for `ocp4-prep-seed-<site>-<zone>-*` folders that do
+# not exist). So a VM of ANY MCE — prod, prep, test, dev — is placed on the prod seeds'
+# KV clusters of its site and zone. The ONE place it lives: create-vm's route and
+# add-server-to-mce's KubeVirt branch (server_lifecycle/vm_install.py) both put it in
+# CreateVmInput.lifecycle, which the run sends to the day1 list as it always did.
+KV_CLUSTER_LIFECYCLE = "prod"
+
 from temporalio import workflow
 
 with workflow.unsafe.imports_passed_through():

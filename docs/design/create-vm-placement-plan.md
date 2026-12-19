@@ -38,8 +38,9 @@ Decided with the operator (reversing CLAUDE.md §4's "none to reopen" block):
    Routes and tokens, `KV_AGENT_CA`, the vendored agent contract and the hub vm-lifecycle limb go.
 2. **server-scan takes no part** in placement or creation. No server-scan change at all.
 3. **The zone's clusters come from day1**: the hosted clusters of EVERY seed folder of the zone
-   and the MCE's lifecycle, `sites/<site>/mces/ocp4-<lifecycle>-seed-<site>-<zone>-<id>/hostedClusters/`
-   (a zone may have several seeds; a prod MCE's VMs go on prod KV clusters only). A file is used
+   that are prod, `sites/<site>/mces/ocp4-prod-seed-<site>-<zone>-<id>/hostedClusters/`
+   (a zone may have several seeds; seeds and KV clusters are always prod, whatever the MCE's
+   lifecycle — 2026-12-19, reversing 2026-11-22's "of the MCE's lifecycle"). A file is used
    only when its name (`ocp4-<lifecycle>-kv-<site>-<zone>-<id>`), its seed folder and every
    NodePool's `nodeLabels` zone agree; all of them sorted together by the cluster name's `id`
    letter (oldest first). Read on the

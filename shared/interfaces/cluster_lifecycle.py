@@ -187,9 +187,10 @@ async def list_kv_clusters(request: KvClusterListRequest) -> KvClusterList:
     """The KV clusters of (lifecycle, site, zone) as day1 `main` lists them, OLDEST FIRST, with
     the placement buffer every run of the zone must use.
 
-    The zone's clusters are the files of its seeds' folders of that lifecycle (the
-    MCE's — a prod MCE's VMs go on prod KV clusters only; a zone may have several
-    seeds, `-a`, `-b`, whose clusters are ordered together):
+    The zone's clusters are the files of its seeds' folders of that lifecycle (create-vm
+    always asks for `prod` since 2026-12-19: seeds and KV clusters are prod whatever the
+    MCE's lifecycle; a zone may have several seeds, `-a`, `-b`, whose clusters are
+    ordered together):
     `sites/<site>/mces/ocp4-<lifecycle>-seed-<site>-<zone>-<id>/hostedClusters/`
     (`Day1.kv_clusters`, activities/day1_repo.py), read on the commit-keyed
     snapshot of `main`: the remote is asked for its head every time, and a

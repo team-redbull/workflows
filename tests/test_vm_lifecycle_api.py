@@ -73,12 +73,15 @@ def test_the_run_carries_what_the_edge_derived(client, fake):
     ("mce", "infra_env", "derived"),
     [
         ("ocp4-prod-mce-five-a", "c200-kv32-az1", ("c200", "five", "prod", "az1", 32, 240)),
-        ("ocp4-prep-mce-five-c", "c200n-kv64-az12", ("c200n", "five", "prep", "az12", 64, 480)),
+        ("ocp4-prep-mce-five-c", "c200n-kv64-az12", ("c200n", "five", "prod", "az12", 64, 480)),
+        ("prep-mce-site1-a", "c200-kv8-az1", ("c200", "site1", "prod", "az1", 8, 60)),       # the 2026-12-19 report
+        ("ocp4-dev-mce-five-a", "c200-kv8-az1", ("c200", "five", "prod", "az1", 8, 60)),
         ("prod-mce-bat-yam-b", "x201-kv2-az2", ("x201", "bat-yam", "prod", "az2", 2, 15)),
     ],
 )
 def test_the_two_names_say_everything_about_the_vm(client, fake, mce, infra_env, derived):
-    """The flavor, zone and size are the InfraEnv's; the site and the lifecycle the MCE's."""
+    """The flavor, zone and size are the InfraEnv's; the site the MCE's. The seeds' lifecycle is
+    ALWAYS prod, whatever the MCE's (the operator, 2026-12-19): seeds and KV clusters are prod."""
     assert client.post(PATH, json={"mce_cluster": mce, "infra_env": infra_env}).status_code == 202
     run = fake.args[0].input
     assert (run.flavor, run.site, run.lifecycle, run.zone, run.cpu, run.memory_gib) == derived

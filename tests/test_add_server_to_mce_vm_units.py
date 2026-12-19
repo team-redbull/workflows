@@ -267,7 +267,13 @@ class TestWhatAVmInfraEnvAsksCreateVmFor:
 
     def test_a_site_of_several_words(self):
         asked = self._derive({**LABELS, "redbull.io/site": "bat-yam"}, "ocp4-prep-mce-bat-yam-b").input
-        assert (asked.site, asked.lifecycle) == ("bat-yam", "prep")
+        assert (asked.site, asked.lifecycle) == ("bat-yam", "prod")
+
+    @pytest.mark.parametrize("mce", ["ocp4-prep-mce-five-a", "ocp4-test-mce-five-a", "ocp4-dev-mce-five-a"])
+    def test_a_vm_of_any_mces_lifecycle_goes_on_the_prod_seeds(self, mce):
+        """Seeds and KV clusters are always prod (the operator, 2026-12-19): a prep MCE's VM
+        used to be looked for under `ocp4-prep-seed-*`, folders that do not exist."""
+        assert self._derive(LABELS, mce).input.lifecycle == "prod"
 
     def test_every_label_problem_at_once_and_nothing_raised(self):
         wanted = self._derive({"redbull.io/size": "kv7", "redbull.io/site": "haifa"})

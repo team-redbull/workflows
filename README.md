@@ -896,14 +896,14 @@ VM it made (the route below makes a VM with no install). Full page:
 **The zone's clusters come from day1, their numbers from the clusters themselves, only
 one run at a time chooses in a zone, and the chosen cluster builds the VM.**
 
-Input: `mce_cluster` (named `ocp4-<lifecycle>-mce-<site>-<id>`: the **site** and the
-**lifecycle** come from it), `infra_env` (the **flavor**, the **size** and the **zone** come from it),
+Input: `mce_cluster` (named `ocp4-<lifecycle>-mce-<site>-<id>`: the **site** comes from
+it; its lifecycle does not matter — seeds and KV clusters are always **prod**), `infra_env` (the **flavor**, the **size** and the **zone** come from it),
 `namespace` (default `inventory` — the VM's namespace on the KV cluster, verbatim, a
 kubevirt-redfish chassis namespace the platform created) and an optional `count`. The
-API derives flavor, site, lifecycle, zone, cpu and memory once; the run carries them.
+API derives flavor, site, zone, cpu and memory once, and sets the seeds' lifecycle to `prod`; the run carries them.
 
 1. **listing-kv-clusters** — the zone's KV clusters, oldest first, from the day1 folders
-   of the zone's seeds OF THE MCE's LIFECYCLE, `sites/<site>/mces/ocp4-<lifecycle>-seed-<site>-<zone>-<id>/hostedClusters/`,
+   of the zone's PROD seeds, whatever the MCE's lifecycle, `sites/<site>/mces/ocp4-prod-seed-<site>-<zone>-<id>/hostedClusters/`,
    with the placement buffer — read at `main` by the **cluster-lifecycle worker** (it
    holds the day1 token) on the snapshot cached by commit. A file whose NodePools do not
    all label the zone, whose name is off the convention or names another zone or lifecycle

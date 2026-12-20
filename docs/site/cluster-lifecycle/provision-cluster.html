@@ -268,7 +268,7 @@
   anaf: "unit-b"
   mador: "unit-c"
 
-mastertag: 4.22.8
+mastertag: 4.22.20
 
 nodepool:
 - infraEnvName: dell-r660-site4-128c-1024gb-5tb
@@ -279,7 +279,7 @@ nodepool:
   - name: nm-conf
   - name: worker-kubeletconfig-reserved
   - name: nic-ring-buffer
-  - name: workers-chrony-configuration
+  - name: worker-ntp-configuration
 
 vlanId: 23
 
@@ -343,7 +343,7 @@ owner:
   anaf: "unit-b"
   mador: "unit-c"
 
-mastertag: 4.22.8
+mastertag: 4.22.20
 
 nodepool:
 - infraEnvName: dell-r660-site4-128c-1024gb-5tb
@@ -354,7 +354,7 @@ nodepool:
   - name: nm-conf
   - name: worker-kubeletconfig-reserved
   - name: nic-ring-buffer
-  - name: workers-chrony-configuration
+  - name: worker-ntp-configuration
 
 <span class="c">// 202 response</span>
 { "workflow_id": "provision-cluster-ocp4-prep-e2e-site2-a", "run_id": "…" }
@@ -389,8 +389,8 @@ curl -X POST -H 'Content-Type: application/yaml' --data-binary @cluster.yaml \
 <span class="c">// COMPLETED</span>
 { …, "status": "COMPLETED",
   "result": { "cluster": "ocp4-prep-e2e-site2-a", "cluster_name": "prep-e2e-site2-a",
-              "site": "site2", "mce": "ocp4-prep-mce-site2-a", "mastertag": "4.22.8",
-              "config_names": ["nm-conf", "worker-kubeletconfig-reserved", "nic-ring-buffer", "workers-chrony-configuration"],
+              "site": "site2", "mce": "ocp4-prep-mce-site2-a", "mastertag": "4.22.20",
+              "config_names": ["nm-conf", "worker-kubeletconfig-reserved", "nic-ring-buffer", "worker-ntp-configuration"],
               "vlan_id": 23, "segment": "10.20.90.0/24", "epg_name": "EPG_HC_23", "network": "10.20.90.0",
               "branch": "provision-cluster/ocp4-prep-e2e-site2-a",
               "cluster_file": "sites/site2/mces/ocp4-prep-mce-site2-a/hostedClusters/ocp4-prep-e2e-site2-a.yaml",
@@ -473,7 +473,7 @@ curl -X POST -H 'Content-Type: application/yaml' --data-binary @cluster.yaml \
         <thead><tr><th>Where</th><th>Name</th><th>Rules</th><th>What it's for</th></tr></thead>
         <tbody>
           <tr><td class="k">query</td><td class="k">cluster</td><td class="muted">required; DNS-1123 label ≤ 24 chars, with or without <code>ocp4-</code></td><td class="muted">The cluster: the day1 file <code>ocp4-&lt;name&gt;.yaml</code>, the Argo CD Application, the Segments Manager's cluster, the run's id.</td></tr>
-          <tr><td class="k">query</td><td class="k">mce</td><td class="muted">required; a folder name (lowercase, digits, dashes)</td><td class="muted">The MCE folder under <code>sites/&lt;site&gt;/mces/</code>, verbatim; the site is read from where it is.</td></tr>
+          <tr><td class="k">query</td><td class="k">mce</td><td class="muted">required; a folder name (lowercase, digits, dashes), with or without <code>ocp4-</code></td><td class="muted">The MCE folder under <code>sites/&lt;site&gt;/mces/</code>, <code>ocp4-</code> added when missing; the site is read from where it is.</td></tr>
           <tr><td class="k">body</td><td class="k">the cluster file</td><td class="muted">required; <code>application/yaml</code>; one mapping, ≤ 256 KiB</td><td class="muted">Sent verbatim. Must carry <code>mastertag</code>, <code>nodepool</code>, <code>owner.{merkaz,anaf,mador}</code>; must not carry <code>vlanId</code>, <code>dhcp_values</code>, <code>mcConfigMap</code>, <code>tuningConfigmap</code>, <code>AutomateAllocation</code>.</td></tr>
         </tbody>
       </table>

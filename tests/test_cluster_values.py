@@ -53,9 +53,9 @@ class TestValidation:
         _layers(tmp_path)
         validated = _validate(tmp_path, EXAMPLE_CLUSTER_FILE)
         assert validated.cluster_name == "prep-e2e-site2-a"
-        assert validated.mastertag == "4.22.8"
+        assert validated.mastertag == "4.22.20"
         assert validated.config_names == [
-            "nm-conf", "worker-kubeletconfig-reserved", "nic-ring-buffer", "workers-chrony-configuration",
+            "nm-conf", "worker-kubeletconfig-reserved", "nic-ring-buffer", "worker-ntp-configuration",
         ]
         assert validated.day2_sigs == [] and validated.day2_env is None
 
@@ -72,16 +72,16 @@ class TestValidation:
     @pytest.mark.parametrize("mastertag", ["4.22", "v4.22.8", "4.22.8.1", "latest", "4.22.8 x86"])
     def test_a_malformed_mastertag_is_refused(self, tmp_path, mastertag):
         _layers(tmp_path)
-        assert "`mastertag`" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE.replace("4.22.8", mastertag))
+        assert "`mastertag`" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE.replace("4.22.20", mastertag))
 
     @pytest.mark.parametrize("mastertag", ["4.22.8", "4.22.8-x86_64", "4.16.27-arm64"])
     def test_a_release_with_or_without_arch_is_accepted(self, tmp_path, mastertag):
         _layers(tmp_path)
-        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE.replace("4.22.8", mastertag)).mastertag == mastertag
+        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE.replace("4.22.20", mastertag)).mastertag == mastertag
 
     def test_a_quoted_mastertag_is_read_as_text(self, tmp_path):
         _layers(tmp_path)
-        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE.replace("4.22.8", '"4.22.8"')).mastertag == "4.22.8"
+        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE.replace("4.22.20", '"4.22.20"')).mastertag == "4.22.20"
 
     @pytest.mark.parametrize(("field", "value"), [("merkaz", "unit-a"), ("anaf", "unit-b"), ("mador", "unit-c")])
     def test_each_owner_field_is_required(self, tmp_path, field, value):
@@ -116,7 +116,7 @@ class TestValidation:
     def test_a_config_shared_by_two_pools_is_listed_once_in_first_seen_order(self, tmp_path):
         _layers(tmp_path)
         text = EXAMPLE_CLUSTER_FILE + "- infraEnvName: other\n  replicas: 1\n  configs:\n  - name: nic-ring-buffer\n  - name: extra\n"
-        assert _validate(tmp_path, text).config_names[-2:] == ["workers-chrony-configuration", "extra"]
+        assert _validate(tmp_path, text).config_names[-2:] == ["worker-ntp-configuration", "extra"]
 
     @pytest.mark.parametrize(
         "key",
@@ -337,7 +337,7 @@ class TestTheRerunCheck:
         [
             (("vlanId: 23", "vlanId: 24"), "vlanId"),
             (("replicas: 2", "replicas: 3"), "nodepool"),
-            (("4.22.8", "4.22.9"), "mastertag"),
+            (("4.22.20", "4.22.21"), "mastertag"),
             (('"10.20.90.0"', '"10.20.91.0"'), "dhcp_values"),
         ],
     )

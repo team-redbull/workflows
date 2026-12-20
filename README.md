@@ -1022,7 +1022,7 @@ owner:
   anaf: "unit-b"
   mador: "unit-c"
 
-mastertag: 4.22.8
+mastertag: 4.22.20
 
 nodepool:
 - infraEnvName: dell-r660-site4-128c-1024gb-5tb
@@ -1033,7 +1033,7 @@ nodepool:
   - name: nm-conf
   - name: worker-kubeletconfig-reserved
   - name: nic-ring-buffer
-  - name: workers-chrony-configuration
+  - name: worker-ntp-configuration
 ```
 
 The run reads day1 `main` for the MCE folder (found by name under

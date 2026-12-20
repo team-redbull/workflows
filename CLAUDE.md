@@ -1933,8 +1933,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `docs/design/provision-cluster.md`). The caller hands over the COMPLETE hosted-cluster YAML a
   person wrote — the request BODY, `application/yaml`, verbatim; Swagger pre-fills the slim shape
   (`EXAMPLE_CLUSTER_FILE` in the router) — plus `cluster` (canonicalised to the file stem
-  `ocp4-<clusterName>`) and `mce` (the MCE FOLDER name, verbatim: `ocp4-mce-site2` and
-  `ocp4-mce-site4-prep` are real folders no convention parses; the folder is found by NAME among
+  `ocp4-<clusterName>`) and `mce` (the MCE FOLDER name, its `ocp4-` added when missing
+  like `cluster`'s, otherwise verbatim: `ocp4-mce-site2` and `ocp4-mce-site4-prep` are real folders
+  no convention parses; the folder is found by NAME among
   `sites/*/mces/`, never derived). The run: (1) `inspect_cluster_target` at day1 `main` — the folder,
   no file of that name there yet, and the text judged against the merged value layers the way the
   chart renders them (REQUIRED `mastertag`, non-empty `nodepool`, `owner.{merkaz,anaf,mador}`;

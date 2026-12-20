@@ -108,7 +108,7 @@ class TestInspect:
     async def test_finds_the_mce_folder_by_name_and_derives_the_target(self, origin):
         target = await _inspect(origin)
         assert (target.site, target.mce_dir, target.cluster_name, target.mastertag) == (
-            "site2", MCE_DIR, "prep-e2e-site2-a", "4.22.8")
+            "site2", MCE_DIR, "prep-e2e-site2-a", "4.22.20")
         assert target.config_names[0] == "nm-conf"
         assert target.revision == _git("rev-parse", "main", cwd=origin).strip()
 

@@ -165,10 +165,10 @@
           <div class="calls">
             <div class="call sm"><span class="verb">git</span><span class="path">ls-remote main every time &middot; a clone only when main moved (the snapshot cached by commit) &middot; DAY1_REPO_URL, read only</span></div>
           </div>
-          <p class="note">A file is <b>usable</b> only when day1 confirms it for this zone: every one of its
-          NodePools labels its nodes <code>topology.kubernetes.io/zone</code> with the seed&rsquo;s zone, and
-          its name is <code>ocp4-&lt;lifecycle&gt;-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code> with the
-          seed&rsquo;s site, zone and lifecycle. Any other file
+          <p class="note">A file is <b>usable</b> only when day1 confirms it for this zone: its name is
+          <code>ocp4-&lt;lifecycle&gt;-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code> with the
+          seed&rsquo;s site, zone and lifecycle. Its NodePools&rsquo; <code>topology.kubernetes.io/zone</code>
+          nodeLabels are not read: the seed folder and the name already say the zone. Any other file
           is a <code>day1-problem</code> row in the table and is <b>never read</b>. Only the files under
           the seed folders are KV clusters: the seeds sit beside the MCEs in <code>mces/</code>, and a file
           under any other folder there (an MCE&rsquo;s) is not one, even one whose name mentions kubevirt.
@@ -497,7 +497,7 @@
       <table>
         <thead><tr><th>reason</th><th>meaning</th></tr></thead>
         <tbody>
-          <tr><td class="k">day1-problem</td><td class="muted">day1 lists the file with a problem (its NodePools name another zone, or none; a name outside the convention). Never read at all.</td></tr>
+          <tr><td class="k">day1-problem</td><td class="muted">day1 lists the file with a problem (a name outside the convention, or one of another site, zone or lifecycle than its seed folder). Never read at all.</td></tr>
           <tr><td class="k">no-worker</td><td class="muted">Nothing polled the cluster&rsquo;s queue within 30 seconds: its worker is not deployed, is down, or is deployed under another name.</td></tr>
           <tr><td class="k">unreachable</td><td class="muted">The worker answered but could not read its cluster in time, answered for another cluster, or gave no figures within 2 minutes.</td></tr>
           <tr><td class="k">no-nodes</td><td class="muted">The cluster has no usable node.</td></tr>
@@ -970,8 +970,8 @@
     <ol>
       <li><b>Its day1 file</b>, in its zone&rsquo;s seed folder
         (<code>sites/&lt;site&gt;/mces/ocp4-prod-seed-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;/hostedClusters/</code>), named
-        <code>ocp4-prod-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code> (seeds and KV clusters are always prod), every NodePool labelling its nodes
-        <code>topology.kubernetes.io/zone</code> with that zone.</li>
+        <code>ocp4-prod-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code> (seeds and KV clusters are always prod). Its NodePools&rsquo; zone
+        nodeLabels are not read by create-vm.</li>
       <li><b>The <code>vm-lifecycle-worker</code> chart</b> on the cluster, through day2: <code>kvCluster</code>
         = the day1 file name, the Temporal host and CA, the storage class, the network. No MAC value:
         the MAC comes from the cluster&rsquo;s KubeMacPool.</li>

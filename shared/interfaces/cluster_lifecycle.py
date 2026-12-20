@@ -196,10 +196,10 @@ async def list_kv_clusters(request: KvClusterListRequest) -> KvClusterList:
     snapshot of `main`: the remote is asked for its head every time, and a
     clone happens only when the head moved. Each file is one entry, sorted by
     the sequence letter its name ends with. An entry's `zone` is set only when
-    every one of its NodePools labels its nodes with the seed's zone and its name
-    — `ocp4-<lifecycle>-kv-<site>-<zone>-<id>`, which also gives its `id` — has
-    the seed's site, zone and lifecycle; otherwise `problems` says why and the run
-    never uses it. A zone with no such seed is an EMPTY list, never an error.
+    its name — `ocp4-<lifecycle>-kv-<site>-<zone>-<id>`, which also gives its
+    `id` — has the seed's site, zone and lifecycle (its NodePools' zone
+    nodeLabels are not read); otherwise `problems` says why and the run never
+    uses it. A zone with no such seed is an EMPTY list, never an error.
     `folder` names the seed folders as a pattern. `buffer_percent` is this
     worker's HEADROOM_BUFFER_PERCENT. Observe-only. Raises a NON-RETRYABLE
     ApplicationError of type Day1QueryInvalidError for a request without a

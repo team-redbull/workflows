@@ -1181,15 +1181,17 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     under a folder whose name parses as a seed's (`seed_of`) is `kv`; a file under any other folder
     there, an MCE's, is `hc` — never by name (day1 has `ocp4-test-kubevirt-site4` under an MCE, an
     ordinary `hc`) and never by `platform: kubevirt`. A file is USABLE only when day1 CONFIRMS it
-    for the zone: every NodePool labels its nodes `topology.kubernetes.io/zone` with the seed's zone,
-    the name is `ocp4-<lifecycle>-kv-<site>-<zone>-<id>` and its site, zone and lifecycle are the
-    seed folder's, and the seed is of this site (the convention's §4.b: the zone in the name, the
-    seed's and the NodePools' must agree) (`ClusterRecord.blocking` / `confirmed_zone`;
+    for the zone: the name is `ocp4-<lifecycle>-kv-<site>-<zone>-<id>` and its site, zone and
+    lifecycle are the seed folder's, and the seed is of this site (`ClusterRecord.blocking` /
+    `confirmed_zone`; the NodePools' `topology.kubernetes.io/zone` nodeLabels are NOT read — the
+    operator, 2026-12-20: the folder and the name already say the zone, nothing reads a KV Node's
+    zone label, and a KV cluster sits in one zone whole; the convention's §4.b still lists them as a
+    third source, a divergence to raise with its owner, do not re-add the check before it changes;
     `KvClusterEntry.zone` and `.id`; `create_vm.usable`). Any other file is a `day1-problem` row and
     NEVER read. **Judging day1's values is not create-vm's job**: a YAML
     warning (a key written twice in any value layer — `sites/configValues.yaml` puts it in every
     record) is in `problems` and blocks NOTHING; only `blocking` (the zone label, the name, the
-    site) takes a file out, because placement depends on those. The
+    site, the lifecycle) takes a file out, because placement depends on those. The
     list is read BEFORE the lock, so the locked part stays short, and carries the commit
     (`day1_revision` in the result). The zone lock is per (site, zone): the runs of every MCE of
     the site, whatever its lifecycle, choose among the same prod clusters, one at a time.
@@ -1394,7 +1396,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     `gitops/services/` entry, the two agent charts) → the brain → the cluster-lifecycle limb (the
     listing; `HEADROOM_BUFFER_PERCENT` has a default, so the chart need not ship first) → the
     chart sync → the vm-lifecycle image. Per zone its seed folder in day1; per KV cluster, at its
-    creation, its day1 file (NodePools labelling the zone) and, through day2, the
+    creation, its day1 file (under its zone's seed folder, named for the zone) and, through day2, the
     `vm-lifecycle-worker` chart (`kvCluster` = the day1 file name, the Temporal Route and CA, the
     storage class, the network; no MAC value since 2026-11-25). A cluster in day1
     without a running worker is skipped as `no-worker`. add-server-to-mce's KubeVirt branch

@@ -35,10 +35,12 @@ asks `Day1`, or builds the path it writes with `mce_dir` / `cluster_file_path`.
   * kind `hc`: a hosted cluster under any other folder. KV clusters are hosted
     clusters too, so `hc` means "not under a seed", not "not KubeVirt".
   * zone (kv only): the seed folder's (`seed_zone`), cross-checked against the
-    zone in the cluster's own name and EVERY NodePool's
-    `nodeLabels["topology.kubernetes.io/zone"]` in the merged values (the
-    convention's §4.b: all three must agree); any disagreement, or no NodePool
-    at all, is a `problems` line — the record is still returned, with it.
+    zone in the cluster's own name; a disagreement is a `problems` line — the
+    record is still returned, with it. NOT against the NodePools'
+    `nodeLabels["topology.kubernetes.io/zone"]` (the operator, 2026-12-20): the
+    folder and the name already say the zone, nothing reads a KV Node's zone
+    label, and a KV cluster sits in one zone whole. The convention's §4.b still
+    lists the NodePools as a third source: a divergence, to raise with its owner.
   * id (kv only): the sequence letter the convention ends the name with
     (`ocp4-<lifecycle>-kv-<site>-<zone>-<id>`), given in creation order; a name
     off the convention has none, and a `problems` line.
@@ -95,7 +97,6 @@ from shared.cluster_names import (
     zone_number,
 )
 from shared.upgrade_layout import DAY1_CLUSTER_FILE as CLUSTER_FILE
-from shared.upgrade_layout import ZONE_LABEL
 
 SITES = "sites"
 MCES = "mces"
@@ -342,7 +343,7 @@ class ClusterRecord:
     revision: str
     # kv only: the lines of `problems` that make the file UNUSABLE as a KV cluster of its
     # seed's zone — a seed folder under another site, a name off the convention or of
-    # another site, NodePools that do not all label the zone. A key written twice in a
+    # another site, or of another zone or lifecycle. A key written twice in a
     # value layer is a problem too, but never one of these: judging day1's values is not
     # create-vm's job, only what its placement depends on is.
     blocking: list[str] = field(default_factory=list)
@@ -351,26 +352,6 @@ class ClusterRecord:
     def confirmed_zone(self) -> str | None:
         """The zone day1 CONFIRMS the cluster for: its seed's, when nothing blocks it."""
         return self.zone if self.zone is not None and not self.blocking else None
-
-
-def _zone_problems(merged: dict, zone: str, path: str) -> list[str]:
-    """Why the NodePools do not all say the cluster's nodes are in `zone`; [] when they do."""
-    nodepools = merged.get("nodepool")
-    if not isinstance(nodepools, list) or not nodepools:
-        return [f"{path}: no NodePool, so no `{ZONE_LABEL}` nodeLabel says its nodes are in zone {zone}"]
-    problems: list[str] = []
-    for index, entry in enumerate(nodepools):
-        labels = entry.get("nodeLabels") if isinstance(entry, dict) else None
-        label = labels.get(ZONE_LABEL) if isinstance(labels, dict) else None
-        if unset(label):
-            problems.append(
-                f"{path}: nodepool[{index}] has no `{ZONE_LABEL}` nodeLabel; under the seed of zone {zone} it must name it"
-            )
-        elif str(label) != zone:
-            problems.append(
-                f"{path}: nodepool[{index}] labels its nodes zone {str(label)!r}, but the file is under the seed of zone {zone}"
-            )
-    return problems
 
 
 def check_filters(*, site: str | None = None, env: str | None = None, kind: str = KIND_ALL, zone: str | None = None) -> None:
@@ -547,7 +528,6 @@ class Day1:
                         f"{path}: the name says lifecycle {parsed.lifecycle!r}, but the file is under seed {folder}, "
                         f"a {seed.lifecycle!r} one"
                     )
-            blocking += _zone_problems(values.merged, zone, path)
             problems += blocking
         if not values.cluster_name:
             problems.append(f"{path}: no clusterName in the file and none left in its name")

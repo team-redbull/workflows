@@ -263,7 +263,7 @@ async def test_list_day1_clusters_answers_from_day1_main_with_the_commit_it_read
         ("ocp4-prod-kv-five-az1-b", "b", "az1", "kv", "five", "ocp4-prod-seed-five-az1-a"),
     ]
     first, second = listed.clusters
-    assert second.problems == [] and len(first.problems) == 1 and "zone 'az2'" in first.problems[0]  # listed, with its problem
+    assert first.problems == [] and second.problems == []  # a NodePool's zone label is not read
     assert (first.cluster_name, first.hosted_cluster, first.hosted_cluster_namespace, first.path) == (
         "prod-kv-five-az1-a", "openshift-prod-kv-five-az1-a", "hcp-prod-kv-five-az1-a",
         f"{seed}/ocp4-prod-kv-five-az1-a.yaml")
@@ -296,8 +296,8 @@ async def test_list_kv_clusters_answers_a_zones_clusters_oldest_first_with_the_b
         f"{seed}/ocp4-prod-kv-five-az1-c.yaml": _ZONED.format(zone="az1"),
         f"{seed}/ocp4-prod-kv-five-az1-a.yaml": _ZONED.format(zone="az1"),
         f"{second}/ocp4-prod-kv-five-az1-b.yaml": _ZONED.format(zone="az1"),  # the zone's second seed: one order
-        f"{seed}/ocp4-prod-kv-five-az1-d.yaml": _ZONED.format(zone="az2"),     # its NodePools name another zone
-        f"{seed}/ocp4-prod-kv-five-az1-e.yaml": "mastertag: 4.19.1\n",        # no NodePool, so no zone at all
+        f"{seed}/ocp4-prod-kv-five-az1-d.yaml": _ZONED.format(zone="az2"),     # its NodePools name another zone: not read
+        f"{seed}/ocp4-prod-kv-five-az1-e.yaml": "mastertag: 4.19.1\n",        # no NodePool: not read either
         f"{seed}/ocp4-test-kubevirt-five.yaml": _ZONED.format(zone="az1"),     # a name off the convention
         f"{other}/ocp4-prod-kv-five-az2-f.yaml": _ZONED.format(zone="az2"),    # another zone's seed
         "sites/five/mces/ocp4-prep-seed-five-az1-a/hostedClusters/ocp4-prep-kv-five-az1-a.yaml":
@@ -314,24 +314,25 @@ async def test_list_kv_clusters_answers_a_zones_clusters_oldest_first_with_the_b
         ("ocp4-prod-kv-five-az1-a", "a", "az1"),
         ("ocp4-prod-kv-five-az1-b", "b", "az1"),
         ("ocp4-prod-kv-five-az1-c", "c", "az1"),
-        ("ocp4-prod-kv-five-az1-d", "d", None),          # listed, never confirmed for this zone
-        ("ocp4-prod-kv-five-az1-e", "e", None),
+        ("ocp4-prod-kv-five-az1-d", "d", "az1"),         # the folder and the name say az1
+        ("ocp4-prod-kv-five-az1-e", "e", "az1"),
         ("ocp4-test-kubevirt-five", None, None),         # no place in the order, last
     ]
     by_name = {c.name: c for c in listed.clusters}
     assert by_name["ocp4-prod-kv-five-az1-a"].problems == []
     assert by_name["ocp4-prod-kv-five-az1-b"].problems == []
-    assert "zone 'az2'" in by_name["ocp4-prod-kv-five-az1-d"].problems[0]
-    assert "no NodePool" in by_name["ocp4-prod-kv-five-az1-e"].problems[0]
+    assert by_name["ocp4-prod-kv-five-az1-d"].problems == []
+    assert by_name["ocp4-prod-kv-five-az1-e"].problems == []
     assert "ocp4-<lifecycle>-kv-<site>-<zone>-<id>" in by_name["ocp4-test-kubevirt-five"].problems[0]
     first = by_name["ocp4-prod-kv-five-az1-a"]
     assert (first.cluster_name, first.hosted_cluster, first.path) == (
         "prod-kv-five-az1-a", "openshift-prod-kv-five-az1-a", f"{seed}/ocp4-prod-kv-five-az1-a.yaml")
-    # What create-vm will use of it: exactly the three confirmed for the zone, oldest first.
+    # What create-vm will use of it: exactly the five confirmed for the zone, oldest first.
     from workflow_domains.vm_lifecycle.create_vm import usable
 
     assert [c.name for c in listed.clusters if usable(c, "az1")] == [
-        "ocp4-prod-kv-five-az1-a", "ocp4-prod-kv-five-az1-b", "ocp4-prod-kv-five-az1-c"]
+        "ocp4-prod-kv-five-az1-a", "ocp4-prod-kv-five-az1-b", "ocp4-prod-kv-five-az1-c",
+        "ocp4-prod-kv-five-az1-d", "ocp4-prod-kv-five-az1-e"]
 
     prep = await env.run(limb.list_kv_clusters, KvClusterListRequest(site="five", zone="az1", lifecycle="prep"))
     assert [(c.name, c.zone) for c in prep.clusters] == [("ocp4-prep-kv-five-az1-a", "az1")]

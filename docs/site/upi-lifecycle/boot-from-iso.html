@@ -111,9 +111,9 @@
       <div class="step"><div class="marker">1</div><div class="card">
         <div class="card-title"><h3>resolve_ucs_kvm_target</h3><span class="phase">phase <b>resolving-server</b></span></div>
         <p>UCS Central (Cisco&rsquo;s <code>ucscsdk</code>, read-only) looks up the one service-profile instance named like the server
-        (server-scan names a UCS server after its profile), bound to a <b>rack unit or a blade</b>, and its domain&rsquo;s UCS
+        (server-scan names a UCS server after its profile), bound to a <b>rack unit</b> (anything else is refused: the fleet has no blades), and its domain&rsquo;s UCS
         Manager. That UCS Manager (XML API) gives the KVM address: the profile&rsquo;s pooled out-of-band one
-        (<code>vnicIpV4PooledAddr</code>), else the server&rsquo;s own (<code>&lt;server&gt;/mgmt/if-1</code> extIp). It also gives
+        (<code>vnicIpV4PooledAddr</code>), else the rack unit&rsquo;s own (<code>&lt;rack unit&gt;/mgmt/if-1</code> extIp). It also gives
         the serial. Problems fail <code>UcsServiceProfileError</code>. There is no server-scan check here: the parent holds the
         server&rsquo;s lock.</p>
       </div></div>
@@ -132,7 +132,7 @@
           <li>Cisco&rsquo;s <code>kvm.html</code> in a browser window of its own, pointed straight at the CIMC&rsquo;s KVM;</li>
           <li>after the primary login, <code>activateVMedia()</code>, its confirm() accepted;</li>
           <li>the ISO handed to the page&rsquo;s <code>#fileDisk</code> and mapped as the CD/DVD;</li>
-          <li>a <b>HARD</b> power cycle (<code>computeBlade</code> or <code>computeRackUnit</code>), escalated to off and then on
+          <li>a <b>HARD</b> power cycle (<code>computeRackUnit</code>), escalated to off and then on
           when the reset is ignored for 90 s;</li>
           <li>then the session is held. Every 10 s the worker heartbeats the ISO bytes read (counted from the page&rsquo;s own
           websocket frames) and the boot watch&rsquo;s reading.</li>

@@ -1222,9 +1222,10 @@ class UcsServiceProfileError(OrchestratorError):
     """The service profile cannot be booted from the KVM. Deterministic.
 
     No service profile of that name or more than one, a profile bound to no
-    server, a server that is not a rack unit (a blade's KVM is not supported
-    yet), no out-of-band KVM address pooled for the profile, or a server with no
-    serial to check in server-scan. The message names which.
+    server, a server that is not a rack unit (the fleet has no blades), no
+    out-of-band KVM address (none pooled for the profile, none on the rack
+    unit's CIMC), or a server with no serial to check in server-scan. The
+    message names which.
     """
 
 

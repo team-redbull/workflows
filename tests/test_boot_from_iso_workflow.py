@@ -48,14 +48,14 @@ from workflow_domains.upi_lifecycle.boot_from_iso import BootFromIsoWorkflow, me
 CLUSTER = "ocp4-prod-mce-tlv-a"
 ISO = "http://isos.ocp4-prod-mce-tlv-a/ocp-x.iso"
 TARGET = UcsKvmTarget(
-    service_profile="ocp-b200-tlv-07", sp_dn="org-root/ls-ocp-b200-tlv-07", server_dn="sys/chassis-1/blade-7",
-    ucsm_host="10.0.0.10", kvm_ip="10.9.0.77", serial="FCH2345ABCD", model="UCSB-B200-M5",
+    service_profile="ocp-c220-tlv-07", sp_dn="org-root/ls-ocp-c220-tlv-07", server_dn="sys/rack-unit-7",
+    ucsm_host="10.0.0.10", kvm_ip="10.9.0.77", serial="FCH2345ABCD", model="UCSC-C220-M5SX",
 )
 PREPARED = PreparedIso(path="/data/iso/k1.uefi.iso", size=1_300_000_000, sha256="ab" * 32,
                        volume_id="rhcos-422", efi_fat="FAT12", remastered=True)
 
 
-def _server(vendor: str, name: str = "ocp-b200-tlv-07") -> AcquiredServer:
+def _server(vendor: str, name: str = "ocp-c220-tlv-07") -> AcquiredServer:
     return AcquiredServer(id="srv_1", name=name, vendor=vendor.lower(), bmc_vendor=vendor,
                           bmc=BmcEndpoint(host="10.9.9.9"), health_overall="HEALTHY")
 
@@ -218,11 +218,11 @@ async def test_ucs_maps_over_the_kvm_holds_and_unmaps_on_release():
         assert progress.media == "ucs-kvm" and progress.kvm_ip == TARGET.kvm_ip and progress.remastered
         await asyncio.sleep(0.2)
         assert "session-unmapped" not in fake.calls
-        await handle.signal(BootFromIsoWorkflow.release, "Node ocp-b200-tlv-07 is Ready")
+        await handle.signal(BootFromIsoWorkflow.release, "Node ocp-c220-tlv-07 is Ready")
         result: BootFromIsoResult = await asyncio.wait_for(handle.result(), timeout=60)
     # The service profile is the server's name (server-scan's name for a UCS
     # server); the ISO is the cluster's URL; no Redfish call at all.
-    assert fake.calls == ["resolve:ocp-b200-tlv-07", f"prepare:{ISO}", "session", "session-unmapped"]
+    assert fake.calls == ["resolve:ocp-c220-tlv-07", f"prepare:{ISO}", "session", "session-unmapped"]
     # The release is a cancel the run WAITS for; the session's own report is
     # what the result carries.
     assert result.media == "ucs-kvm" and result.ended == "released" and result.bytes_read == 4096
@@ -255,7 +255,7 @@ async def test_a_permanent_ucs_error_fails_the_run_once(error):
     async with _Harness(fake) as client:
         failure = await _failure(await _start(client, "CISCO"))
     assert failure.type == type(error).__name__
-    assert fake.calls.count("session") <= 1 and fake.calls.count("resolve:ocp-b200-tlv-07") == 1
+    assert fake.calls.count("session") <= 1 and fake.calls.count("resolve:ocp-c220-tlv-07") == 1
 
 
 async def test_cancelling_the_run_ends_a_ucs_session_too():

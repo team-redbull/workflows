@@ -18,7 +18,7 @@ x, if UCS do y"):
   worker (UCS Central / UCS Manager accounts, a headless Chromium sidecar):
     1. resolving-server — UCS Central: the service profile named like the server
                       (server-scan names a UCS server after its profile), its
-                      rack unit or blade, its UCS Manager; the KVM address and
+                      rack unit, its UCS Manager; the KVM address and
                       the serial from that UCS Manager.
     2. preparing-iso — the ISO downloaded from the cluster's URL onto the
                       worker's volume, a FAT12 El Torito EFI image rebuilt as

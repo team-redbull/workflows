@@ -315,7 +315,7 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, j
     async def resolve_ucs_kvm_target(ref: UcsServiceProfileRef) -> UcsKvmTarget:
         calls.setdefault("kvm_resolve", []).append(ref.service_profile)
         return UcsKvmTarget(service_profile=ref.service_profile, sp_dn=f"org-root/ls-{ref.service_profile}",
-                            server_dn="sys/chassis-1/blade-3", ucsm_host="10.0.0.10", kvm_ip="10.9.0.7",
+                            server_dn="sys/rack-unit-3", ucsm_host="10.0.0.10", kvm_ip="10.9.0.7",
                             serial="FCH2233ABCD")
 
     @activity.defn
@@ -386,7 +386,7 @@ async def test_a_ucs_server_boots_over_its_kvm_and_the_iso_is_unmapped_once_its_
     assert "boot" not in calls and "eject" not in calls
     assert calls["kvm_resolve"] == ["ocp-r760-tlv-abc"]
     assert calls["kvm_iso"] == ["http://isos/ocp-r760-tlv-abc.iso"]
-    assert calls["kvm_session"] == ["sys/chassis-1/blade-3"]
+    assert calls["kvm_session"] == ["sys/rack-unit-3"]
     # Released once the Node was Ready: unmapped before the finish.
     assert calls["kvm_unmapped"] == [True] and calls["finish_after"] == [["kvm_unmapped"]]
     assert result.node.ready and result.boot_media == "ucs-kvm"
@@ -403,7 +403,7 @@ async def test_a_boot_that_fails_before_the_join_fails_the_run():
             await _add(client)
     error = _error(exc_info.value)
     assert error.type == "BootFromIsoFailedError" and "IsoNotReadError" in error.message
-    assert calls["kvm_session"] == ["sys/chassis-1/blade-3"]  # permanent: one attempt
+    assert calls["kvm_session"] == ["sys/rack-unit-3"]  # permanent: one attempt
     assert "finish" not in calls and "release" not in calls  # the lock is left to its TTL
 
 

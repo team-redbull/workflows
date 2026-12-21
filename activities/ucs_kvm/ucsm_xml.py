@@ -209,21 +209,11 @@ def kvm_page_url(fi_web_host: str, kvm_ip: str, kvm_port: int, user: str, tokens
     return f"https://{fi_web_host}/app/ucsm/kvm.html?{urllib.parse.urlencode(query, safe='/')}"
 
 
-def server_class(server_dn: str) -> str:
-    """The UCS Manager class of a server by its DN: a blade or a rack unit.
-
-    A rack unit is what the tool verified live; a blade takes the same calls on
-    `computeBlade` (the same `adminPower` values, the same KVM page), which no
-    one has run yet.
-    """
-    return "computeBlade" if "/blade-" in server_dn else "computeRackUnit"
-
-
 async def mgmt_kvm_ip(session: UcsmSession, server_dn: str) -> str:
-    """The server's own out-of-band address (its CIMC's `mgmt/if-1` extIp), or "".
+    """The rack unit's own out-of-band address (its CIMC's `mgmt/if-1` extIp), or "".
 
     Where UCS Manager puts the KVM address when the service profile has none
-    pooled: on the physical server, from the domain's ext-mgmt pool.
+    pooled: on the rack unit itself, from the domain's ext-mgmt pool.
     """
     interface = await session.resolve_dn(f"{server_dn}/mgmt/if-1")
     addr = (interface.get("extIp") or "") if interface is not None else ""
@@ -232,11 +222,10 @@ async def mgmt_kvm_ip(session: UcsmSession, server_dn: str) -> str:
 
 async def _set_admin_power(session: UcsmSession, server_dn: str, value: str) -> None:
     dn = xml_attr(server_dn)
-    cls = server_class(server_dn)
     await session.call(
         "configConfMos",
         'inHierarchical="false"',
-        f'<inConfigs><pair key="{dn}"><{cls} adminPower="{value}" dn="{dn}" status="modified"/>'
+        f'<inConfigs><pair key="{dn}"><computeRackUnit adminPower="{value}" dn="{dn}" status="modified"/>'
         "</pair></inConfigs>",
     )
 

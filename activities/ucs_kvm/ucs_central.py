@@ -6,9 +6,10 @@ SDK is what knows that routing. It is synchronous, so every call runs in a
 thread (`asyncio.to_thread`) under a deadline, never on the worker's event
 loop. Plain parameters, no settings, no Temporal (CLAUDE.md §1).
 
-Central names a server `compute/sys-<id>/rack-unit-<n>` (a blade
-`compute/sys-<id>/chassis-<c>/blade-<n>`); its domain's UCS Manager names the
-same server `sys/rack-unit-<n>` (`sys/chassis-<c>/blade-<n>`). Both are returned.
+Central names a rack unit `compute/sys-<id>/rack-unit-<n>`; its domain's UCS
+Manager names the same server `sys/rack-unit-<n>`. Both are returned. RACK UNITS
+ONLY: the fleet has no blades (the operator, 2026-12-21), so a profile bound to
+anything else is refused.
 """
 
 from __future__ import annotations
@@ -44,12 +45,12 @@ def _classify(exc: Exception, what: str) -> Exception:
 
 
 def _system_dn(central_server_dn: str) -> str:
-    """`compute/sys-1008/chassis-1/blade-2` (or `/rack-unit-3`) -> `compute/sys-1008`, the domain."""
+    """`compute/sys-1008/rack-unit-3` -> `compute/sys-1008`, the domain."""
     return "/".join(central_server_dn.split("/", 2)[:2])
 
 
 def _domain_dn(central_server_dn: str) -> str:
-    """`compute/sys-1008/rack-unit-3` -> `sys/rack-unit-3`; `…/chassis-1/blade-2` -> `sys/chassis-1/blade-2`."""
+    """`compute/sys-1008/rack-unit-3` -> `sys/rack-unit-3`, the same server in its UCS Manager."""
     parts = central_server_dn.split("/", 2)
     return f"sys/{parts[2]}" if central_server_dn.startswith("compute/") and len(parts) == 3 else central_server_dn
 
@@ -83,9 +84,10 @@ def _find(host: str, username: str, password: str, service_profile: str) -> Cent
             raise UcsServiceProfileError(
                 f"service profile {service_profile!r} is bound to no server (its pnDn is empty): associate it first"
             )
-        if "/rack-unit-" not in central_server_dn and "/blade-" not in central_server_dn:
+        if "/rack-unit-" not in central_server_dn:
             raise UcsServiceProfileError(
-                f"service profile {service_profile!r} runs on {central_server_dn}, neither a rack unit nor a blade"
+                f"service profile {service_profile!r} runs on {central_server_dn}, not a rack unit: only rack "
+                "units boot over the KVM (the fleet has no blades)"
             )
         try:
             system = handle.query_dn(_system_dn(central_server_dn))

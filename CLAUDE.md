@@ -371,9 +371,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     the parent at once (`BootFromIsoFailedError`, the join cancelled), a failure after the join is
     a `boot_note`, a busy id is `BootFromIsoBusyError`. No server-scan check in the child: the
     parent's lock is that check.
-  - **Blades and rack units**: `computeBlade` / `computeRackUnit` by DN for the power change; the
-    KVM address is the profile's pooled one, else the server's own `mgmt/if-1` extIp. The tool ran
-    on a C220 M5 rack unit only: a blade is unverified.
+  - **Rack units only** (the operator, 2026-12-21: the fleet has no blades — do not re-add blade
+    support): a profile bound to anything but a rack unit is `UcsServiceProfileError`, and the power
+    change is `computeRackUnit`. The KVM address is the profile's pooled one, else the rack unit's
+    own `mgmt/if-1` extIp. The tool ran on a C220 M5.
   - **UCS: Cisco's own KVM page in a headless browser, NOTHING changed in UCS.** Ported from the
     ucs-iso-boot tool v0.3.0 (its "approach 2", tested by the operator): the C220 M5's UEFI offers
     the KVM vDVD only when Cisco's JavaScript owns the session, so the page maps and streams;
@@ -398,7 +399,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **The ISO cache is the volume itself**: keyed by URL + ETag/Last-Modified/length, else by the
     run id (an image service may serve new content at one URL); a file's mtime is its last use
     (the session touches it); eviction takes ISOs idle an hour, oldest first. No registry.
-  - **Not built / not verified**: a blade, add-server-to-mce using it (it PXE-boots IPMI blades),
+  - **Not built / not verified**: add-server-to-mce using it (it PXE-boots IPMI servers),
     two sessions at once in one browser, an RHCOS ISO's root filesystem over the KVM, and THE
     REBOOT: the vDVD is before the disk in the profile's boot order and add-server-to-upi unmaps
     only once the Node is Ready, after the installer's own reboot — whether that reboot boots the

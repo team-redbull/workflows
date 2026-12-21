@@ -29,7 +29,7 @@ from activities.ucs_kvm import kvm_session
 from activities.ucs_kvm.boot_watch import BootWatchRules
 from activities.ucs_kvm.kvm_browser import KvmBrowser
 from shared.exceptions import IsoNotReadError, KvmBrowserError, KvmSessionLostError
-from shared.models.server_provisioning import UcsKvmTarget
+from shared.models.upi_lifecycle import UcsKvmTarget
 from tests.test_ucs_kvm_ucsm import RACK, FakeUcsm
 
 CDP = "http://127.0.0.1:9222"
@@ -227,7 +227,7 @@ async def test_a_worker_shutdown_is_not_an_eject(chromium, ucsm, iso, monkeypatc
 
 async def test_a_retry_after_the_power_cycle_maps_nothing(chromium, ucsm, iso):
     fake, _ = chromium
-    with pytest.raises(KvmSessionLostError, match="start boot-iso-ucs again"):
+    with pytest.raises(KvmSessionLostError, match="run add-server-to-upi again"):
         await _session(iso, [], previous={"stage": "holding", "power_cycled": True, "bytes_read": 9})
     assert fake.url_opened is None and ucsm.methods == []
 

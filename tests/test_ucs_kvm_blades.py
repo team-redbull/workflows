@@ -1,7 +1,7 @@
 """A UCS BLADE through the ucs-kvm limb: its DN, its power object, its KVM address.
 
 server-scan's UCS fleet is mostly blades (`compute/sys-<id>/chassis-<c>/blade-<n>`),
-and add-server-to-upi boots them through boot-iso-ucs. The tool this limb was
+and add-server-to-upi boots them through boot-from-iso. The tool this limb was
 ported from ran on a C220 M5 rack unit only; what changes for a blade is
 pinned here: the domain DN, `computeBlade` for the power change, and the
 blade's own out-of-band address when its service profile pools none.

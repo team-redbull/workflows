@@ -48,7 +48,7 @@ _WORKFLOW_MODULES = [
     "workflow_domains/segment_lifecycle/allocate_segment.py",
     "workflow_domains/segment_lifecycle/initialize_segment.py",
     "workflow_domains/server_provisioning/provision_dell_server.py",
-    "workflow_domains/server_provisioning/boot_iso_ucs.py",
+    "workflow_domains/upi_lifecycle/boot_from_iso.py",
     "workflow_domains/segment_lifecycle/release_segment.py",
     "workflow_domains/vm_lifecycle/create_vm.py",
     "workflow_domains/vm_lifecycle/delete_vm.py",

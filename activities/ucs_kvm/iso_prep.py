@@ -46,7 +46,7 @@ import httpx
 
 from activities.ucs_kvm import fat
 from shared.exceptions import IsoCacheFullError, IsoDownloadError, IsoRejectedError
-from shared.models.server_provisioning import PreparedIso
+from shared.models.upi_lifecycle import PreparedIso
 
 SECTOR = 2048
 TIMEOUT = httpx.Timeout(60.0, connect=15.0)

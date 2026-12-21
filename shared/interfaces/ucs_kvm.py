@@ -5,7 +5,7 @@ UCS_KVM_ACTIVITY_QUEUE by the `ucs-kvm-worker` deployment: ONE for the estate,
 on the hub, holding the UCS Central and UCS Manager accounts and running a
 headless Chromium as a sidecar. A limb of its own because nothing else holds
 those accounts or that browser (CLAUDE.md §2); the models are the
-server-provisioning domain's.
+upi-lifecycle domain's (boot-from-iso, add-server-to-upi's boot step, is its caller).
 
 WHY A BROWSER. A UCS-managed rack server has no Redfish, and the UEFI of the
 C220 M5 lists the KVM's virtual DVD as a boot option only when Cisco's own KVM
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from temporalio import activity
 
-from shared.models.server_provisioning import (
+from shared.models.upi_lifecycle import (
     IsoPrepRequest,
     PreparedIso,
     UcsKvmBootOutcome,

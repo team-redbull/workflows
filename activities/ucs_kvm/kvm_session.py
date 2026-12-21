@@ -1,4 +1,4 @@
-"""One KVM session from map to unmap: the whole of boot-iso-ucs's boot, in one coroutine.
+"""One KVM session from map to unmap: the whole of boot-from-iso's UCS boot, in one coroutine.
 
     tokens -> KVM page -> primary login -> activate virtual media -> map the ISO
     -> HARD power cycle -> hold: heartbeat the bytes read and the boot watch's
@@ -35,7 +35,7 @@ from activities.ucs_kvm import iso_prep, ucs_central, ucsm_xml
 from activities.ucs_kvm.boot_watch import BootWatchRules, boot_state
 from activities.ucs_kvm.kvm_browser import KvmBrowser
 from shared.exceptions import IsoNotReadError, KvmBrowserError, KvmSessionLostError, UcsServiceProfileError
-from shared.models.server_provisioning import UcsKvmBootOutcome, UcsKvmTarget
+from shared.models.upi_lifecycle import UcsKvmBootOutcome, UcsKvmTarget
 
 WATCH_INTERVAL = 10.0
 
@@ -80,7 +80,7 @@ async def boot_and_hold(
             f"the KVM session that streamed the ISO to {target.service_profile} ended after the power cycle "
             f"(the last heartbeat read {previous.get('bytes_read', 0)} bytes, {previous.get('boot_state')}): "
             "the worker or its browser restarted mid-boot, and mapping the ISO again cannot resume the "
-            "boot. The session is closed; start boot-iso-ucs again to boot the server from the start"
+            "boot. The session is closed; run add-server-to-upi again to boot the server from the start"
         )
 
     async with ucsm_xml.UcsmSession(target.ucsm_host, endpoints.ucsm_username, endpoints.ucsm_password) as ucsm:
@@ -138,7 +138,7 @@ async def boot_and_hold(
                 raise KvmSessionLostError(
                     f"the KVM page for {target.service_profile} stopped answering while the server booted from "
                     f"it ({browser.telemetry.bytes_read} bytes read, {state}): the browser closed the tab or "
-                    "crashed. Start boot-iso-ucs again"
+                    "crashed. Run add-server-to-upi again"
                 )
             await asyncio.sleep(WATCH_INTERVAL)
     except asyncio.CancelledError:

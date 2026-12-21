@@ -25,6 +25,7 @@ from shared.models.upi_lifecycle import (
     UpiServerLockRequest,
     VirtualMediaBoot,
     VirtualMediaBootRequest,
+    VirtualMediaEjectRequest,
 )
 
 
@@ -101,6 +102,19 @@ async def boot_from_virtual_media(request: VirtualMediaBootRequest) -> VirtualMe
 
 
 @activity.defn
+async def eject_virtual_media(request: VirtualMediaEjectRequest) -> bool:
+    """Eject whatever the server's Redfish CD/DVD virtual media slot holds.
+
+    boot-from-iso's Redfish path, once its parent released the ISO (the Node is
+    Ready). True when something was ejected; an empty slot is success, False.
+    Raises BmcCredentialsMissingError, RedfishAuthError,
+    VirtualMediaUnavailableError — deterministic; a busy or unreachable BMC is
+    the retryable RedfishError.
+    """
+    ...
+
+
+@activity.defn
 async def await_node_joined(request: NodeJoinRequest) -> NodeJoined:
     """Approve THIS host's CSRs until its Node is Ready, heartbeating.
 
@@ -116,9 +130,9 @@ async def await_node_joined(request: NodeJoinRequest) -> NodeJoined:
 
 @activity.defn
 async def finish_upi_node(request: FinishUpiNodeRequest) -> FinishedUpiNode:
-    """After the join: set the Node's labels (read back), eject the virtual media and
-    delete the ISO. The labels are required; the eject and the delete are best
-    effort, each failure a note. Idempotent. Raises UpiNodeAccessError —
-    deterministic; an outage is retryable.
+    """After the join: set the Node's labels (read back) and delete the ISO. The
+    labels are required; the delete is best effort, a failure a note (the media
+    is boot-from-iso's, ejected before this). Idempotent. Raises
+    UpiNodeAccessError — deterministic; an outage is retryable.
     """
     ...

@@ -42,7 +42,7 @@ async def main() -> None:
         client,
         task_queue=UCS_KVM_ACTIVITY_QUEUE,
         activities=[
-            # boot-iso-ucs
+            # boot-from-iso's UCS path (add-server-to-upi)
             resolve_ucs_kvm_target,
             prepare_ucs_iso,
             boot_ucs_iso_over_kvm,

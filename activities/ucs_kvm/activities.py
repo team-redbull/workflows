@@ -25,7 +25,7 @@ from temporalio import activity
 
 from activities.ucs_kvm import iso_prep, kvm_session
 from activities.ucs_kvm.boot_watch import BootWatchRules
-from shared.models.server_provisioning import (
+from shared.models.upi_lifecycle import (
     IsoPrepRequest,
     PreparedIso,
     UcsKvmBootOutcome,

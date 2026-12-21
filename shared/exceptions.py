@@ -1202,15 +1202,7 @@ class ServerNameNotAppliedError(OrchestratorError):
     convention for this machine (region and service tag included) in time."""
 
 
-# -- Server-provisioning domain (boot-iso-ucs) --------------------------------
-
-
-class BootIsoUpdateRefusedError(OrchestratorError):
-    """WORKFLOW-RAISED, by the `eject` Update's validator: the run is not holding an ISO.
-
-    An eject before the ISO is in, or after the run moved on. Nothing changed;
-    the API answers 409 with the phase the run is in.
-    """
+# -- upi-lifecycle: boot-from-iso's UCS path, the ucs-kvm limb ------------------
 
 
 class UcsError(OrchestratorError):
@@ -1816,14 +1808,14 @@ class SegmentWithoutDhcpError(OrchestratorError):
     `bond0.<vlan>`. Nothing was allocated."""
 
 
-class KvmSessionBusyError(OrchestratorError):
-    """WORKFLOW-RAISED. add-server-to-upi could not start its boot-iso-ucs child: a
-    run of that id already holds the server's KVM (a standalone boot, or an
-    earlier session still ending). Let it end or eject it, then run again."""
+class BootFromIsoBusyError(OrchestratorError):
+    """WORKFLOW-RAISED. add-server-to-upi could not start its boot-from-iso child: a
+    run of that id already holds the server's media (an earlier one still ending).
+    Let it end, then run again."""
 
 
-class BootIsoUcsFailedError(OrchestratorError):
-    """WORKFLOW-RAISED. add-server-to-upi's boot-iso-ucs child failed before the
+class BootFromIsoFailedError(OrchestratorError):
+    """WORKFLOW-RAISED. add-server-to-upi's boot-from-iso child failed before the
     Node joined (the message names the child's own failure type); the join wait
     is cancelled. The server's server-scan lock is left to its TTL."""
 

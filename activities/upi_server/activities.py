@@ -32,18 +32,19 @@ from shared.models.server_lifecycle import (
 )
 from shared.models.upi_lifecycle import (
     AllocateUpiServerRequest,
-    FinishedUpiNode,
     FinishUpiNodeRequest,
+    FinishedUpiNode,
     NodeIso,
     NodeIsoRequest,
-    NodeJoined,
     NodeJoinRequest,
+    NodeJoined,
     UpiNode,
     UpiNodeInspectRequest,
     UpiNodeState,
     UpiServerLockRequest,
     VirtualMediaBoot,
     VirtualMediaBootRequest,
+    VirtualMediaEjectRequest,
 )
 from shared.settings.upi_server import UpiServerActivitySettings
 
@@ -165,6 +166,15 @@ async def boot_from_virtual_media(request: VirtualMediaBootRequest) -> VirtualMe
 
 
 @activity.defn
+async def eject_virtual_media(request: VirtualMediaEjectRequest) -> bool:
+    username, password = _bmc_credentials(request.server)
+    ejected = await redfish_media.eject(url=_bmc_url(request.server), username=username, password=password,
+                                        system_hint=request.server.bmc.path)
+    activity.logger.info("%s: virtual media %s", request.server.name, "ejected" if ejected else "already empty")
+    return ejected
+
+
+@activity.defn
 async def await_node_joined(request: NodeJoinRequest) -> NodeJoined:
     hostname = request.hostname
     details = activity.info().heartbeat_details
@@ -204,19 +214,11 @@ async def finish_upi_node(request: FinishUpiNodeRequest) -> FinishedUpiNode:
         wrong = {k: v for k, v in request.node_labels.items() if labels.get(k) != v}
         if wrong:
             raise UpiNodeApiError(f"Node {request.hostname}'s labels did not read back: {sorted(wrong)}")
-    ejected = False
-    if request.redfish_eject:
-        try:
-            username, password = _bmc_credentials(request.server)
-            ejected = await redfish_media.eject(url=_bmc_url(request.server), username=username,
-                                                password=password, system_hint=request.server.bmc.path)
-        except Exception as err:  # best effort: the node is in; a person ejects by hand  # noqa: BLE001
-            notes.append(f"virtual media not ejected: {type(err).__name__}: {str(err)[:200]}")
     try:
         removed = node_image.remove(_store(), request.hostname)
     except OSError as err:
         removed = False
         notes.append(f"ISO not removed: {err.strerror}")
-    activity.logger.info("finished %s: labels %s, media ejected %s, ISO removed %s", request.hostname,
-                         sorted(request.node_labels), ejected, removed)
-    return FinishedUpiNode(labelled=labelled, media_ejected=ejected, iso_removed=removed, notes=notes)
+    activity.logger.info("finished %s: labels %s, ISO removed %s", request.hostname,
+                         sorted(request.node_labels), removed)
+    return FinishedUpiNode(labelled=labelled, iso_removed=removed, notes=notes)

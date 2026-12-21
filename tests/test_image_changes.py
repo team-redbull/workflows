@@ -349,9 +349,11 @@ def test_a_workers_own_files_build_that_worker_only(limb):
     ("shared/vm_requests.py", ["vm-lifecycle-worker", "workflows-orchestrator"]),
     ("activities/upgrade_gitops/day1_repo.py", ["server-lifecycle-worker", "upgrade-gitops-worker"]),
     # one limb's models: the brain (it builds the requests) and that limb
-    # upi-lifecycle's models carry its MergeRequestRef (the MCE folder's merge request).
-    ("shared/models/cluster_lifecycle.py", ["cluster-lifecycle-worker", "upi-provisioning-worker",
-                                            "upi-server-worker", "workflows-orchestrator"]),
+    # upi-lifecycle's models carry its MergeRequestRef (the MCE folder's merge request), and
+    # every upi-lifecycle limb loads them — ucs-kvm too (boot-from-iso's UCS path).
+    ("shared/models/cluster_lifecycle.py", ["cluster-lifecycle-worker", "ucs-kvm-worker",
+                                            "upi-provisioning-worker", "upi-server-worker",
+                                            "workflows-orchestrator"]),
     # an interface is the BRAIN's stub: the limb registers its implementation by
     # name and never imports it (tests/test_contract.py keeps the two equal)
     ("shared/interfaces/cluster_lifecycle.py", ["workflows-orchestrator"]),

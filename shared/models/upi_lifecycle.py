@@ -360,22 +360,181 @@ class NodeJoined(BaseModel):
 
 
 class FinishUpiNodeRequest(BaseModel):
-    """After the join: the Node's labels, the media ejected, the ISO removed."""
+    """After the join: the Node's labels, the ISO removed."""
 
     server: AcquiredServer
     hostname: str = Field(min_length=1)
     iso_file_name: str = Field(min_length=1)
     node_labels: dict[str, str] = Field(default_factory=dict)
-    # False for a server booted over its UCS KVM (boot-iso-ucs unmapped it):
-    # there is no Redfish virtual media to eject.
-    redfish_eject: bool = True
 
 
 class FinishedUpiNode(BaseModel):
+    """The media is not this step's: boot-from-iso ejected (or unmapped) it."""
+
     labelled: bool
-    media_ejected: bool
     iso_removed: bool
     notes: list[str] = Field(default_factory=list)
+
+
+class VirtualMediaEjectRequest(BaseModel):
+    """Eject whatever the server's Redfish CD/DVD virtual media slot holds."""
+
+    server: AcquiredServer
+
+
+# --- boot-from-iso: the server booted from its ISO, Redfish or UCS KVM ------------------
+
+
+class BootFromIsoInput(BaseModel):
+    """One server to boot from the ISO, by add-server-to-upi (its parent).
+
+    `cluster` is the UPI cluster whose upi-server worker holds the BMC
+    credentials (the Redfish path) and serves the ISO at `iso_url`. The path is
+    the server's: `media` is decided from its `bmc_vendor`. `hold_hours` caps a
+    UCS KVM session nobody releases; `started_by` is the parent's workflow id.
+    """
+
+    cluster: str
+    server: AcquiredServer
+    iso_url: str
+    hold_hours: int = 4
+    started_by: str | None = None
+
+
+class BootFromIsoRunArgs(BaseModel):
+    """The ONE argument `run()` takes (CLAUDE.md §5)."""
+
+    input: BootFromIsoInput
+
+
+class BootFromIsoProgress(BaseModel):
+    phase: str
+    media: str | None = None
+    server_name: str | None = None
+    iso_url: str | None = None
+    # Redfish
+    media_path: str | None = None
+    reset_type: str | None = None
+    # UCS KVM
+    server_dn: str | None = None
+    ucsm_host: str | None = None
+    kvm_ip: str | None = None
+    serial: str | None = None
+    iso_size: int | None = None
+    remastered: bool | None = None
+    waiting_on: str | None = None
+
+
+class BootFromIsoResult(BaseModel):
+    """How the server was booted, and how the ISO's hold ended.
+
+    `ended`: `released` (the parent's release), `released-before-boot` (a UCS
+    release before the power cycle: nothing booted), or a UCS session's own
+    end, `expired` (hold_hours) or `ejected`.
+    """
+
+    server_name: str
+    media: str
+    iso_url: str
+    ended: str
+    release_reason: str | None = None
+    # Redfish
+    media_path: str | None = None
+    reset_type: str | None = None
+    ejected: bool | None = None
+    # UCS KVM
+    server_dn: str | None = None
+    serial: str | None = None
+    iso_size: int | None = None
+    iso_sha256: str | None = None
+    remastered: bool | None = None
+    bytes_read: int | None = None
+    boot_state: str | None = None
+    boot_detail: str | None = None
+    power_cycle_escalated: bool | None = None
+
+
+# --- the ucs-kvm limb's contract (boot-from-iso's UCS path) ------------------------------
+
+
+class UcsServiceProfileRef(BaseModel):
+    service_profile: str
+
+
+class UcsKvmTarget(BaseModel):
+    """Everything the KVM flow needs about one server, resolved through UCS.
+
+    `server_dn` is the DOMAIN's DN (`sys/rack-unit-<n>`), the one UCS Manager
+    and the KVM page take; `ucsm_host` the domain's UCS Manager address;
+    `kvm_ip` the profile's pooled out-of-band address, where the CIMC's KVM
+    service listens.
+    """
+
+    service_profile: str
+    sp_dn: str
+    server_dn: str
+    ucsm_host: str
+    kvm_ip: str
+    serial: str
+    model: str | None = None
+
+
+class IsoPrepRequest(BaseModel):
+    """Download one ISO onto the worker's volume and make it UEFI-bootable there.
+
+    `cache_scope` keys the cache when the server gives the ISO no validator
+    (no ETag, no Last-Modified): the run id, so a retry reuses its own
+    download and another run downloads afresh — an image service may serve
+    new content at the same URL.
+    """
+
+    iso_url: str
+    cache_scope: str
+
+
+class PreparedIso(BaseModel):
+    """The ISO as the KVM will stream it, on the worker's volume.
+
+    `remastered` is True when its El Torito EFI image was FAT12 (refused by the
+    C220 M5's UEFI) and was rebuilt as FAT16 in place. `sha256` is the
+    DOWNLOADED file's. `notes` carry what a person should know (an EFI image
+    with long file names, kept under their short names).
+    """
+
+    path: str
+    size: int
+    sha256: str
+    volume_id: str
+    efi_fat: str | None = None
+    remastered: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class UcsKvmBootRequest(BaseModel):
+    """One KVM session: map the ISO, hard power cycle, hold until cancelled or expired."""
+
+    target: UcsKvmTarget
+    iso: PreparedIso
+    hold_seconds: int
+    auto_eject: bool = False
+
+
+class UcsKvmBootOutcome(BaseModel):
+    """How a KVM session ended — when it ENDED, not when it was cancelled.
+
+    `ended`: `ejected` (the run asked), `read` (auto_eject: the server stopped
+    reading the ISO) or `expired` (hold_seconds passed). `boot_state` is the
+    boot watch's last reading: `waiting` (no read yet), `streaming` or
+    `complete` (the server stopped reading). The bytes are the ISO bytes the
+    server read, counted from the KVM's own frames.
+    """
+
+    ended: str
+    power_cycle_escalated: bool = False
+    bytes_read: int = 0
+    read_frames: int = 0
+    boot_state: str
+    boot_detail: str | None = None
 
 
 class AddServerToUpiProgress(BaseModel):
@@ -387,9 +546,10 @@ class AddServerToUpiProgress(BaseModel):
     bond_macs: list[str] = Field(default_factory=list)
     iso_url: str | None = None
     waited_seconds: int | None = None
-    # "redfish" (the BMC's virtual media) or "ucs-kvm" (boot-iso-ucs, a child).
+    # "redfish" (the BMC's virtual media) or "ucs-kvm" (the KVM's virtual DVD),
+    # and the boot-from-iso child that does it.
     boot_media: str | None = None
-    kvm_session: str | None = None
+    boot_from_iso: str | None = None
 
 
 class AddServerToUpiResult(BaseModel):
@@ -407,9 +567,8 @@ class AddServerToUpiResult(BaseModel):
     csrs_approved: list[str] = Field(default_factory=list)
     finished: FinishedUpiNode | None = None
     boot_media: str | None = None
-    # A UCS server's boot-iso-ucs child: its id, how its KVM session ended and
-    # the ISO bytes the server read; a failure after the Node joined is a note.
-    kvm_session: str | None = None
-    kvm_session_ended: str | None = None
-    kvm_bytes_read: int | None = None
-    kvm_session_note: str | None = None
+    # The boot-from-iso child: its id and its result; a failure of it after the
+    # Node joined (the eject) is only a note.
+    boot_from_iso: str | None = None
+    boot: BootFromIsoResult | None = None
+    boot_note: str | None = None

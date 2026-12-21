@@ -85,7 +85,7 @@
             <h3>select_bond_members (pure)</h3>
             <span class="phase">phase <b>selecting-bond</b></span>
           </div>
-          <p>add-server-to-mce's policy, reused: two link-UP NICs on <b>two distinct physical ports</b> (never two NPAR partitions of one wire), <code>nic1</code> the first. An unknown BMC vendor is <code>UnknownBmcVendorError</code>, no bond <code>NoBondableInterfacesError</code> — each gives the lock back first. How the server will boot is decided here: <b>Redfish virtual media</b> (DELL, HP, INTERSIGHT), or, for a <b>UCS-managed Cisco server</b> (CISCO, driven over IPMI: no Redfish), its <b>KVM virtual DVD</b> through <a href="/server-provisioning/boot-iso-ucs.html">boot-iso-ucs</a>.</p>
+          <p>add-server-to-mce's policy, reused: two link-UP NICs on <b>two distinct physical ports</b> (never two NPAR partitions of one wire), <code>nic1</code> the first. An unknown BMC vendor is <code>UnknownBmcVendorError</code>, no bond <code>NoBondableInterfacesError</code> — each gives the lock back first. Every known vendor boots (step 6): <b>Redfish virtual media</b> (DELL, HP, INTERSIGHT), or, for a <b>UCS-managed Cisco server</b> (CISCO, driven over IPMI: no Redfish), its <b>KVM virtual DVD</b>.</p>
         </div>
       </div>
 
@@ -116,18 +116,23 @@
         <div class="marker">6</div>
         <div class="card">
           <div class="card-title">
-            <h3>boot_from_virtual_media &middot; or boot-iso-ucs (child)</h3>
+            <h3>boot-from-iso (child)</h3>
             <span class="phase">phase <b>booting</b></span>
           </div>
-          <p><b>Redfish</b>, discovered not hard-coded: the system (server-scan's path, else the first), the manager's CD/DVD virtual media; whatever else is mounted is ejected, the ISO (<code>ISO_BASE_URL/&lt;hostname&gt;.iso</code>, served by the worker's nginx sidecar) inserted and <b>read back</b>, a one-time boot to CD, then On or ForceRestart.</p>
-          <div class="calls"><div class="call nxt"><span class="verb">HTTPS</span><span class="path">the BMC's Redfish API, with the worker's per-vendor credentials</span></div></div>
-          <p><b>UCS</b> (added 2026-12-21): <a href="/server-provisioning/boot-iso-ucs.html">boot-iso-ucs</a> is started as a
-          <b>child</b>, id <code>boot-iso-ucs-&lt;server name&gt;</code>. server-scan names a UCS server after its service profile,
-          which is what the child looks up in UCS Central. It gets the same ISO URL; the hub&rsquo;s <code>ucs-kvm-worker</code> downloads
-          it, so <b>the URL must be reachable from the hub</b>. The child maps it on the server&rsquo;s KVM virtual DVD (Cisco&rsquo;s own
-          KVM page in a headless browser) and hard power-cycles the server. It runs no server-scan check of its own: this run
-          holds the server&rsquo;s lock. Parent close policy <code>REQUEST_CANCEL</code>: a failed or cancelled run ends the KVM session,
-          which unmaps. A run of that id already going is <code>KvmSessionBusyError</code>.</p>
+          <p>The boot is ONE step, <a href="/upi-lifecycle/boot-from-iso.html">boot-from-iso</a>, a <b>child</b> (id
+          <code>boot-from-iso-&lt;server name&gt;</code>) given the server, this cluster and the ISO
+          (<code>ISO_BASE_URL/&lt;hostname&gt;.iso</code>, served by the worker&rsquo;s nginx sidecar). The server&rsquo;s BMC picks the path:</p>
+          <ul>
+            <li><b>Redfish</b> (DELL, HP, INTERSIGHT), on this cluster&rsquo;s upi-server worker: the system and its CD/DVD slot discovered,
+            the ISO inserted and <b>read back</b>, a one-time boot to CD, then On or ForceRestart.</li>
+            <li><b>UCS KVM</b> (a UCS-managed CISCO server: IPMI, no Redfish), on the hub&rsquo;s <code>ucs-kvm-worker</code>: the service
+            profile named like the server (server-scan names a UCS server after it), the ISO downloaded from this cluster&rsquo;s URL
+            (<b>reachable from the hub</b>) and mapped on the server&rsquo;s KVM virtual DVD by Cisco&rsquo;s own KVM page, and a hard
+            power cycle.</li>
+          </ul>
+          <p>The child runs no server-scan check of its own: this run holds the lock. Parent close policy
+          <code>REQUEST_CANCEL</code>: a failed or cancelled run cancels it, and a UCS session then unmaps. A child of that id
+          already running is <code>BootFromIsoBusyError</code>.</p>
         </div>
       </div>
 
@@ -139,12 +144,13 @@
             <span class="phase">phase <b>joining</b></span>
           </div>
           <p>Every 15 s, approves <b>only this host's</b> CSRs — the node-bootstrapper client CSR whose subject is <code>system:node:&lt;hostname&gt;</code>, and the serving CSR requested by that node — until the Node is Ready. <code>join_timeout_minutes</code> (90) bounds it: <code>NodeJoinTimeoutError</code>.
-          For a UCS server it also covers the child&rsquo;s download and power cycle, and a child that <b>fails</b> first (nothing read from
-          the vDVD, the session lost) cancels the wait and fails the run: <code>BootIsoUcsFailedError</code>, naming the child&rsquo;s error.
-          Once the Node is Ready, phase <b>releasing-kvm</b>: the child gets its <code>release</code> signal, unmaps and reports the
-          ISO bytes the server read (<code>kvm_session_ended</code>, <code>kvm_bytes_read</code>).</p>
+          It also covers the child&rsquo;s boot, including a UCS server&rsquo;s download. A child that <b>fails</b> first (a refused BMC,
+          nothing read from the vDVD, the session lost) cancels the wait and fails the run with <code>BootFromIsoFailedError</code>,
+          naming the child&rsquo;s error. Once the Node is Ready, phase <b>releasing-iso</b>: the child gets its <code>release</code>
+          signal and ejects (Redfish) or unmaps (UCS) the ISO. Its result is <code>boot</code> in this run&rsquo;s result, for UCS
+          with the ISO bytes the server read.</p>
           <p class="note"><b>The UCS reboot.</b> The KVM vDVD comes before the disk in the profile&rsquo;s boot order (the child changes no
-          UCS policy), and the ISO is unmapped only once the Node is Ready, which is after the installer&rsquo;s own reboot. Whether that
+          UCS policy, and the KVM has no one-time boot like Redfish&rsquo;s), and the ISO is unmapped only once the Node is Ready, which is after the installer&rsquo;s own reboot. Whether that
           reboot boots the installed disk or the ISO again, looping until the join times out, is the <b>first thing to watch in the
           lab</b>.</p>
         </div>
@@ -157,7 +163,7 @@
             <h3>finish_upi_node · extend_upi_server_lock</h3>
             <span class="phase">phase <b>finishing</b></span>
           </div>
-          <p>The Node's <code>node_labels</code> (read back), the Redfish media ejected (not for a UCS server: its child unmapped it) and the ISO deleted (both best effort, noted); server-scan's lock extended to a day so the server is not drawn again before server-scan sees it in the cluster.</p>
+          <p>The Node's <code>node_labels</code> (read back) and the ISO deleted (best effort, noted): the media is already out, by the child; server-scan's lock extended to a day so the server is not drawn again before server-scan sees it in the cluster.</p>
         </div>
       </div>
 
@@ -188,8 +194,8 @@ visible as a pending activity.</p>
 <li><code>UpiNetworkNotFoundError</code>, <code>SegmentWithoutDhcpError</code> — before anything is allocated.</li>
 <li><code>ServerNotAvailableError</code>, <code>ServerScanAuthError</code>, <code>AmbiguousServerNameError</code>, <code>ServerReservedError</code> — server-scan's answers.</li>
 <li><code>UnknownBmcVendorError</code>, <code>NoBondableInterfacesError</code> — the lock is given back.</li>
-<li><code>BootIsoUcsFailedError</code> (the child&rsquo;s own error in the message), <code>KvmSessionBusyError</code> — a UCS server&rsquo;s KVM session.</li>
-<li><code>NodeImageBuildError</code> — oc's stderr in the message. <code>BmcCredentialsMissingError</code>, <code>RedfishAuthError</code>, <code>VirtualMediaUnavailableError</code> — the BMC.</li>
+<li><code>BootFromIsoFailedError</code> (the child&rsquo;s own error in the message, e.g. <code>RedfishAuthError</code>, <code>IsoNotReadError</code>), <code>BootFromIsoBusyError</code> — the boot.</li>
+<li><code>NodeImageBuildError</code> — oc's stderr in the message.</li>
 <li><code>NodeJoinTimeoutError</code> — the Node's last state and the CSRs approved; look at the server's console.</li>
 <li>After the allocation, a failure LEAVES the lock to its 4 h TTL and undoes nothing (half-done work may still name the machine).</li>
 </ul>

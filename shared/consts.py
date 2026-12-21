@@ -78,13 +78,6 @@ def server_lifecycle_activity_queue(mce_cluster: str) -> str:
 # OME has nothing in common with an Intersight claim beyond its end state.
 PROVISION_DELL_SERVER_WORKFLOW_QUEUE = "provision-dell-server-workflow"
 SERVER_PROVISIONING_ACTIVITY_QUEUE = "server-provisioning-activity"
-# boot-iso-ucs (2026-12-21): an ISO on a UCS-managed Cisco rack server, which
-# has no Redfish, mapped as the CIMC's KVM virtual DVD by Cisco's own HTML5 KVM
-# page in a headless Chromium. It runs on a limb of its own, ucs-kvm: the
-# UCS Central / UCSM accounts and the browser sidecar are a credential and
-# dependency set no other limb has (CLAUDE.md §2).
-BOOT_ISO_UCS_WORKFLOW_QUEUE = "boot-iso-ucs-workflow"
-UCS_KVM_ACTIVITY_QUEUE = "ucs-kvm-activity"
 
 # -- Cluster-upgrade domain --
 # Three workflows, each on its own queue as everywhere above: upgrade-cluster,
@@ -188,6 +181,13 @@ CLUSTER_LIFECYCLE_ACTIVITY_QUEUE = "cluster-lifecycle-activity"
 # token), the segments come from allocate-segment as awaited children.
 CREATE_UPI_CLUSTER_WORKFLOW_QUEUE = "create-upi-cluster-workflow"
 ADD_SERVER_TO_UPI_WORKFLOW_QUEUE = "add-server-to-upi-workflow"
+# boot-from-iso (2026-12-21): add-server-to-upi's boot step, a child — the
+# server's BMC decides: Redfish virtual media on the cluster's upi-server worker,
+# or a UCS-managed Cisco server's KVM virtual DVD (no Redfish) on the ucs-kvm
+# worker: a hub limb of its own, as its UCS Central / UCS Manager accounts and
+# its headless Chromium sidecar are a dependency set no other limb has (§2).
+BOOT_FROM_ISO_WORKFLOW_QUEUE = "boot-from-iso-workflow"
+UCS_KVM_ACTIVITY_QUEUE = "ucs-kvm-activity"
 UPI_PROVISIONING_ACTIVITY_QUEUE = "upi-provisioning-activity"
 UPI_SERVER_ACTIVITY_QUEUE = "upi-server-activity"
 

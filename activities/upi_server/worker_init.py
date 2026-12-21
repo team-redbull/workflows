@@ -23,6 +23,7 @@ from activities.upi_server.activities import (
     allocate_upi_server,
     await_node_joined,
     boot_from_virtual_media,
+    eject_virtual_media,
     build_node_iso,
     extend_upi_server_lock,
     finish_upi_node,
@@ -50,7 +51,7 @@ async def main() -> None:
         task_queue=_TASK_QUEUE,
         activities=[
             allocate_upi_server, extend_upi_server_lock, release_upi_server, inspect_upi_node,
-            build_node_iso, boot_from_virtual_media, await_node_joined, finish_upi_node,
+            build_node_iso, boot_from_virtual_media, eject_virtual_media, await_node_joined, finish_upi_node,
         ],
         # A node-image build or a join wait cut off by shutdown is retried: the build
         # finds its finished ISO by hash or starts again, the wait resumes its clock

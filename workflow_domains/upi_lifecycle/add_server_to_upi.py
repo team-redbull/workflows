@@ -22,33 +22,33 @@ Shape of the run:
                            refused and its lock given back. How it will boot is
                            decided here: Redfish virtual media (DELL, HP,
                            INTERSIGHT), or — a UCS-managed CISCO server, which
-                           has no Redfish — its KVM virtual DVD (boot-iso-ucs).
+                           has no Redfish — its KVM virtual DVD (step 6).
   4. checking-cluster    — a Node of that hostname already Ready: the server is in
                            (a re-run), straight to finishing.
   5. building-iso        — the host's nodes-config.yaml and its ISO, by the worker.
-  6. booting             — Redfish: the ISO on the BMC's virtual media, read back,
-                           one-time boot to CD, power on or restart. UCS:
-                           boot-iso-ucs started as a CHILD (id
-                           `boot-iso-ucs-<server name>`: server-scan names a UCS
-                           server after its service profile) with the ISO's URL,
-                           which the hub's ucs-kvm worker downloads; it maps the
-                           ISO on the KVM and hard power-cycles the server.
+  6. booting             — boot-from-iso, a CHILD (id `boot-from-iso-<server>`): the
+                           step that boots the server from the ISO, whatever its
+                           BMC — Redfish virtual media with a one-time boot on
+                           this cluster's worker, or a UCS server's KVM virtual
+                           DVD on the hub's ucs-kvm worker (it downloads the ISO
+                           from the cluster's URL) and a hard power cycle.
   7. joining             — this host's CSRs approved (only this host's) until its
                            Node is Ready (heartbeating, `join_timeout_minutes`,
-                           which for a UCS server also covers the child's
-                           download and power cycle). A child that FAILS first
-                           cancels the wait and fails the run.
-     releasing-kvm       — UCS only: the child is told the Node is Ready (its
-                           `release` signal) and the run waits for its unmap.
-  8. finishing           — the Node's labels, the Redfish media ejected (not for a
-                           UCS server: the child unmapped it), the ISO deleted;
-                           server-scan's lock extended for a day, so the server is
-                           not drawn again before server-scan sees it in the cluster.
+                           which also covers the child's boot — for UCS, its
+                           download too). A child that FAILS first cancels the
+                           wait and fails the run.
+     releasing-iso       — the child is told the Node is Ready (its `release`
+                           signal): it ejects the ISO (Redfish) or unmaps it
+                           (UCS), and the run waits for it.
+  8. finishing           — the Node's labels, the ISO deleted; server-scan's lock
+                           extended for a day, so the server is not drawn again
+                           before server-scan sees it in the cluster.
   9. completed.
 
 THE UCS REBOOT. A UCS server's KVM vDVD comes before its disk in the boot order
-(the child changes no UCS policy, so it must), and the ISO is unmapped only
-once the Node is Ready — after the installer's own reboot. Whether that reboot
+(the child changes no UCS policy, so it must) and has no one-time override like
+Redfish's, and the ISO is unmapped only once the Node is Ready — after the
+installer's own reboot. Whether that reboot
 boots the disk (the installer's UEFI boot entry) or the ISO again (a loop until
 the join times out) is the first thing to see in the lab.
 
@@ -69,22 +69,20 @@ from temporalio.exceptions import ApplicationError, ChildWorkflowError, Workflow
 from temporalio.workflow import ChildWorkflowHandle, ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
-    from shared.bmc_address import BMC_VENDORS, boots_from_network
+    from shared.bmc_address import BMC_VENDORS
     from shared.consts import (
-        BOOT_ISO_UCS_WORKFLOW_QUEUE,
+        BOOT_FROM_ISO_WORKFLOW_QUEUE,
         SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
         upi_server_activity_queue,
     )
     from shared.exceptions import (
         AmbiguousAllocationError,
         AmbiguousServerNameError,
-        BmcCredentialsMissingError,
-        BootIsoUcsFailedError,
-        KvmSessionBusyError,
+        BootFromIsoBusyError,
+        BootFromIsoFailedError,
         NodeImageBuildError,
         NodeJoinTimeoutError,
         NoBondableInterfacesError,
-        RedfishAuthError,
         SegmentsManagerAuthError,
         SegmentWithoutDhcpError,
         ServerNotAvailableError,
@@ -94,13 +92,11 @@ with workflow.unsafe.imports_passed_through():
         UnknownBmcVendorError,
         UpiNetworkNotFoundError,
         UpiNodeAccessError,
-        VirtualMediaUnavailableError,
     )
     from shared.interfaces.segment_lifecycle import find_cluster_allocation
     from shared.interfaces.upi_server import (
         allocate_upi_server,
         await_node_joined,
-        boot_from_virtual_media,
         build_node_iso,
         extend_upi_server_lock,
         finish_upi_node,
@@ -109,13 +105,15 @@ with workflow.unsafe.imports_passed_through():
     )
     from shared.models.segment_lifecycle import ClusterAllocationLookupRequest, SegmentEntry, SegmentType
     from shared.models.server_lifecycle import AcquiredServer
-    from shared.models.server_provisioning import BootIsoUcsInput, BootIsoUcsResult, BootIsoUcsRunArgs
     from shared.models.upi_lifecycle import (
         AddServerToUpiInput,
         AddServerToUpiProgress,
         AddServerToUpiResult,
         AddServerToUpiRunArgs,
         AllocateUpiServerRequest,
+        BootFromIsoInput,
+        BootFromIsoResult,
+        BootFromIsoRunArgs,
         FinishedUpiNode,
         FinishUpiNodeRequest,
         NodeIso,
@@ -125,11 +123,10 @@ with workflow.unsafe.imports_passed_through():
         UpiNode,
         UpiNodeInspectRequest,
         UpiServerLockRequest,
-        VirtualMediaBootRequest,
     )
-    from shared.workflow_ids import boot_iso_ucs_workflow_id
+    from shared.workflow_ids import boot_from_iso_workflow_id
     from workflow_domains.server_lifecycle.bond_selection import describe_candidate, select_bond_members
-    from workflow_domains.server_provisioning.boot_iso_ucs import BootIsoUcsWorkflow
+    from workflow_domains.upi_lifecycle.boot_from_iso import BootFromIsoWorkflow, media_for
 
 # server-scan's install lock while the server boots and installs; a day once it joined.
 _LOCK_TTL = timedelta(hours=4)
@@ -154,9 +151,6 @@ _PERMANENT_ACTIVITY_ERRORS: tuple[type[Exception], ...] = (
     ServerReservedError,
     UpiNodeAccessError,
     NodeImageBuildError,
-    BmcCredentialsMissingError,
-    RedfishAuthError,
-    VirtualMediaUnavailableError,
     NodeJoinTimeoutError,
 )
 _RETRY_POLICY = RetryPolicy(
@@ -187,7 +181,7 @@ class AddServerToUpiWorkflow:
         self._bond_macs: list[str] = []
         self._iso_url: str | None = None
         self._boot_media: str | None = None
-        self._kvm_session: str | None = None
+        self._boot_from_iso: str | None = None
 
     @workflow.query
     def progress(self) -> AddServerToUpiProgress:
@@ -201,7 +195,7 @@ class AddServerToUpiWorkflow:
             bond_macs=list(self._bond_macs),
             iso_url=self._iso_url,
             boot_media=self._boot_media,
-            kvm_session=self._kvm_session,
+            boot_from_iso=self._boot_from_iso,
         )
 
     @workflow.run
@@ -240,10 +234,9 @@ class AddServerToUpiWorkflow:
                 "with. Its server-scan lock was given back; nothing was written",
                 type=UnknownBmcVendorError.__name__,
             )
-        # A UCS-managed Cisco server (driven over IPMI: no Redfish) boots from
-        # its KVM virtual DVD instead — boot-iso-ucs, as a child (2026-12-21).
-        via_kvm = boots_from_network(vendor)
-        self._boot_media = "ucs-kvm" if via_kvm else "redfish"
+        # How it will boot (boot-from-iso decides the same way): Redfish virtual
+        # media, or — a UCS-managed Cisco server, IPMI with no Redfish — its KVM.
+        self._boot_media = media_for(vendor)
         members = select_bond_members(server, allow_link_down=True)
         if members is None:
             await self._give_back(server, cluster, workflow_id, queue)
@@ -277,15 +270,9 @@ class AddServerToUpiWorkflow:
             )
             self._iso_url = iso.url
 
-            # Step 6 — the boot.
+            # Step 6 — the boot, a child: Redfish or the UCS KVM, its choice.
             self._phase = "booting"
-            if via_kvm:
-                session = await self._start_kvm_session(server, iso.url, request.join_timeout_minutes, workflow_id)
-            else:
-                await workflow.execute_activity(
-                    boot_from_virtual_media, VirtualMediaBootRequest(server=server, iso_url=iso.url),
-                    task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
-                )
+            session = await self._start_boot(cluster, server, iso.url, request.join_timeout_minutes, workflow_id)
 
             # Step 7 — the join.
             self._phase = "joining"
@@ -297,16 +284,15 @@ class AddServerToUpiWorkflow:
                 heartbeat_timeout=_HEARTBEAT,
                 retry_policy=_RETRY_POLICY,
             )
-            if session is not None:
-                await self._join_or_session_failure(join, session)
+            await self._join_or_boot_failure(join, session)
             joined = await join
 
-        # Step 7b — a UCS server's KVM session ends once its Node is Ready.
-        kvm: BootIsoUcsResult | None = None
-        kvm_note: str | None = None
+        # Step 7b — the ISO out once the Node is Ready.
+        boot: BootFromIsoResult | None = None
+        boot_note: str | None = None
         if session is not None:
-            self._phase = "releasing-kvm"
-            kvm, kvm_note = await self._release_kvm_session(session, hostname, cluster)
+            self._phase = "releasing-iso"
+            boot, boot_note = await self._release_iso(session, hostname, cluster)
 
         # Step 8 — labels, media, ISO, and the lock held until server-scan sees the node.
         self._phase = "finishing"
@@ -314,7 +300,7 @@ class AddServerToUpiWorkflow:
             finish_upi_node,
             FinishUpiNodeRequest(server=server, hostname=hostname,
                                  iso_file_name=iso.file_name if iso else f"{hostname}.iso",
-                                 node_labels=request.node_labels, redfish_eject=not via_kvm),
+                                 node_labels=request.node_labels),
             task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
         )
         await workflow.execute_activity(
@@ -342,64 +328,65 @@ class AddServerToUpiWorkflow:
             csrs_approved=list(joined.csrs_approved) if joined else [],
             finished=finished,
             boot_media=self._boot_media,
-            kvm_session=self._kvm_session,
-            kvm_session_ended=kvm.ended if kvm else None,
-            kvm_bytes_read=kvm.bytes_read if kvm else None,
-            kvm_session_note=kvm_note,
+            boot_from_iso=self._boot_from_iso,
+            boot=boot,
+            boot_note=boot_note,
         )
 
-    async def _start_kvm_session(self, server: AcquiredServer, iso_url: str, join_minutes: int,
-                                 workflow_id: str) -> ChildWorkflowHandle:
-        """boot-iso-ucs as a child: the UCS server's KVM session, until this run releases it."""
-        child_id = boot_iso_ucs_workflow_id(server.name)
-        self._kvm_session = child_id
+    async def _start_boot(self, cluster: str, server: AcquiredServer, iso_url: str, join_minutes: int,
+                          workflow_id: str) -> ChildWorkflowHandle:
+        """boot-from-iso as a child: the server booted from the ISO, held until this run releases it."""
+        child_id = boot_from_iso_workflow_id(server.name)
+        self._boot_from_iso = child_id
         try:
             return await workflow.start_child_workflow(
-                BootIsoUcsWorkflow.run,
-                BootIsoUcsRunArgs(input=BootIsoUcsInput(
-                    service_profile=server.name,
+                BootFromIsoWorkflow.run,
+                BootFromIsoRunArgs(input=BootFromIsoInput(
+                    cluster=cluster,
+                    server=server,
                     iso_url=iso_url,
-                    # A cap only: this run releases the session once the Node is Ready.
+                    # A cap on a UCS KVM session only: this run releases the ISO
+                    # once the Node is Ready.
                     hold_hours=min(24, join_minutes // 60 + 2),
                     started_by=workflow_id,
                 )),
                 id=child_id,
-                task_queue=BOOT_ISO_UCS_WORKFLOW_QUEUE,
-                # The session never outlives the run that needs it: a failed or
-                # cancelled run cancels its child, whose session then unmaps.
+                task_queue=BOOT_FROM_ISO_WORKFLOW_QUEUE,
+                # The boot never outlives the run that needs it: a failed or
+                # cancelled run cancels its child (a UCS session then unmaps).
                 parent_close_policy=ParentClosePolicy.REQUEST_CANCEL,
             )
         except WorkflowAlreadyStartedError:
             raise ApplicationError(
-                f"{child_id} is already running: another KVM session holds {server.name}'s virtual DVD. Let it "
-                "end (or eject it), then run again. The server's server-scan lock is left to its TTL",
-                type=KvmSessionBusyError.__name__,
+                f"{child_id} is already running: another boot holds {server.name}'s media. Let it end, then run "
+                "again. The server's server-scan lock is left to its TTL",
+                type=BootFromIsoBusyError.__name__,
             ) from None
 
-    async def _join_or_session_failure(self, join: workflow.ActivityHandle, session: ChildWorkflowHandle) -> None:
-        """Wait for the join, but fail at once when the KVM session fails first."""
+    async def _join_or_boot_failure(self, join: workflow.ActivityHandle, session: ChildWorkflowHandle) -> None:
+        """Wait for the join, but fail at once when the boot fails first."""
         await workflow.wait([join, session], return_when=asyncio.FIRST_COMPLETED)
         if join.done() or not session.done():
             return
         try:
-            await session  # ended on its own (its hold ran out): the join goes on
+            await session  # ended on its own (a UCS hold ran out): the join goes on
         except ChildWorkflowError as err:
             join.cancel()
             raise ApplicationError(
-                f"the KVM session {self._kvm_session} failed before the Node joined: {_child_failure(err)}. "
-                "The server's server-scan lock is left to its TTL",
-                type=BootIsoUcsFailedError.__name__,
+                f"booting from the ISO ({self._boot_from_iso}) failed before the Node joined: "
+                f"{_child_failure(err)}. The server's server-scan lock is left to its TTL",
+                type=BootFromIsoFailedError.__name__,
             ) from None
 
-    async def _release_kvm_session(self, session: ChildWorkflowHandle, hostname: str,
-                                   cluster: str) -> tuple[BootIsoUcsResult | None, str | None]:
-        """Tell the child the Node is Ready and wait for its unmap; a failure now is only a note."""
+    async def _release_iso(self, session: ChildWorkflowHandle, hostname: str,
+                           cluster: str) -> tuple[BootFromIsoResult | None, str | None]:
+        """Tell the child the Node is Ready and wait for the eject; a failure now is only a note."""
         if not session.done():
-            await session.signal(BootIsoUcsWorkflow.release, f"Node {hostname} is Ready in {cluster}")
+            await session.signal(BootFromIsoWorkflow.release, f"Node {hostname} is Ready in {cluster}")
         try:
             return await session, None
         except ChildWorkflowError as err:
-            return None, f"the KVM session {self._kvm_session} ended in failure after the join: {_child_failure(err)}"
+            return None, f"the ISO's eject ({self._boot_from_iso}) failed after the join: {_child_failure(err)}"
 
     async def _give_back(self, server: AcquiredServer, cluster: str, workflow_id: str, queue: str) -> None:
         """Release the run's server-scan lock on a server it cannot use."""

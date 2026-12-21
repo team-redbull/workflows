@@ -229,15 +229,6 @@ def provision_dell_server_workflow_id(idrac_ip: str) -> str:
     return f"provision-dell-server-{idrac_ip}"
 
 
-def boot_iso_ucs_workflow_id(service_profile: str) -> str:
-    """`boot-iso-ucs-<service profile>`: one KVM session per server at a time.
-
-    The service profile is how UCS names the server the KVM opens, and a CIMC
-    serves one virtual-media session: a second run would preempt the first's
-    mapping mid-boot. Verbatim, as UCS names are case-sensitive.
-    """
-    return f"boot-iso-ucs-{service_profile}"
-
 def release_segment_workflow_id(segment_type: SegmentType, cluster: str) -> str:
     """`release-segment-<TYPE>-<cluster>`: natural dedup per (type, cluster).
 
@@ -375,3 +366,13 @@ def add_server_to_upi_workflow_id(cluster: str, server_name: str) -> str:
     second.
     """
     return f"add-server-to-upi-{cluster}_{server_name.lower()}"
+
+
+def boot_from_iso_workflow_id(server_name: str) -> str:
+    """`boot-from-iso-<server>`: one boot from an ISO per server at a time, whatever the media.
+
+    A BMC has one CD/DVD slot and a CIMC serves one virtual-media session, so a
+    second run on the same server would take the first's media mid-boot. The
+    name VERBATIM: a UCS server's is its service profile's, case-sensitive.
+    """
+    return f"boot-from-iso-{server_name}"

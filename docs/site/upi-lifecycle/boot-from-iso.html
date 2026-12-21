@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>boot-from-iso — Redbull Workflows</title>
+<meta name="description" content="The boot-from-iso workflow: add-server-to-upi's boot step — one server booted from its ISO through Redfish virtual media or, for a UCS-managed Cisco server, its KVM virtual DVD, held until the parent releases it.">
+<link rel="icon" href="/assets/favicon.svg?v=__DOC_VERSION__" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css?v=__DOC_VERSION__">
+</head>
+<body data-page="/upi-lifecycle/boot-from-iso.html">
+
+<a class="skip-link" href="#main">Skip to content</a>
+
+<!-- Topbar: identical on every page. Brand + deployed version upper-left; the
+     "Workflows" menu is built from the catalogue in assets/nav.js. -->
+<header class="topbar">
+  <a class="brand" href="/">
+    <img class="brand-mark" src="/assets/redbull-logo.png?v=__DOC_VERSION__" alt="" aria-hidden="true"
+         width="480" height="179">
+    <span class="brand-name">Redbull Workflows</span>
+    <span class="brand-ver" title="deployed image tag of this documentation site">__DOC_VERSION__</span>
+  </a>
+  <nav class="topnav" aria-label="Site">
+    <a class="topnav-link" href="/">Orchestrator guide</a>
+    <div class="wfmenu">
+      <button class="wfmenu-btn" id="wfmenu-btn" type="button"
+              aria-expanded="false" aria-haspopup="true" aria-controls="wfmenu-panel">
+        Workflows <span class="caret" aria-hidden="true">&#9662;</span>
+      </button>
+      <div class="wfmenu-panel" id="wfmenu-panel" role="menu" aria-label="Workflows by domain" hidden></div>
+    </div>
+    <noscript>
+      <a class="topnav-link" href="/upi-lifecycle/boot-from-iso.html">boot-from-iso</a>
+    </noscript>
+  </nav>
+</header>
+
+
+<main id="main">
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="eyebrow">Temporal workflow &middot; domain: upi-lifecycle &middot; child of add-server-to-upi, no route</div>
+    <h1>boot-from-iso<span class="dim"> &mdash; what actually happens</span></h1>
+    <p class="lede"><a href="/upi-lifecycle/add-server-to-upi.html">add-server-to-upi</a>&rsquo;s boot step: <b>one server booted
+    from the node-image ISO, whatever its BMC</b>, and the ISO held until the parent releases it once the Node is Ready.
+    One step of the install, two machines behind it, chosen by the server&rsquo;s <code>bmc_vendor</code>:</p>
+    <ul class="lede">
+      <li><b>Redfish</b> (DELL, HP, INTERSIGHT): the BMC&rsquo;s virtual media and a one-time boot, on the cluster&rsquo;s
+      upi-server worker.</li>
+      <li><b>UCS KVM</b> (a UCS-managed CISCO server, driven over IPMI, with no Redfish): the CIMC&rsquo;s KVM virtual DVD, mapped by
+      Cisco&rsquo;s own HTML5 KVM page in a headless Chromium on the hub&rsquo;s <code>ucs-kvm-worker</code>. Ported on 2026-12-21
+      from the ucs-iso-boot tool&rsquo;s &ldquo;approach 2&rdquo;. <b>Nothing in UCS changes.</b></li>
+    </ul>
+    <div class="facts">
+      <div class="fact"><span class="k">Started by</span><span class="v">add-server-to-upi (no route)</span></div>
+      <div class="fact"><span class="k">Workflow id</span><span class="v">boot-from-iso-&lt;server name&gt;</span></div>
+      <div class="fact"><span class="k">Workflow queue</span><span class="v">boot-from-iso-workflow</span></div>
+      <div class="fact"><span class="k">Activity queues</span><span class="v">upi-server-activity-&lt;cluster&gt; &middot; ucs-kvm-activity</span></div>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <section id="why">
+    <div class="sec-head">
+      <div class="eyebrow">Why two paths</div>
+      <h2>A UCS-managed server has no Redfish, and its firmware only boots what Cisco&rsquo;s page maps</h2>
+      <p class="lede">The C220 M5&rsquo;s UEFI lists <code>UEFI: Cisco vKVM-Mapped vDVD</code> as a boot option only when
+      Cisco&rsquo;s own JavaScript media worker owns the virtual-media session. The tool this was ported from proved it: a
+      byte-identical client of the protocol maps the ISO and a <em>running</em> OS reads it, but the firmware does not offer it.
+      So on that path the vendor page maps and streams, and the ucs-kvm worker does the rest: discovery, ISO preparation,
+      the power cycle and the boot watch.</p>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <h3>Redfish has a one-time boot; the UCS KVM does not</h3>
+        <p>The Redfish override is <code>Once</code>: the installer&rsquo;s own reboot goes to disk with the ISO still in.
+        The UCS path changes no boot policy, so the profile&rsquo;s boot order must put the <b>KVM vDVD before the disk</b>,
+        and the ISO is unmapped only when the parent releases it.</p>
+      </div>
+      <div class="panel alarm">
+        <h3>The first thing to watch in the lab</h3>
+        <p>A UCS server reboots by itself at the end of the install, with the ISO still mapped. Does that reboot boot the
+        installed disk (the installer&rsquo;s UEFI boot entry) or the ISO again (a reinstall loop until add-server-to-upi&rsquo;s
+        join times out)? If it loops, the session must unmap before that reboot.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="flow">
+    <div class="sec-head">
+      <div class="eyebrow">The run</div>
+      <h2>Redfish: insert, boot once, hold, eject</h2>
+    </div>
+    <div class="flow">
+      <div class="step"><div class="marker">1</div><div class="card">
+        <div class="card-title"><h3>boot_from_virtual_media</h3><span class="phase">phase <b>booting</b></span></div>
+        <p>On the cluster&rsquo;s upi-server worker, with its per-vendor BMC credentials: the system and its CD/DVD slot discovered,
+        anything else ejected, the ISO inserted and <b>read back</b>, a one-time boot override to CD, then On or ForceRestart.</p>
+      </div></div>
+      <div class="step"><div class="marker">2</div><div class="card">
+        <div class="card-title"><h3>(the run waits)</h3><span class="phase">phase <b>holding</b> &rarr; <b>ejecting</b></span></div>
+        <p>Held until the parent&rsquo;s <code>release</code> signal, then <code>eject_virtual_media</code> on the same worker.</p>
+      </div></div>
+    </div>
+
+    <div class="sec-head" style="margin-top:28px"><h2>UCS KVM: resolve, prepare, one session, release</h2></div>
+    <div class="flow">
+      <div class="step"><div class="marker">1</div><div class="card">
+        <div class="card-title"><h3>resolve_ucs_kvm_target</h3><span class="phase">phase <b>resolving-server</b></span></div>
+        <p>UCS Central (Cisco&rsquo;s <code>ucscsdk</code>, read-only) looks up the one service-profile instance named like the server
+        (server-scan names a UCS server after its profile), bound to a <b>rack unit or a blade</b>, and its domain&rsquo;s UCS
+        Manager. That UCS Manager (XML API) gives the KVM address: the profile&rsquo;s pooled out-of-band one
+        (<code>vnicIpV4PooledAddr</code>), else the server&rsquo;s own (<code>&lt;server&gt;/mgmt/if-1</code> extIp). It also gives
+        the serial. Problems fail <code>UcsServiceProfileError</code>. There is no server-scan check here: the parent holds the
+        server&rsquo;s lock.</p>
+      </div></div>
+      <div class="step"><div class="marker">2</div><div class="card">
+        <div class="card-title"><h3>prepare_ucs_iso</h3><span class="phase">phase <b>preparing-iso</b></span></div>
+        <p>The ucs-kvm worker downloads the ISO from the cluster&rsquo;s URL, so <b>it must reach that URL</b>. The download is
+        cached by URL plus ETag or Last-Modified, or per run when the server sends neither. The <b>C220 M5&rsquo;s UEFI refuses a
+        FAT12 El Torito EFI image</b>, as shipped by CentOS 7 and RHCOS 4.22, so it is rebuilt as FAT16 of the same size and
+        written over its own extent. Every other byte stays, and no mount is needed. The source&rsquo;s sha256 is in the result.</p>
+      </div></div>
+      <div class="step"><div class="marker">3</div><div class="card">
+        <div class="card-title"><h3>boot_ucs_iso_over_kvm</h3><span class="phase">phase <b>holding</b></span></div>
+        <p>One activity is the whole session:</p>
+        <ol>
+          <li>KVM compute tokens from UCS Manager;</li>
+          <li>Cisco&rsquo;s <code>kvm.html</code> in a browser window of its own, pointed straight at the CIMC&rsquo;s KVM;</li>
+          <li>after the primary login, <code>activateVMedia()</code>, its confirm() accepted;</li>
+          <li>the ISO handed to the page&rsquo;s <code>#fileDisk</code> and mapped as the CD/DVD;</li>
+          <li>a <b>HARD</b> power cycle (<code>computeBlade</code> or <code>computeRackUnit</code>), escalated to off and then on
+          when the reset is ignored for 90 s;</li>
+          <li>then the session is held. Every 10 s the worker heartbeats the ISO bytes read (counted from the page&rsquo;s own
+          websocket frames) and the boot watch&rsquo;s reading.</li>
+        </ol>
+        <p>Nothing read within 15 min fails <code>IsoNotReadError</code>: the boot order does not put the vDVD first. A retry after
+        the power cycle maps nothing: <code>KvmSessionLostError</code>.</p>
+      </div></div>
+      <div class="step"><div class="marker">4</div><div class="card">
+        <div class="card-title"><h3>(the release cancels the session)</h3><span class="phase">phase <b>ejecting</b> &rarr; <b>completed</b></span></div>
+        <p>The parent&rsquo;s <code>release</code> cancels the session&rsquo;s activity, and the run waits for it to finish: it unmaps,
+        closes its tab and <b>returns</b> how far the boot read. A release that comes before the power cycle boots nothing
+        (<code>released-before-boot</code>). The session also ends by itself after <code>hold_hours</code>.</p>
+      </div></div>
+    </div>
+  </section>
+
+  <section id="failure">
+    <div class="sec-head">
+      <div class="eyebrow">When things go wrong</div>
+      <h2>Outages are out-waited. Real errors stop the run, and the parent with it.</h2>
+    </div>
+    <div class="grid-2">
+      <div class="panel alarm">
+        <h3>Permanent</h3>
+        <ul>
+          <li>Redfish: <code>BmcCredentialsMissingError</code>, <code>RedfishAuthError</code>, <code>VirtualMediaUnavailableError</code></li>
+          <li>UCS: <code>UcsAuthError</code>, <code>UcsServiceProfileError</code>, <code>UcsRequestRejectedError</code>,
+          <code>IsoRejectedError</code>, <code>IsoNotReadError</code>, <code>KvmSessionLostError</code></li>
+        </ul>
+        <p style="font-size:var(--fs-14);color:var(--ink-2)">Retried: <code>RedfishError</code>, <code>UcsError</code>,
+        <code>IsoDownloadError</code>, <code>IsoCacheFullError</code>, and <code>KvmBrowserError</code> before the power cycle.</p>
+      </div>
+      <div class="panel">
+        <h3>What the parent does with it</h3>
+        <p style="font-size:var(--fs-14);color:var(--ink-2)">A child that fails before the Node joined fails add-server-to-upi with
+        <code>BootFromIsoFailedError</code>, naming the child&rsquo;s error. A failure after the join (the eject) is only a note,
+        <code>boot_note</code>. The parent&rsquo;s own failure or cancel cancels this run: a UCS session then unmaps, and a
+        Redfish ISO stays in, harmless behind a spent one-time override.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="reference">
+    <div class="sec-head"><div class="eyebrow">Reference</div><h2>The ucs-kvm worker and its knobs</h2></div>
+    <p class="note" style="margin-bottom:10px"><code>ucs-kvm-worker</code>: <b>one replica</b> on the hub, a Chromium
+    <b>sidecar</b> reached on loopback only (the DevTools protocol has no authentication; the worker refuses any
+    other address), and an ISO volume both containers mount at the same path. It needs network reach to UCS Central and
+    every UCS Manager (443), every CIMC&rsquo;s KVM (:2068, from the browser) and the ISO URLs. It has no Kubernetes
+    RBAC. A rollout kills the sessions in flight: their runs fail <code>KvmSessionLostError</code>.</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Key</th><th>Lives in</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td class="k">UCSC_HOST</td><td class="muted">ucs-kvm-config</td><td class="muted">UCS Central (read-only use).</td></tr>
+          <tr><td class="k">UCSC_USERNAME / UCSC_PASSWORD</td><td class="muted">Secret</td><td class="muted">Reads service profiles and compute systems.</td></tr>
+          <tr><td class="k">UCSM_USERNAME / UCSM_PASSWORD</td><td class="muted">Secret</td><td class="muted">One account for every domain: mints KVM tokens, hard-resets a rack unit.</td></tr>
+          <tr><td class="k">KVM_BROWSER_CDP_URL</td><td class="muted">ucs-kvm-config</td><td class="muted">The sidecar&rsquo;s DevTools endpoint, <code>http://127.0.0.1:9222</code>. Loopback only.</td></tr>
+          <tr><td class="k">KVM_FI_WEB_HOST</td><td class="muted">ucs-kvm-config</td><td class="muted">The host serving <code>kvm.html</code>; empty = the domain&rsquo;s UCS Manager.</td></tr>
+          <tr><td class="k">KVM_PORT</td><td class="muted">ucs-kvm-config</td><td class="muted">The CIMC&rsquo;s KVM service, 2068.</td></tr>
+          <tr><td class="k">ISO_DIR, ISO_CACHE_GB, ISO_MIN_FREE_GB</td><td class="muted">ucs-kvm-config</td><td class="muted">The shared ISO volume. ISOs no session used for an hour are evicted, oldest first.</td></tr>
+          <tr><td class="k">KVM_BOOT_POST_WINDOW_MINUTES</td><td class="muted">ucs-kvm-config</td><td class="muted">15: the first read must come within this many minutes of the power cycle.</td></tr>
+          <tr><td class="k">KVM_BOOT_MIN_BYTES, KVM_BOOT_IDLE_MINUTES, KVM_BOOT_FULLSTREAM_QUIET_MINUTES</td><td class="muted">ucs-kvm-config</td><td class="muted">When the server &ldquo;stopped reading&rdquo;: 100 MiB then 12 quiet minutes, or the whole ISO then 5. This ends the session only with <code>auto_eject</code>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <span>workflow_domains/upi_lifecycle/boot_from_iso.py</span>
+    <span>activities/upi_server/redfish_media.py</span>
+    <span>activities/ucs_kvm/kvm_session.py &middot; kvm_browser.py &middot; iso_prep.py &middot; ucsm_xml.py &middot; ucs_central.py</span>
+  </footer>
+
+</div>
+</main>
+
+<script src="/assets/nav.js?v=__DOC_VERSION__" defer></script>
+</body>
+</html>

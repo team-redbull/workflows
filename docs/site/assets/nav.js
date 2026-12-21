@@ -46,7 +46,12 @@
         {
           name: "add-server-to-upi",
           href: "/upi-lifecycle/add-server-to-upi.html",
-          blurb: "one bare-metal server into a UPI cluster: bond0, node-image ISO, virtual media, CSRs"
+          blurb: "one bare-metal server into a UPI cluster: bond0, node-image ISO, boot from it, CSRs"
+        },
+        {
+          name: "boot-from-iso",
+          href: "/upi-lifecycle/boot-from-iso.html",
+          blurb: "its boot step: Redfish virtual media, or a UCS server's KVM virtual DVD (ucs-kvm-activity) · child only, no route"
         }
       ]
     },
@@ -115,11 +120,6 @@
           name: "provision-dell-server",
           href: "/server-provisioning/provision-dell-server.html",
           blurb: "rack-ready Dell → listed in server-scan"
-        },
-        {
-          name: "boot-iso-ucs",
-          href: "/server-provisioning/boot-iso-ucs.html",
-          blurb: "an ISO on a UCS server's KVM virtual DVD (ucs-kvm-activity); add-server-to-upi's child for Cisco"
         }
       ]
     },

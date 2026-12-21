@@ -5,6 +5,17 @@ Implemented in activities/upi_server/activities.py, registered on
 worker acts on its OWN cluster's API as its own ServiceAccount (node-image, CSRs,
 Nodes), holds the BMC credentials and server-scan's token, and serves the ISOs it
 builds from its own volume over HTTP (ISO_BASE_URL) for the BMCs to fetch.
+
+It also boots a UCS-managed CISCO server (IPMI: no Redfish) over its KVM —
+boot-from-iso's UCS path, the last three signatures below, implemented in
+activities/upi_server/ucs_kvm/ — with the UCS Central and UCS Manager accounts
+of its Secret and a headless Chromium SIDECAR of the same pod (the chart's
+`ucs.enabled`). WHY A BROWSER: the UEFI of the C220 M5 lists the KVM's virtual
+DVD as a boot option only when Cisco's own KVM page owns the virtual-media
+session (found live by the tool this was ported from, 2026-12-20), so the page
+maps and streams; discovery, preparation, the power cycle and the boot watch
+are this worker's. The ISO is mapped exactly as long as the boot activity runs,
+and nothing in UCS is changed: no policy, no service profile, no boot order.
 """
 
 from __future__ import annotations
@@ -16,10 +27,16 @@ from shared.models.upi_lifecycle import (
     AllocateUpiServerRequest,
     FinishedUpiNode,
     FinishUpiNodeRequest,
+    IsoPrepRequest,
     NodeIso,
     NodeIsoRequest,
     NodeJoined,
     NodeJoinRequest,
+    PreparedIso,
+    UcsKvmBootOutcome,
+    UcsKvmBootRequest,
+    UcsKvmTarget,
+    UcsServiceProfileRef,
     UpiNodeInspectRequest,
     UpiNodeState,
     UpiServerLockRequest,
@@ -134,5 +151,64 @@ async def finish_upi_node(request: FinishUpiNodeRequest) -> FinishedUpiNode:
     labels are required; the delete is best effort, a failure a note (the media
     is boot-from-iso's, ejected before this). Idempotent. Raises
     UpiNodeAccessError — deterministic; an outage is retryable.
+    """
+    ...
+
+
+# --- boot-from-iso's UCS path: a UCS-managed CISCO server, over its KVM ---------------
+
+
+@activity.defn
+async def resolve_ucs_kvm_target(ref: UcsServiceProfileRef) -> UcsKvmTarget:
+    """The service profile's server as the KVM needs it. Observe-only.
+
+    UCS Central: exactly one service-profile INSTANCE of that name, bound to a
+    rack unit (the fleet has no blades), and its domain's UCS Manager address.
+    That UCS Manager: the profile's pooled out-of-band address
+    (`vnicIpV4PooledAddr`), else the rack unit's own (`mgmt/if-1` extIp), and
+    its serial and model. Raises BmcCredentialsMissingError (this worker has no
+    UCS keys), UcsServiceProfileError (which of those is missing) and
+    UcsAuthError — deterministic; an unreachable Central or UCS Manager is the
+    retryable UcsError.
+    """
+    ...
+
+
+@activity.defn
+async def prepare_ucs_iso(request: IsoPrepRequest) -> PreparedIso:
+    """The ISO as the KVM maps it: in KVM_ISO_DIR, its EFI image FAT16.
+
+    The node-image ISO this worker built (an `iso_url` under ISO_BASE_URL) is
+    LINKED from ISO_DIR, nothing downloaded; any other URL is downloaded.
+    Cached by the source's identity (size and mtime, or the server's ETag,
+    Last-Modified and length) — or by `cache_scope` when a server sends none —
+    so a retry or a second boot of the same ISO prepares nothing. The C220 M5's
+    UEFI refuses a FAT12 El Torito EFI image, so one is rebuilt as FAT16 of the
+    same size and spliced in place; every other byte is kept. Heartbeats while
+    it works. Raises IsoRejectedError (4xx, not a bootable ISO, an EFI image
+    too small for FAT16) — deterministic; IsoDownloadError and
+    IsoCacheFullError are retried.
+    """
+    ...
+
+
+@activity.defn
+async def boot_ucs_iso_over_kvm(request: UcsKvmBootRequest) -> UcsKvmBootOutcome:
+    """One KVM session: map the ISO as the virtual DVD, hard power cycle, hold.
+
+    Opens Cisco's HTML5 KVM page in the headless browser with compute tokens
+    minted for the rack unit, activates virtual media and maps the prepared
+    ISO as the CD/DVD, HARD-resets the server (escalating to off/on when the
+    reset is ignored), then HOLDS the session, heartbeating the ISO bytes the
+    server read and the boot watch's reading, until the run cancels it (its
+    release), `hold_seconds` pass, or — with `auto_eject` — the server stopped
+    reading. Then unmaps, closes the tab and returns how it ended.
+
+    A retry after the power cycle (its heartbeat says so) does not map again:
+    the stream was cut mid-boot, KvmSessionLostError. Raises
+    BmcCredentialsMissingError, IsoNotReadError (nothing read within the POST
+    window), KvmSessionLostError, UcsRequestRejectedError and UcsAuthError —
+    deterministic; KvmBrowserError and UcsError before the power cycle are
+    retried.
     """
     ...

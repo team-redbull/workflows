@@ -51,7 +51,7 @@
         {
           name: "boot-from-iso",
           href: "/upi-lifecycle/boot-from-iso.html",
-          blurb: "its boot step: Redfish virtual media, or a UCS server's KVM virtual DVD (ucs-kvm-activity) · child only, no route"
+          blurb: "its boot step: Redfish virtual media, or a UCS server's KVM virtual DVD, both on the cluster's upi-server worker · child only, no route"
         }
       ]
     },

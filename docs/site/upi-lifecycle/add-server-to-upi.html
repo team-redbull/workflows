@@ -125,10 +125,10 @@
           <ul>
             <li><b>Redfish</b> (DELL, HP, INTERSIGHT), on this cluster&rsquo;s upi-server worker: the system and its CD/DVD slot discovered,
             the ISO inserted and <b>read back</b>, a one-time boot to CD, then On or ForceRestart.</li>
-            <li><b>UCS KVM</b> (a UCS-managed CISCO server: IPMI, no Redfish), on the hub&rsquo;s <code>ucs-kvm-worker</code>: the service
-            profile named like the server (server-scan names a UCS server after it), the ISO downloaded from this cluster&rsquo;s URL
-            (<b>reachable from the hub</b>) and mapped on the server&rsquo;s KVM virtual DVD by Cisco&rsquo;s own KVM page, and a hard
-            power cycle.</li>
+            <li><b>UCS KVM</b> (a UCS-managed CISCO server: IPMI, no Redfish), on the SAME worker, with its UCS accounts and its
+            Chromium sidecar (the chart&rsquo;s <code>ucs.enabled</code>): the service profile named like the server (server-scan
+            names a UCS server after it), the ISO the worker built linked from its own volume and mapped on the server&rsquo;s KVM
+            virtual DVD by Cisco&rsquo;s own KVM page, and a hard power cycle.</li>
           </ul>
           <p>The child runs no server-scan check of its own: this run holds the lock. Parent close policy
           <code>REQUEST_CANCEL</code>: a failed or cancelled run cancels it, and a UCS session then unmaps. A child of that id
@@ -211,10 +211,10 @@ Ready skips straight to finishing. A cancel undoes nothing.</p>
     <div class="sec-head"><h2>Dependencies</h2></div>
     <ul>
 <li><b>upi-server-worker</b>, one per UPI cluster, inside it: its ServiceAccount (cluster-admin by default, for
-node-image), server-scan's ADMIN token, the BMC credentials per vendor, the ISO volume and its nginx sidecar + Route.</li>
+node-image), server-scan's ADMIN token, the BMC credentials per vendor, the ISO volume and its nginx sidecar + Route.
+With <code>ucs.enabled</code> (UCS-managed Cisco servers only): UCS Central and UCS Manager accounts, a Chromium sidecar,
+and reach to UCS Central, every UCS Manager (443) and every CIMC&rsquo;s KVM (:2068).</li>
 <li><b>segment-lifecycle-worker</b>: the cluster's node segment.</li>
-<li><b>ucs-kvm-worker</b> (on the hub; UCS servers only): UCS Central and UCS Manager accounts, the Chromium sidecar, reach to
-every CIMC&rsquo;s KVM (:2068) and to this cluster&rsquo;s ISO URL.</li>
 </ul>
   </section>
 

@@ -41,7 +41,7 @@ import httpx
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import WebSocketException
 
-from activities.ucs_kvm.boot_watch import ReadTelemetry
+from activities.upi_server.ucs_kvm.boot_watch import ReadTelemetry
 from shared.exceptions import KvmBrowserError
 
 PAGE_TIMEOUT = 60.0

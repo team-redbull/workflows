@@ -1,4 +1,4 @@
-"""The ucs-kvm limb's UCS Manager XML client and its boot watch — respx and plain values.
+"""The UCS path's UCS Manager XML client (upi_server/ucs_kvm/) and its boot watch — respx and plain values.
 
 `FakeUcsm` answers `POST /nuova` by method, from a rack unit whose power
 follows what was asked of it, so the hard power cycle's two paths (a reset UCS
@@ -16,8 +16,8 @@ import httpx
 import pytest
 import respx
 
-from activities.ucs_kvm import ucsm_xml
-from activities.ucs_kvm.boot_watch import BootWatchRules, ReadTelemetry, boot_state
+from activities.upi_server.ucs_kvm import ucsm_xml
+from activities.upi_server.ucs_kvm.boot_watch import BootWatchRules, ReadTelemetry, boot_state
 from shared.exceptions import UcsAuthError, UcsRequestRejectedError
 
 HOST = "ucsm.test"

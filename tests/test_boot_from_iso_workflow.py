@@ -1,9 +1,8 @@
 """boot-from-iso: the REAL workflow on both of its paths, mock activities, no automatic time skipping.
 
-The server's BMC picks the path: Redfish (insert + one-time boot on the
-cluster's upi-server queue, hold, eject) or the UCS KVM (resolve, prepare and
-one session activity on the ucs-kvm queue, hold, the release cancels the
-session). The session fake behaves as the real one about cancellation: it
+The server's BMC picks the path, both on the cluster's upi-server queue:
+Redfish (insert + one-time boot, hold, eject) or the UCS KVM (resolve, prepare
+and one session activity, hold, the release cancels the session). The session fake behaves as the real one about cancellation: it
 heartbeats while it holds, and on the release (a cancel) it tears down and
 RETURNS its outcome. The heartbeat throttle is shrunk so a cancel reaches it
 at once. The parent is played by the test: it starts the run and signals
@@ -25,7 +24,7 @@ from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from shared.consts import BOOT_FROM_ISO_WORKFLOW_QUEUE, UCS_KVM_ACTIVITY_QUEUE, upi_server_activity_queue
+from shared.consts import BOOT_FROM_ISO_WORKFLOW_QUEUE, upi_server_activity_queue
 from shared.exceptions import KvmSessionLostError, RedfishAuthError, UcsServiceProfileError
 from shared.models.server_lifecycle import AcquiredServer, BmcEndpoint
 from shared.models.upi_lifecycle import (
@@ -139,8 +138,9 @@ class _Harness:
                 "default_heartbeat_throttle_interval": timedelta(milliseconds=50)}
         self._workers = [
             Worker(client, task_queue=BOOT_FROM_ISO_WORKFLOW_QUEUE, workflows=[BootFromIsoWorkflow]),
-            Worker(client, task_queue=upi_server_activity_queue(CLUSTER), activities=self._fake.redfish()),
-            Worker(client, task_queue=UCS_KVM_ACTIVITY_QUEUE, activities=self._fake.ucs(), **fast),
+            # ONE worker, as in production: the cluster's upi-server worker serves both paths.
+            Worker(client, task_queue=upi_server_activity_queue(CLUSTER),
+                   activities=[*self._fake.redfish(), *self._fake.ucs()], **fast),
         ]
         for worker in self._workers:
             await worker.__aenter__()

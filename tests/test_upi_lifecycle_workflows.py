@@ -27,7 +27,6 @@ from shared.consts import (
     CLUSTER_LIFECYCLE_ACTIVITY_QUEUE,
     CREATE_UPI_CLUSTER_WORKFLOW_QUEUE,
     SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
-    UCS_KVM_ACTIVITY_QUEUE,
     UPI_PROVISIONING_ACTIVITY_QUEUE,
     upi_server_activity_queue,
 )
@@ -310,7 +309,7 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, j
         calls.setdefault("finish_after", []).append(sorted(k for k in calls if k in ("eject", "kvm_unmapped")))
         return FinishedUpiNode(labelled=True, iso_removed=True)
 
-    # The hub's ucs-kvm worker, for boot-from-iso's UCS path.
+    # The same worker's UCS path, for boot-from-iso.
     @activity.defn
     async def resolve_ucs_kvm_target(ref: UcsServiceProfileRef) -> UcsKvmTarget:
         calls.setdefault("kvm_resolve", []).append(ref.service_profile)
@@ -342,8 +341,9 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, j
         upi_server_activity_queue(CLUSTER): [
             allocate_upi_server, release_upi_server, extend_upi_server_lock, inspect_upi_node, build_node_iso,
             boot_from_virtual_media, eject_virtual_media, await_node_joined, finish_upi_node,
+            # boot-from-iso's UCS path: the same worker
+            resolve_ucs_kvm_target, prepare_ucs_iso, boot_ucs_iso_over_kvm,
         ],
-        UCS_KVM_ACTIVITY_QUEUE: [resolve_ucs_kvm_target, prepare_ucs_iso, boot_ucs_iso_over_kvm],
     }
 
 

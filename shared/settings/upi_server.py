@@ -6,7 +6,12 @@ is loaded by the images that read it and by no other.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class UpiServerActivitySettings(BaseSettings):
@@ -47,3 +52,67 @@ class UpiServerActivitySettings(BaseSettings):
     node_image_insecure: bool = False
     # The install disk when a request names none (nodes-config rootDeviceHints).
     default_root_device: str = "/dev/sda"
+
+    # --- boot-from-iso's UCS path: a UCS-managed CISCO server (IPMI, no Redfish) ---
+    # OPTIONAL as a whole: a cluster with no Cisco servers sets none of it, and a
+    # Cisco server's boot then fails BmcCredentialsMissingError naming these keys.
+    # UCS Central (the host only; the SDK speaks HTTPS) finds the service profile:
+    # its account reads service profiles and compute systems, nothing is written.
+    ucsc_host: str = ""
+    ucsc_username: str = ""
+    ucsc_password: str = ""
+    # ONE UCS Manager account for every domain (Central-managed domains share it):
+    # it mints KVM compute tokens and hard-resets a rack unit.
+    ucsm_username: str = ""
+    ucsm_password: str = ""
+    # The Chrome DevTools endpoint of the chart's Chromium SIDECAR. Loopback only:
+    # the protocol has no authentication, and whoever reaches it drives a browser
+    # that holds KVM sessions to production servers.
+    kvm_browser_cdp_url: str = "http://127.0.0.1:9222"
+    # The host serving Cisco's kvm.html. Empty = the domain's UCS Manager address,
+    # right whenever the FI's management IP serves the UI.
+    kvm_fi_web_host: str = ""
+    # The CIMC's out-of-band KVM service port.
+    kvm_port: int = 2068
+    # The KVM's copies of the ISOs (linked from iso_dir, their EFI image rebuilt as
+    # FAT16 when it is FAT12): a folder of the ISO volume, which the browser
+    # mounts AT THE SAME PATH (the page is handed the file by path). Copies no
+    # session touched for an hour are evicted to stay under the cap and keep the
+    # floor free; the node-image ISOs beside them are never touched.
+    kvm_iso_dir: str = "/isos/ucs-kvm"
+    kvm_iso_cache_gb: int = 20
+    kvm_iso_min_free_gb: int = 5
+    # The boot watch. After the power cycle the server must read the virtual DVD
+    # within this many minutes (POST of a large-memory C-series takes about five),
+    # or the run fails IsoNotReadError: its boot order skipped the vDVD.
+    kvm_boot_post_window_minutes: int = 15
+    # "Stopped reading": at least this many bytes (or half a small ISO) and this
+    # many quiet minutes — or the whole ISO, then this many. Reported in every
+    # heartbeat; add-server-to-upi ends the session itself, at Node Ready.
+    kvm_boot_min_bytes: int = 100 * 1024 * 1024
+    kvm_boot_idle_minutes: int = 12
+    kvm_boot_fullstream_quiet_minutes: int = 5
+
+    @field_validator("kvm_browser_cdp_url")
+    @classmethod
+    def _require_loopback_cdp(cls, url: str) -> str:
+        """The DevTools protocol has no authentication: a sidecar on loopback only."""
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "ws") or (parts.hostname or "") not in _LOOPBACK_HOSTS:
+            raise ValueError(
+                f"kvm_browser_cdp_url must be http://127.0.0.1:<port> (got {url!r}): the browser's "
+                "debugging protocol has no authentication, so it runs as a sidecar on loopback only"
+            )
+        return url.rstrip("/")
+
+    @field_validator("kvm_boot_post_window_minutes", "kvm_boot_idle_minutes", "kvm_boot_fullstream_quiet_minutes")
+    @classmethod
+    def _positive_minutes(cls, minutes: int) -> int:
+        if minutes < 1:
+            raise ValueError("the boot watch's minutes must be at least 1")
+        return minutes
+
+    def ucs_missing(self) -> list[str]:
+        """The UCS keys left empty: none means a Cisco server can boot over its KVM."""
+        keys = ("ucsc_host", "ucsc_username", "ucsc_password", "ucsm_username", "ucsm_password")
+        return [key.upper() for key in keys if not getattr(self, key)]

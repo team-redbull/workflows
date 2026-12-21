@@ -6,11 +6,22 @@ Redfish (redfish_media.py) with this worker's per-vendor credentials, and asks
 server-scan for the server through server-lifecycle's own client
 (activities/server_lifecycle/server_scan.py, plain parameters — reused, not copied).
 
+boot-from-iso's UCS path lives in ucs_kvm/, one technology per module, plain
+parameters: ucs_central.py (UCS Central, Cisco's ucscsdk in a thread),
+ucsm_xml.py (a domain's UCS Manager XML API), kvm_browser.py (the DevTools
+protocol to the Chromium sidecar), iso_prep.py (the ISO linked from the
+volume, its EFI image FAT16), boot_watch.py (what the bytes read say, pure) and
+kvm_session.py (one session from map to unmap). No password and no KVM token
+is ever logged or returned.
+
 Budgets, under the workflow's timeouts (workflow_domains/upi_lifecycle/add_server_to_upi.py):
   * build_node_iso: `oc adm node-image create`, heartbeating every 20 s, killed at 30 min;
   * boot_from_virtual_media: a dozen Redfish calls, 30 s each at most;
   * await_node_joined: one heartbeating activity polling every 15 s, its clock
-    (started_at) and the CSRs it approved in the heartbeat details.
+    (started_at) and the CSRs it approved in the heartbeat details;
+  * prepare_ucs_iso / boot_ucs_iso_over_kvm: heartbeating; the session holds until
+    boot-from-iso cancels it (its release), and the worker's 10 s heartbeat
+    throttle (worker_init.py) delivers that cancel within seconds.
 """
 
 from __future__ import annotations
@@ -18,11 +29,14 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from temporalio import activity
 
 from activities.server_lifecycle import server_scan
 from activities.upi_server import node_api, node_image, nodes_config, redfish_media
+from activities.upi_server.ucs_kvm import iso_prep, kvm_session
+from activities.upi_server.ucs_kvm.boot_watch import BootWatchRules
 from shared.exceptions import BmcCredentialsMissingError, NodeJoinTimeoutError, UpiNodeApiError
 from shared.models.server_lifecycle import (
     AcquiredServer,
@@ -34,10 +48,16 @@ from shared.models.upi_lifecycle import (
     AllocateUpiServerRequest,
     FinishUpiNodeRequest,
     FinishedUpiNode,
+    IsoPrepRequest,
     NodeIso,
     NodeIsoRequest,
     NodeJoinRequest,
     NodeJoined,
+    PreparedIso,
+    UcsKvmBootOutcome,
+    UcsKvmBootRequest,
+    UcsKvmTarget,
+    UcsServiceProfileRef,
     UpiNode,
     UpiNodeInspectRequest,
     UpiNodeState,
@@ -69,6 +89,30 @@ def _bmc_credentials(server: AcquiredServer) -> tuple[str, str]:
             f"({vendor or '<VENDOR>'}_BMC_USERNAME / _PASSWORD in Secret upi-server-credentials)"
         )
     return username, password
+
+
+def _require_ucs() -> None:
+    """A Cisco server boots over its KVM only where this worker holds the UCS keys."""
+    missing = _settings.ucs_missing()
+    if missing:
+        raise BmcCredentialsMissingError(
+            f"this worker cannot boot a UCS server over its KVM: {', '.join(missing)} not set (the chart's "
+            "`ucs` values and Secret upi-server-credentials)"
+        )
+
+
+def _local_iso(iso_url: str) -> str | None:
+    """The file behind `iso_url` when it is one this worker serves (ISO_BASE_URL/<name>), else None."""
+    base = _settings.iso_base_url.rstrip("/") + "/"
+    name = iso_url[len(base):] if iso_url.startswith(base) else ""
+    if not name or "/" in name or name.startswith("."):
+        return None
+    path = _store() / name
+    return str(path) if path.is_file() else None
+
+
+def _heartbeat(details: dict[str, Any]) -> None:
+    activity.heartbeat(details)
 
 
 def _bmc_url(server: AcquiredServer) -> str:
@@ -222,3 +266,83 @@ async def finish_upi_node(request: FinishUpiNodeRequest) -> FinishedUpiNode:
     activity.logger.info("finished %s: labels %s, ISO removed %s", request.hostname,
                          sorted(request.node_labels), removed)
     return FinishedUpiNode(labelled=labelled, iso_removed=removed, notes=notes)
+
+
+# --- boot-from-iso's UCS path: a UCS-managed CISCO server, over its KVM ---------------
+
+
+@activity.defn
+async def resolve_ucs_kvm_target(ref: UcsServiceProfileRef) -> UcsKvmTarget:
+    """The service profile's server as the KVM needs it."""
+    _require_ucs()
+    target = await kvm_session.resolve_target(
+        ucsc_host=_settings.ucsc_host,
+        ucsc_username=_settings.ucsc_username,
+        ucsc_password=_settings.ucsc_password,
+        ucsm_username=_settings.ucsm_username,
+        ucsm_password=_settings.ucsm_password,
+        service_profile=ref.service_profile,
+    )
+    activity.logger.info(
+        "%s is %s on %s (serial %s), KVM at %s",
+        target.service_profile, target.server_dn, target.ucsm_host, target.serial, target.kvm_ip,
+    )
+    return target
+
+
+@activity.defn
+async def prepare_ucs_iso(request: IsoPrepRequest) -> PreparedIso:
+    """The ISO in the KVM's folder of the volume, its EFI image FAT16: linked when it is ours."""
+    local = _local_iso(request.iso_url)
+    prepared = await iso_prep.prepare(
+        iso_url=request.iso_url,
+        iso_dir=_settings.kvm_iso_dir,
+        cache_scope=request.cache_scope,
+        cache_gb=_settings.kvm_iso_cache_gb,
+        min_free_gb=_settings.kvm_iso_min_free_gb,
+        heartbeat=_heartbeat,
+        local_source=local,
+    )
+    activity.logger.info(
+        "ISO %s ready at %s (%d bytes, %s, EFI %s%s)",
+        request.iso_url, prepared.path, prepared.size, "linked from the volume" if local else "downloaded",
+        prepared.efi_fat, ", rebuilt as FAT16" if prepared.remastered else "",
+    )
+    return prepared
+
+
+@activity.defn
+async def boot_ucs_iso_over_kvm(request: UcsKvmBootRequest) -> UcsKvmBootOutcome:
+    """One KVM session: map the ISO, hard power cycle, hold until cancelled or expired."""
+    _require_ucs()
+    details = list(activity.info().heartbeat_details or [])
+    previous = details[0] if details and isinstance(details[0], dict) else None
+    outcome = await kvm_session.boot_and_hold(
+        target=request.target,
+        iso_path=request.iso.path,
+        iso_size=request.iso.size,
+        hold_seconds=request.hold_seconds,
+        auto_eject=request.auto_eject,
+        endpoints=kvm_session.KvmEndpoints(
+            cdp_url=_settings.kvm_browser_cdp_url,
+            fi_web_host=_settings.kvm_fi_web_host,
+            kvm_port=_settings.kvm_port,
+            ucsm_username=_settings.ucsm_username,
+            ucsm_password=_settings.ucsm_password,
+        ),
+        rules=BootWatchRules(
+            post_window_seconds=_settings.kvm_boot_post_window_minutes * 60,
+            min_bytes=_settings.kvm_boot_min_bytes,
+            idle_seconds=_settings.kvm_boot_idle_minutes * 60,
+            fullstream_quiet_seconds=_settings.kvm_boot_fullstream_quiet_minutes * 60,
+        ),
+        heartbeat=_heartbeat,
+        previous=previous,
+        log=activity.logger.info,
+        cancel_is_eject=lambda: not activity.is_worker_shutdown(),
+    )
+    activity.logger.info(
+        "%s: KVM session ended (%s), %d ISO bytes read, boot %s",
+        request.target.service_profile, outcome.ended, outcome.bytes_read, outcome.boot_state,
+    )
+    return outcome

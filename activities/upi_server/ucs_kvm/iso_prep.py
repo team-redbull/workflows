@@ -1,4 +1,8 @@
-"""The ISO on the worker's volume, ready for the KVM: downloaded, inspected, FAT16 EFI.
+"""The ISO on the worker's volume, ready for the KVM: linked or downloaded, inspected, FAT16 EFI.
+
+The upi-server worker built the node-image ISO itself, on the same volume, so
+that one is hard-linked into the KVM's folder (`local_source`), nothing
+copied; a URL served by anything else is downloaded.
 
 Plain parameters, no settings and no Temporal (CLAUDE.md §1): `heartbeat` is a
 callable the activity passes in. Ported from the ucs-iso-boot tool's
@@ -44,7 +48,7 @@ from typing import Any
 
 import httpx
 
-from activities.ucs_kvm import fat
+from activities.upi_server.ucs_kvm import fat
 from shared.exceptions import IsoCacheFullError, IsoDownloadError, IsoRejectedError
 from shared.models.upi_lifecycle import PreparedIso
 
@@ -304,6 +308,23 @@ async def _download(client: httpx.AsyncClient, iso_url: str, dest: Path, heartbe
     return size, digest.hexdigest()
 
 
+def _link_or_copy(src: Path, dest: Path) -> None:
+    """`dest` the same file as `src`: a hard link on one volume (no bytes copied), else a copy.
+
+    A link is safe because node-image never writes an ISO in place — a rebuilt
+    one is a new file renamed over the name — so the linked bytes never change.
+    """
+    part = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:8]}.part")
+    try:
+        try:
+            os.link(src, part)
+        except OSError:
+            shutil.copyfile(src, part)
+        os.replace(part, dest)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 async def prepare(
     *,
     iso_url: str,
@@ -312,29 +333,50 @@ async def prepare(
     cache_gb: int,
     min_free_gb: int,
     heartbeat: Callable[[dict], None],
+    local_source: str | None = None,
 ) -> PreparedIso:
-    """The prepared ISO for `iso_url`: from the cache, or downloaded and fixed now."""
+    """The prepared ISO for `iso_url`: from the cache, or fetched and fixed now.
+
+    `local_source` is the same ISO as a file on this worker's volume (the
+    node-image ISO the worker built and serves at `iso_url`): it is linked,
+    not downloaded, and identified by its CONTENT — its sha256, a few seconds
+    for an ISO. Not by its mtime: a linked copy shares the original's inode,
+    and the session touches the copy it maps on every heartbeat.
+    """
     root = Path(iso_dir)
     root.mkdir(parents=True, exist_ok=True)
-    async with httpx.AsyncClient(timeout=TIMEOUT, verify=VERIFY_TLS, follow_redirects=True) as client:
-        validators = await _validators(client, iso_url)
-        key = cache_key(iso_url, validators, cache_scope)
-        meta = root / f"{key}.json"
-        cached = _read_meta(meta)
-        if cached is not None and Path(cached.path).is_file():
-            touch(cached.path)
+    if local_source:
+        size = Path(local_source).stat().st_size
+        heartbeat({"stage": "hashing", "bytes": size})
+        sha256 = await asyncio.to_thread(_sha256_of, Path(local_source))
+        cached, key, meta = _cached(root, iso_url, {"etag": f"sha256:{sha256}", "length": str(size)}, cache_scope)
+        if cached is not None:
             return cached
-
         source = root / f"{key}.src.iso"
         if not source.is_file():
-            needed = int(validators.get("length") or 0)
-            # The download, plus the rebuilt copy it may need, plus a margin.
+            # The rebuilt copy it may need, plus a margin (the link itself takes no room).
             await asyncio.to_thread(
-                make_room, root, needed * 2 + (256 << 20), cache_gb << 30, min_free_gb << 30, key, time.time()
+                make_room, root, size + (256 << 20), cache_gb << 30, min_free_gb << 30, key, time.time()
             )
-            heartbeat({"stage": "downloading", "bytes": 0})
-            size, sha256 = await _download(client, iso_url, source, heartbeat)
+            heartbeat({"stage": "linking", "bytes": size})
+            await asyncio.to_thread(_link_or_copy, Path(local_source), source)
             _write_meta(meta, {"sha256": sha256, "source_size": size})
+    else:
+        async with httpx.AsyncClient(timeout=TIMEOUT, verify=VERIFY_TLS, follow_redirects=True) as client:
+            validators = await _validators(client, iso_url)
+            cached, key, meta = _cached(root, iso_url, validators, cache_scope)
+            if cached is not None:
+                return cached
+            source = root / f"{key}.src.iso"
+            if not source.is_file():
+                needed = int(validators.get("length") or 0)
+                # The download, plus the rebuilt copy it may need, plus a margin.
+                await asyncio.to_thread(
+                    make_room, root, needed * 2 + (256 << 20), cache_gb << 30, min_free_gb << 30, key, time.time()
+                )
+                heartbeat({"stage": "downloading", "bytes": 0})
+                size, sha256 = await _download(client, iso_url, source, heartbeat)
+                _write_meta(meta, {"sha256": sha256, "source_size": size})
     sha256 = str(_read_json(meta).get("sha256") or "") or await asyncio.to_thread(_sha256_of, source)
 
     heartbeat({"stage": "inspecting"})
@@ -366,6 +408,17 @@ async def prepare(
     )
     _write_meta(meta, {"sha256": sha256, "prepared": prepared.model_dump()})
     return prepared
+
+
+def _cached(root: Path, iso_url: str, validators: dict[str, str], scope: str) -> tuple[PreparedIso | None, str, Path]:
+    """(the prepared ISO already in the cache, touched — or None; its key; its meta file)."""
+    key = cache_key(iso_url, validators, scope)
+    meta = root / f"{key}.json"
+    cached = _read_meta(meta)
+    if cached is not None and Path(cached.path).is_file():
+        touch(cached.path)
+        return cached, key, meta
+    return None, key, meta
 
 
 def _sha256_of(path: Path) -> str:

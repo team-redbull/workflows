@@ -40,4 +40,8 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- if not .Values.temporal.host }}{{ fail "temporal.host is required: the hub's Temporal frontend, host:port" }}{{ end -}}
 {{- if not .Values.serverScan.url }}{{ fail "serverScan.url is required" }}{{ end -}}
 {{- if not (include "usw.isoBaseUrl" .) }}{{ fail "iso.baseUrl or iso.route.host is required: the URL the BMCs fetch ISOs from" }}{{ end -}}
+{{- if .Values.ucs.enabled }}
+{{- if not .Values.ucs.centralHost }}{{ fail "ucs.centralHost is required with ucs.enabled: the UCS Central whose service profiles this worker boots" }}{{ end -}}
+{{- if not .Values.ucs.browser.image }}{{ fail "ucs.browser.image is required with ucs.enabled: a headless Chromium image, mirrored, that runs Cisco's KVM page" }}{{ end -}}
+{{- end }}
 {{- end -}}

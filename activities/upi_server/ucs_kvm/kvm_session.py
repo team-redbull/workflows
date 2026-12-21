@@ -31,9 +31,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from activities.ucs_kvm import iso_prep, ucs_central, ucsm_xml
-from activities.ucs_kvm.boot_watch import BootWatchRules, boot_state
-from activities.ucs_kvm.kvm_browser import KvmBrowser
+from activities.upi_server.ucs_kvm import iso_prep, ucs_central, ucsm_xml
+from activities.upi_server.ucs_kvm.boot_watch import BootWatchRules, boot_state
+from activities.upi_server.ucs_kvm.kvm_browser import KvmBrowser
 from shared.exceptions import IsoNotReadError, KvmBrowserError, KvmSessionLostError, UcsServiceProfileError
 from shared.models.upi_lifecycle import UcsKvmBootOutcome, UcsKvmTarget
 

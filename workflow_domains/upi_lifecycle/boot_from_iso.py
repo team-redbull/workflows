@@ -6,22 +6,25 @@ the node-image ISO, starts this, approves the host's CSRs meanwhile, and sends
 of the install, two machines behind it (the operator, 2026-12-21: "if Redfish do
 x, if UCS do y"):
 
-  REDFISH (DELL, HP, INTERSIGHT) — on the cluster's upi-server worker, which holds
-  the per-vendor BMC credentials and serves the ISO:
+  BOTH PATHS RUN ON THE CLUSTER'S OWN upi-server WORKER, which holds every BMC
+  credential and the ISO it built.
+
+  REDFISH (DELL, HP, INTERSIGHT) — the per-vendor BMC credentials, the ISO served
+  by the worker's nginx:
     1. booting      — the ISO on the BMC's CD/DVD virtual media, read back, a
                       ONE-TIME boot override to it, On or ForceRestart.
     2. holding      — until released. The override is spent by that boot, so
                       the installer's own reboot goes to disk.
     3. ejecting     — the slot ejected.
 
-  UCS KVM (a UCS-managed CISCO server: IPMI, no Redfish) — on the hub's ucs-kvm
-  worker (UCS Central / UCS Manager accounts, a headless Chromium sidecar):
+  UCS KVM (a UCS-managed CISCO server: IPMI, no Redfish) — the worker's UCS Central
+  / UCS Manager accounts and its headless Chromium sidecar (the chart's `ucs.enabled`):
     1. resolving-server — UCS Central: the service profile named like the server
                       (server-scan names a UCS server after its profile), its
                       rack unit, its UCS Manager; the KVM address and
                       the serial from that UCS Manager.
-    2. preparing-iso — the ISO downloaded from the cluster's URL onto the
-                      worker's volume, a FAT12 El Torito EFI image rebuilt as
+    2. preparing-iso — the ISO linked from the worker's own volume into the
+                      KVM's folder, a FAT12 El Torito EFI image rebuilt as
                       FAT16 in place (the C220 M5's UEFI refuses FAT12).
     3. booting/holding — ONE activity is the KVM session: Cisco's own kvm.html
                       maps the ISO as the virtual DVD, a HARD power cycle, then
@@ -47,7 +50,7 @@ from temporalio.workflow import ActivityCancellationType
 
 with workflow.unsafe.imports_passed_through():
     from shared.bmc_address import boots_from_network
-    from shared.consts import UCS_KVM_ACTIVITY_QUEUE, upi_server_activity_queue
+    from shared.consts import upi_server_activity_queue
     from shared.exceptions import (
         BmcCredentialsMissingError,
         IsoNotReadError,
@@ -59,8 +62,13 @@ with workflow.unsafe.imports_passed_through():
         UcsServiceProfileError,
         VirtualMediaUnavailableError,
     )
-    from shared.interfaces.ucs_kvm import boot_ucs_iso_over_kvm, prepare_ucs_iso, resolve_ucs_kvm_target
-    from shared.interfaces.upi_server import boot_from_virtual_media, eject_virtual_media
+    from shared.interfaces.upi_server import (
+        boot_from_virtual_media,
+        boot_ucs_iso_over_kvm,
+        eject_virtual_media,
+        prepare_ucs_iso,
+        resolve_ucs_kvm_target,
+    )
     from shared.models.upi_lifecycle import (
         BootFromIsoInput,
         BootFromIsoProgress,
@@ -175,11 +183,12 @@ class BootFromIsoWorkflow:
     # --- UCS KVM (a UCS-managed CISCO server) --------------------------------
 
     async def _ucs_kvm(self, run_input: BootFromIsoInput) -> BootFromIsoResult:
+        queue = upi_server_activity_queue(run_input.cluster)
         self._phase("resolving-server")
         target: UcsKvmTarget = await workflow.execute_activity(
             resolve_ucs_kvm_target,
             UcsServiceProfileRef(service_profile=run_input.server.name),
-            task_queue=UCS_KVM_ACTIVITY_QUEUE,
+            task_queue=queue,
             start_to_close_timeout=_SHORT_TIMEOUT,
             retry_policy=_RETRY_POLICY,
         )
@@ -188,11 +197,11 @@ class BootFromIsoWorkflow:
         self._progress.kvm_ip = target.kvm_ip
         self._progress.serial = target.serial
 
-        self._phase("preparing-iso", waiting_on=f"the ucs-kvm worker to download {run_input.iso_url}")
+        self._phase("preparing-iso", waiting_on=f"the cluster's worker to prepare {run_input.iso_url} for the KVM")
         iso: PreparedIso = await workflow.execute_activity(
             prepare_ucs_iso,
             IsoPrepRequest(iso_url=run_input.iso_url, cache_scope=workflow.info().run_id),
-            task_queue=UCS_KVM_ACTIVITY_QUEUE,
+            task_queue=queue,
             start_to_close_timeout=_PREPARE_TIMEOUT,
             heartbeat_timeout=_HEARTBEAT,
             retry_policy=_RETRY_POLICY,
@@ -208,7 +217,7 @@ class BootFromIsoWorkflow:
         session = workflow.start_activity(
             boot_ucs_iso_over_kvm,
             UcsKvmBootRequest(target=target, iso=iso, hold_seconds=int(hold.total_seconds())),
-            task_queue=UCS_KVM_ACTIVITY_QUEUE,
+            task_queue=queue,
             start_to_close_timeout=hold + _SESSION_SETUP,
             heartbeat_timeout=_HEARTBEAT,
             retry_policy=_RETRY_POLICY,

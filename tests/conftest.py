@@ -81,7 +81,7 @@ os.environ.update(
         "IDRAC_FACTORY_PASSWORDS": '["factory-a", "factory-b"]',
         "DELL_TEMPLATES": '{"PowerEdge R660": {"7.10.70.00": "ocp-r660-7.10.70.00"}}',
         "SERVER_NAMER_URL": "https://namer.test/rename",
-        # --- boot-from-iso (UCS path): the ucs-kvm worker ---
+        # --- boot-from-iso (UCS path): the upi-server worker's UCS keys (optional) ---
         "UCSC_HOST": "ucs-central.test",
         "UCSC_USERNAME": "test-ucsc-user",
         "UCSC_PASSWORD": "test-ucsc-pass",

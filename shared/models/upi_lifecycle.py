@@ -8,11 +8,13 @@ Two workflows (2026-11-27, with the operator):
     list of MCEs through a merge request a person merges.
   * add-server-to-upi — ONE bare-metal server joined to a running UPI cluster as a
     Node: an `oc adm node-image create` ISO with bond0 over two link-UP NICs and a
-    DHCP VLAN on it, mounted through the BMC's Redfish virtual media.
+    DHCP VLAN on it, booted by boot-from-iso: the BMC's Redfish virtual media, or
+    a UCS-managed Cisco server's KVM virtual DVD.
 
 Two limbs, so two interface modules: `upi_provisioning` on the hub (the Jobs, the
 installed cluster's admin kubeconfig, Argo CD's cluster Secret) and `upi_server`
-INSIDE each UPI cluster (node-image, CSRs, Nodes, the BMCs and server-scan).
+INSIDE each UPI cluster (node-image, CSRs, Nodes, the BMCs — Redfish and the UCS
+KVM — and server-scan).
 
 Every history-decoded model follows CLAUDE.md §5: new fields default to None, no
 `extra="forbid"` (strictness is on the router's request models).
@@ -454,7 +456,7 @@ class BootFromIsoResult(BaseModel):
     power_cycle_escalated: bool | None = None
 
 
-# --- the ucs-kvm limb's contract (boot-from-iso's UCS path) ------------------------------
+# --- boot-from-iso's UCS path, on the upi-server limb (activities/upi_server/ucs_kvm/) -----
 
 
 class UcsServiceProfileRef(BaseModel):

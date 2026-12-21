@@ -25,9 +25,9 @@ import pytest
 import respx
 from websockets.asyncio.server import serve
 
-from activities.ucs_kvm import kvm_session
-from activities.ucs_kvm.boot_watch import BootWatchRules
-from activities.ucs_kvm.kvm_browser import KvmBrowser
+from activities.upi_server.ucs_kvm import kvm_session
+from activities.upi_server.ucs_kvm.boot_watch import BootWatchRules
+from activities.upi_server.ucs_kvm.kvm_browser import KvmBrowser
 from shared.exceptions import IsoNotReadError, KvmBrowserError, KvmSessionLostError
 from shared.models.upi_lifecycle import UcsKvmTarget
 from tests.test_ucs_kvm_ucsm import RACK, FakeUcsm

@@ -23,7 +23,10 @@ serverScan:
 # An EXISTING Secret (nothing secret in Git) with SERVER_SCAN_API_TOKEN (ADMIN:
 # the allocation locks the server) and the BMC credentials per vendor the
 # cluster's servers need: DELL_BMC_USERNAME/_PASSWORD, HP_BMC_USERNAME/_PASSWORD,
-# INTERSIGHT_BMC_USERNAME/_PASSWORD.
+# INTERSIGHT_BMC_USERNAME/_PASSWORD — and, with ucs.enabled, UCSC_USERNAME /
+# UCSC_PASSWORD (reads UCS Central) and UCSM_USERNAME / UCSM_PASSWORD (ONE UCS
+# Manager account for every domain: mints KVM tokens, hard-resets a rack unit;
+# not `admin`, a role with those rights).
 credentials:
   existingSecret: upi-server-credentials
 
@@ -45,6 +48,67 @@ nodeImage:
   insecure: false
   defaultRootDevice: /dev/sda
 
+# boot-from-iso's UCS path: a UCS-managed Cisco server (IPMI, no Redfish) booted
+# over its KVM. Off by default — only a cluster with such servers turns it on;
+# without it a Cisco server's boot fails BmcCredentialsMissingError. On, it adds
+# a headless Chromium SIDECAR that runs Cisco's own KVM page, reached on loopback
+# only, and needs the pod to reach UCS Central and the domains' UCS Managers
+# (HTTPS) and every CIMC's KVM service (kvmPort).
+ucs:
+  enabled: false
+  # UCS Central (read-only), host only. REQUIRED when enabled: a wrong one is
+  # another site's servers being power-cycled.
+  centralHost: ""
+  # The host serving Cisco's kvm.html. Empty = each domain's UCS Manager address.
+  fiWebHost: ""
+  # The CIMC's out-of-band KVM service port.
+  kvmPort: 2068
+  # The KVM's copies of the ISOs live in a folder of the ISO volume (iso.storageSize
+  # above holds them too): evicted after an hour unused, to stay under this cap
+  # and keep this much free.
+  isoCacheGb: 20
+  isoMinFreeGb: 5
+  # The boot watch: the server must read the virtual DVD within this many
+  # minutes of the power cycle (else IsoNotReadError); "stopped reading" is
+  # minBytes then idleMinutes quiet, or the whole ISO then fullstreamQuietMinutes.
+  bootPostWindowMinutes: 15
+  bootMinBytes: 104857600
+  bootIdleMinutes: 12
+  bootFullstreamQuietMinutes: 5
+  browser:
+    # A headless Chromium the operator has tested Cisco's KVM page with, mirrored
+    # into the disconnected registry. REQUIRED when enabled.
+    image: ""
+    pullPolicy: IfNotPresent
+    # The DevTools port, on 127.0.0.1 ONLY: the protocol has no authentication,
+    # so it is never exposed (no Service port, no 0.0.0.0).
+    debuggingPort: 9222
+    # The chart appends --remote-debugging-port. Headless; debugging on loopback;
+    # the FI's self-signed certificate accepted; background throttling OFF (each
+    # session gets its own window, and a throttled media worker makes the CIMC
+    # stop reading); /dev/shm not used (small in a pod). --no-sandbox: the
+    # restricted SCC grants no user namespaces, and the browser only ever opens
+    # the FIs' own kvm.html.
+    command:
+      - chromium
+      - --headless=new
+      - --no-sandbox
+      - --disable-gpu
+      - --disable-dev-shm-usage
+      - --ignore-certificate-errors
+      - --disable-background-timer-throttling
+      - --disable-backgrounding-occluded-windows
+      - --disable-renderer-backgrounding
+      - --remote-debugging-address=127.0.0.1
+      - --user-data-dir=/tmp/chromium
+      - about:blank
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        memory: 4Gi
+
 rbac:
   create: true
   # `oc adm node-image create` creates a namespace and a pod in the cluster to
@@ -58,7 +122,8 @@ serviceAccount:
   create: true
   name: ""
 
-# ONE replica: the ISO a worker builds is on the volume its own nginx serves.
+# ONE replica: the ISO a worker builds is on the volume its own nginx serves, and
+# a KVM session lives in this pod's browser.
 resources:
   requests:
     cpu: 100m

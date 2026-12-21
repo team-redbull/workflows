@@ -1,4 +1,4 @@
-"""The ISO preparation of the ucs-kvm limb: FAT, El Torito, the FAT16 splice, the cache.
+"""The ISO preparation of boot-from-iso's UCS path (upi_server/ucs_kvm/): FAT, El Torito, the FAT16 splice, the cache.
 
 A FAT12 EFI image is BUILT here (CentOS 7's geometry: 10100 sectors, 4 per
 cluster — FAT12 by its cluster count), wrapped in a minimal El Torito ISO
@@ -17,7 +17,7 @@ import httpx
 import pytest
 import respx
 
-from activities.ucs_kvm import fat, iso_prep
+from activities.upi_server.ucs_kvm import fat, iso_prep
 from shared.exceptions import IsoCacheFullError, IsoRejectedError
 
 SECTOR = 2048

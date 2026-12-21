@@ -182,12 +182,10 @@ CLUSTER_LIFECYCLE_ACTIVITY_QUEUE = "cluster-lifecycle-activity"
 CREATE_UPI_CLUSTER_WORKFLOW_QUEUE = "create-upi-cluster-workflow"
 ADD_SERVER_TO_UPI_WORKFLOW_QUEUE = "add-server-to-upi-workflow"
 # boot-from-iso (2026-12-21): add-server-to-upi's boot step, a child — the
-# server's BMC decides: Redfish virtual media on the cluster's upi-server worker,
-# or a UCS-managed Cisco server's KVM virtual DVD (no Redfish) on the ucs-kvm
-# worker: a hub limb of its own, as its UCS Central / UCS Manager accounts and
-# its headless Chromium sidecar are a dependency set no other limb has (§2).
+# server's BMC decides: Redfish virtual media, or a UCS-managed Cisco server's
+# KVM virtual DVD (no Redfish); BOTH on the cluster's own upi-server worker,
+# which holds every BMC credential and the ISO itself.
 BOOT_FROM_ISO_WORKFLOW_QUEUE = "boot-from-iso-workflow"
-UCS_KVM_ACTIVITY_QUEUE = "ucs-kvm-activity"
 UPI_PROVISIONING_ACTIVITY_QUEUE = "upi-provisioning-activity"
 UPI_SERVER_ACTIVITY_QUEUE = "upi-server-activity"
 

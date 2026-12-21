@@ -6,7 +6,9 @@ metadata:
     {{- include "usw.labels" . | nindent 4 }}
 spec:
   # ONE replica, Recreate: the ISO a worker builds is on the volume its own
-  # sidecar serves, and the volume is ReadWriteOnce.
+  # sidecar serves, the volume is ReadWriteOnce, and a KVM session (ucs.enabled)
+  # lives in this pod's browser — a rollout ends the sessions in flight (their
+  # runs fail KvmSessionLostError and are started again).
   replicas: 1
   strategy:
     type: Recreate
@@ -87,12 +89,45 @@ spec:
               memory: 32Mi
             limits:
               memory: 128Mi
+        {{- if .Values.ucs.enabled }}
+        # boot-from-iso's UCS path: Cisco's own KVM page runs here. Reached on
+        # loopback ONLY (no Service port): its debugging protocol has no
+        # authentication. It mounts the ISO volume at the worker's path, as the
+        # page is handed an ISO by path.
+        - name: browser
+          image: {{ .Values.ucs.browser.image | quote }}
+          imagePullPolicy: {{ .Values.ucs.browser.pullPolicy }}
+          command:
+            {{- range .Values.ucs.browser.command }}
+            - {{ . | quote }}
+            {{- end }}
+            - {{ printf "--remote-debugging-port=%v" .Values.ucs.browser.debuggingPort | quote }}
+          env:
+            - name: HOME
+              value: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: isos
+              mountPath: /isos
+              readOnly: true
+            - name: browser-tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.ucs.browser.resources | nindent 12 }}
+        {{- end }}
       volumes:
         - name: isos
           persistentVolumeClaim:
             claimName: {{ include "usw.fullname" . }}-isos
         - name: tmp
           emptyDir: {}
+        {{- if .Values.ucs.enabled }}
+        - name: browser-tmp
+          emptyDir: {}
+        {{- end }}
         {{- if .Values.nodeImage.registryConfigSecret }}
         - name: registry-config
           secret:

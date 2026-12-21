@@ -16,6 +16,19 @@ data:
   ISO_BASE_URL: {{ include "usw.isoBaseUrl" . | quote }}
   NODE_IMAGE_INSECURE: {{ .Values.nodeImage.insecure | quote }}
   DEFAULT_ROOT_DEVICE: {{ .Values.nodeImage.defaultRootDevice | quote }}
+  {{- if .Values.ucs.enabled }}
+  UCSC_HOST: {{ .Values.ucs.centralHost | quote }}
+  KVM_BROWSER_CDP_URL: {{ printf "http://127.0.0.1:%v" .Values.ucs.browser.debuggingPort | quote }}
+  KVM_FI_WEB_HOST: {{ .Values.ucs.fiWebHost | quote }}
+  KVM_PORT: {{ .Values.ucs.kvmPort | quote }}
+  KVM_ISO_DIR: /isos/ucs-kvm
+  KVM_ISO_CACHE_GB: {{ .Values.ucs.isoCacheGb | quote }}
+  KVM_ISO_MIN_FREE_GB: {{ .Values.ucs.isoMinFreeGb | quote }}
+  KVM_BOOT_POST_WINDOW_MINUTES: {{ .Values.ucs.bootPostWindowMinutes | quote }}
+  KVM_BOOT_MIN_BYTES: {{ .Values.ucs.bootMinBytes | int64 | quote }}
+  KVM_BOOT_IDLE_MINUTES: {{ .Values.ucs.bootIdleMinutes | quote }}
+  KVM_BOOT_FULLSTREAM_QUIET_MINUTES: {{ .Values.ucs.bootFullstreamQuietMinutes | quote }}
+  {{- end }}
   {{- if .Values.nodeImage.registryConfigSecret }}
   NODE_IMAGE_REGISTRY_CONFIG: /etc/node-image/config.json
   {{- end }}

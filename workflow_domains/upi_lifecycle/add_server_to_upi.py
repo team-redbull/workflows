@@ -28,14 +28,13 @@ Shape of the run:
   5. building-iso        — the host's nodes-config.yaml and its ISO, by the worker.
   6. booting             — boot-from-iso, a CHILD (id `boot-from-iso-<server>`): the
                            step that boots the server from the ISO, whatever its
-                           BMC — Redfish virtual media with a one-time boot on
-                           this cluster's worker, or a UCS server's KVM virtual
-                           DVD on the hub's ucs-kvm worker (it downloads the ISO
-                           from the cluster's URL) and a hard power cycle.
+                           BMC — Redfish virtual media with a one-time boot, or
+                           a UCS server's KVM virtual DVD and a hard power
+                           cycle; both on this cluster's worker, which holds
+                           the ISO.
   7. joining             — this host's CSRs approved (only this host's) until its
                            Node is Ready (heartbeating, `join_timeout_minutes`,
-                           which also covers the child's boot — for UCS, its
-                           download too). A child that FAILS first cancels the
+                           which also covers the child's boot). A child that FAILS first cancels the
                            wait and fails the run.
      releasing-iso       — the child is told the Node is Ready (its `release`
                            signal): it ejects the ISO (Redfish) or unmaps it

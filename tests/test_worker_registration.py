@@ -29,7 +29,6 @@ _WORKERS = {
     "SERVER_LIFECYCLE_ACTIVITY_QUEUE": "activities/server_lifecycle/worker_init.py",
     "server_lifecycle_activity_queue": "activities/server_lifecycle/worker_init.py",
     "SERVER_PROVISIONING_ACTIVITY_QUEUE": "activities/server_provisioning/worker_init.py",
-    "UCS_KVM_ACTIVITY_QUEUE": "activities/ucs_kvm/worker_init.py",
     "upgrade_agent_activity_queue": "activities/upgrade_agent/worker_init.py",
     "UPGRADE_GITOPS_ACTIVITY_QUEUE": "activities/upgrade_gitops/worker_init.py",
     "vm_lifecycle_activity_queue": "activities/vm_lifecycle/worker_init.py",

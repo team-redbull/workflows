@@ -1203,7 +1203,7 @@ class ServerNameNotAppliedError(OrchestratorError):
     convention for this machine (region and service tag included) in time."""
 
 
-# -- upi-lifecycle: boot-from-iso's UCS path, the ucs-kvm limb ------------------
+# -- upi-lifecycle: boot-from-iso's UCS path, on the upi-server limb (ucs_kvm/) ---
 
 
 class UcsError(OrchestratorError):

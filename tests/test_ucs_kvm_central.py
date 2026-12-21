@@ -1,4 +1,4 @@
-"""Resolving a service profile's server through the ucs-kvm limb: rack units only.
+"""Resolving a service profile's server through the upi-server worker (ucs_kvm/): rack units only.
 
 UCS Central finds the profile and its rack unit, the rack unit's UCS Manager
 gives the KVM address and the serial. The fleet has no blades (the operator,
@@ -17,7 +17,7 @@ import httpx
 import pytest
 import respx
 
-from activities.ucs_kvm import kvm_session, ucs_central, ucsm_xml
+from activities.upi_server.ucs_kvm import kvm_session, ucs_central, ucsm_xml
 from shared.exceptions import UcsServiceProfileError
 
 UCSM = "ucsm.test"

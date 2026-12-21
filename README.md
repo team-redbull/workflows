@@ -108,7 +108,8 @@ activities/<domain>/              The limbs
                                     arithmetic), vm_spec.py (the VirtualMachine it
                                     builds), vm_volumes.py (which volumes are one
                                     VM's), vm_operations.py (each activity's body),
-                                    and for boot-from-iso's ucs_kvm/ limb:
+                                    and, in upi_server/ucs_kvm/ (boot-from-iso's
+                                    UCS path on the upi-server limb):
                                     ucs_central.py (UCS Central, Cisco's SDK in a
                                     thread), ucsm_xml.py (UCS Manager's XML API),
                                     kvm_browser.py (Cisco's KVM page over the
@@ -127,7 +128,6 @@ The prod charts are vendored into the Argo CD repo, not this one:
 | `redbull-platform/gitops/charts/segment-lifecycle-worker/` | the `segment-lifecycle-worker` limb |
 | `redbull-platform/gitops/charts/server-lifecycle-worker/` | the `server-lifecycle-worker` limb |
 | `redbull-platform/gitops/charts/server-provisioning-worker/` | the `server-provisioning-worker` limb — no `gitops/services/` entry yet, so nothing deploys it |
-| `redbull-platform/gitops/charts/ucs-kvm-worker/` | the `ucs-kvm-worker` limb (boot-from-iso's UCS path): ONE replica on the hub with a headless Chromium sidecar on loopback and a shared ISO volume; no RBAC — no `gitops/services/` entry yet |
 | `redbull-platform/gitops/charts/cluster-lifecycle-worker/` | the `cluster-lifecycle-worker` limb (provision-cluster; create-vm's list of a zone's KV clusters and the placement buffer) — ONE release on the hub; reads the shared `redbull-git-token` (day1 push + its provider's merge-request API, the day2 sig repos) and names the `shortcuts-api-token` Secret |
 | `redbull-platform/gitops/charts/cluster-upgrade-worker/`, `.../upgrade-agent-worker/` | cluster-upgrade's per-MCE limbs, copied from `deploy/charts/` here by CI (`sync-upgrade-charts`) on every `main` push that changes them — no `gitops/services/` entry yet |
 | `redbull-platform/gitops/charts/vm-lifecycle-worker/` | the `vm-lifecycle-worker` limb (create-vm, delete-vm) — one release INSIDE each KV cluster, no Secret; copied from `deploy/charts/vm-lifecycle-worker/` here by the same CI job. No `gitops/services/` entry: each KV cluster gets it through day2. (Until 2026-11-20 this was a hub chart reaching each cluster through two HTTP agents) |
@@ -1024,7 +1024,7 @@ on distinct ports for bond0 (add-server-to-mce's policy), an `oc adm node-image 
 ISO with `bond0.<vlan>` on DHCP, the server booted from it by ONE step whatever its BMC —
 the `boot-from-iso` child: Redfish virtual media with a one-time boot (DELL, HP,
 INTERSIGHT), or for a UCS-managed Cisco server (no Redfish) its KVM virtual DVD, mapped by
-Cisco's own KVM page in a headless browser on the hub's `ucs-kvm-worker` (2026-12-21) —
+Cisco's own KVM page in a headless browser beside the cluster's worker (2026-12-21) —
 this host's CSRs approved until its Node is Ready, the child released (the ISO ejected or
 unmapped), its labels. Every cluster call runs on the
 cluster's own upi-server worker. See the [docs page](docs/site/upi-lifecycle/add-server-to-upi.html).
@@ -1195,12 +1195,6 @@ would hide which segments actually got a workflow.
 | `SERVER_NAMER_URL` | `server-provisioning-config` | the naming service |
 | `SERVER_NAMER_API_TOKEN` | Secret | optional bearer token |
 | `SERVER_SCAN_URL`/`_API_TOKEN` | as above | the provisioning worker reads it too (a viewer token) |
-| `UCSC_HOST` | `ucs-kvm-config` | boot-from-iso's UCS path: UCS Central, read-only |
-| `UCSC_USERNAME`/`UCSC_PASSWORD`, `UCSM_USERNAME`/`UCSM_PASSWORD` | Secret `ucs-kvm-credentials` | UCS Central (reads profiles), and ONE UCS Manager account for every domain (KVM tokens, hard reset) |
-| `KVM_BROWSER_CDP_URL` | `ucs-kvm-config` | the Chromium sidecar's DevTools endpoint, `http://127.0.0.1:9222`; loopback only, refused otherwise |
-| `KVM_FI_WEB_HOST`, `KVM_PORT` | `ucs-kvm-config` | the host serving Cisco's `kvm.html` (empty = the domain's UCS Manager) and the CIMC's KVM port (2068) |
-| `ISO_DIR`, `ISO_CACHE_GB`, `ISO_MIN_FREE_GB` | `ucs-kvm-config` | the ISO volume shared with the browser at the same path; ISOs idle an hour are evicted |
-| `KVM_BOOT_POST_WINDOW_MINUTES`, `KVM_BOOT_MIN_BYTES`, `KVM_BOOT_IDLE_MINUTES`, `KVM_BOOT_FULLSTREAM_QUIET_MINUTES` | `ucs-kvm-config` | the boot watch: the first read's deadline after the power cycle, and when the server "stopped reading" (ends a session only with `auto_eject`) |
 | `KV_CLUSTER` | `vm-lifecycle-config` (in each KV cluster) | the KV cluster this worker runs in: EXACTLY its day1 file name (`ocp4-<lifecycle>-kv-<site>-<zone>-<id>`), never abbreviated — it names the queue; the site and the zone are read from it |
 | `VM_STORAGE_CLASS_NAME` | `vm-lifecycle-config` | the root disk's storage class; must bind Immediately and allow RWX + Filesystem |
 | `INSTALLER_IMAGE` | `upi-provisioning-config` | bootstrap-installer's image (`main`, vSphere) the create-upi-cluster Jobs run |
@@ -1210,6 +1204,12 @@ would hide which segments actually got a workflow.
 | `UPI_CLUSTER` | `upi-server-config` (in each UPI cluster) | the cluster this worker runs in, EXACTLY as create-upi-cluster was given it — it names the queue |
 | `ISO_BASE_URL`, `ISO_DIR` | `upi-server-config` | where the BMCs fetch the node ISOs (the chart's Route), and where the worker writes them |
 | `NODE_IMAGE_REGISTRY_CONFIG`, `NODE_IMAGE_INSECURE`, `DEFAULT_ROOT_DEVICE` | `upi-server-config` | `oc adm node-image create`'s registry auth and `--insecure`; the install disk by default |
+| `UCSC_HOST` | `upi-server-config` (with the chart's `ucs.enabled`) | boot-from-iso's UCS path: UCS Central, read-only. The UCS keys are optional as a whole: without them a UCS-managed Cisco server's boot fails `BmcCredentialsMissingError` |
+| `UCSC_USERNAME`/`UCSC_PASSWORD`, `UCSM_USERNAME`/`UCSM_PASSWORD` | Secret `upi-server-credentials` | UCS Central (reads profiles), and ONE UCS Manager account for every domain (KVM tokens, hard reset) |
+| `KVM_BROWSER_CDP_URL` | `upi-server-config` | the Chromium sidecar's DevTools endpoint, `http://127.0.0.1:9222`; loopback only, refused otherwise |
+| `KVM_FI_WEB_HOST`, `KVM_PORT` | `upi-server-config` | the host serving Cisco's `kvm.html` (empty = the domain's UCS Manager) and the CIMC's KVM port (2068) |
+| `KVM_ISO_DIR`, `KVM_ISO_CACHE_GB`, `KVM_ISO_MIN_FREE_GB` | `upi-server-config` | the KVM's copies of the ISOs, a folder of the ISO volume (`/isos/ucs-kvm`) the browser mounts at the same path; the node-image ISO is linked there; copies idle an hour are evicted |
+| `KVM_BOOT_POST_WINDOW_MINUTES`, `KVM_BOOT_MIN_BYTES`, `KVM_BOOT_IDLE_MINUTES`, `KVM_BOOT_FULLSTREAM_QUIET_MINUTES` | `upi-server-config` | the boot watch: the first read's deadline after the power cycle, and when the server "stopped reading" |
 | `INTERSIGHT_BMC_USERNAME`, `INTERSIGHT_BMC_PASSWORD` | `upi-server-credentials` | Redfish credentials for Intersight-managed servers (with the DELL_/HP_ ones) |
 | `VM_NETWORK_NAME` | `vm-lifecycle-config` | `<namespace>/<name>` of the NetworkAttachmentDefinition every VM boots on (default `openshift-cnv/vm-external-network`, the platform's vm.yaml); the network is always multus |
 | `VM_NODE_SELECTOR` | `vm-lifecycle-config` | JSON: the VM template's nodeSelector (`{}` for none) |

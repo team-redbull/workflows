@@ -5,7 +5,7 @@
 # the kubernetes client is only ever imported by the server-lifecycle one.
 -r activities/server_lifecycle/requirements.txt
 -r activities/server_provisioning/requirements.txt
--r activities/ucs_kvm/requirements.txt
+-r activities/upi_server/requirements.txt
 -r activities/upgrade_agent/requirements.txt
 -r activities/upgrade_gitops/requirements.txt
 -r activities/vm_lifecycle/requirements.txt

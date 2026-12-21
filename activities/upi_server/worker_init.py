@@ -8,6 +8,13 @@ Route), drives BMCs over Redfish with its own credentials, and builds the ISOs a
 nginx sidecar of the same pod serves to them. Nothing on the hub holds a
 credential for this cluster (CLAUDE.md §2: credentials never cross clusters).
 
+It also boots a UCS-managed Cisco server over its KVM (boot-from-iso's UCS path):
+with the chart's `ucs.enabled`, a headless Chromium runs as a SIDECAR of this pod,
+reached on loopback only (its debugging protocol has no authentication), mounting
+the ISO volume at the same path. That needs reach to UCS Central and the domains'
+UCS Managers (HTTPS) and, from the browser, every CIMC's KVM service (:2068). A
+rollout kills the KVM sessions in flight: their runs fail KvmSessionLostError.
+
 `UPI_CLUSTER` is EXACTLY the name create-upi-cluster was given.
 """
 
@@ -23,12 +30,15 @@ from activities.upi_server.activities import (
     allocate_upi_server,
     await_node_joined,
     boot_from_virtual_media,
-    eject_virtual_media,
+    boot_ucs_iso_over_kvm,
     build_node_iso,
+    eject_virtual_media,
     extend_upi_server_lock,
     finish_upi_node,
     inspect_upi_node,
+    prepare_ucs_iso,
     release_upi_server,
+    resolve_ucs_kvm_target,
 )
 from shared.consts import upi_server_activity_queue
 from shared.logging_config import configure_logging
@@ -52,7 +62,13 @@ async def main() -> None:
         activities=[
             allocate_upi_server, extend_upi_server_lock, release_upi_server, inspect_upi_node,
             build_node_iso, boot_from_virtual_media, eject_virtual_media, await_node_joined, finish_upi_node,
+            # boot-from-iso's UCS path
+            resolve_ucs_kvm_target, prepare_ucs_iso, boot_ucs_iso_over_kvm,
         ],
+        # boot-from-iso's release reaches a KVM session as the answer to its next
+        # heartbeat, and the SDK sends one at most every min(0.8 x heartbeat
+        # timeout, this): 10 s, not the default minute, so the ISO unmaps in seconds.
+        max_heartbeat_throttle_interval=timedelta(seconds=10),
         # A node-image build or a join wait cut off by shutdown is retried: the build
         # finds its finished ISO by hash or starts again, the wait resumes its clock
         # from the heartbeat. Keep it below the pod's grace period.

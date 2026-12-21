@@ -6,7 +6,8 @@ description: >-
   polls upi-server-activity-<upiCluster>, and joins bare-metal servers to its own
   cluster for add-server-to-upi: `oc adm node-image create` ISOs (served to the
   BMCs by an nginx sidecar from the same volume), Redfish virtual media, CSR
-  approval for the joining host only, Node labels.
+  approval for the joining host only, Node labels — and, with `ucs.enabled`, a
+  UCS-managed Cisco server's boot over its KVM (a headless Chromium sidecar).
 type: application
-version: 0.1.0
+version: 0.2.0
 appVersion: "v1.0.0"

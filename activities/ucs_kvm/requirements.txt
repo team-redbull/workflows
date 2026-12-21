@@ -1,0 +1,10 @@
+temporalio>=1.28,<2
+pydantic>=2,<3
+pydantic-settings>=2,<3
+# UCS Manager's XML API, the ISO download, the browser's /json/version.
+httpx>=0.27,<1
+# UCS Central: its XML API routes each class to one of several services, and
+# Cisco's SDK is what knows that routing. Synchronous; called in a thread.
+ucscsdk>=0.9.0.10,<0.10
+# The Chrome DevTools protocol to the Chromium sidecar (the asyncio client).
+websockets>=13,<18

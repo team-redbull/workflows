@@ -78,6 +78,13 @@ def server_lifecycle_activity_queue(mce_cluster: str) -> str:
 # OME has nothing in common with an Intersight claim beyond its end state.
 PROVISION_DELL_SERVER_WORKFLOW_QUEUE = "provision-dell-server-workflow"
 SERVER_PROVISIONING_ACTIVITY_QUEUE = "server-provisioning-activity"
+# boot-iso-ucs (2026-12-21): an ISO on a UCS-managed Cisco rack server, which
+# has no Redfish, mapped as the CIMC's KVM virtual DVD by Cisco's own HTML5 KVM
+# page in a headless Chromium. It runs on a limb of its own, ucs-kvm: the
+# UCS Central / UCSM accounts and the browser sidecar are a credential and
+# dependency set no other limb has (CLAUDE.md §2).
+BOOT_ISO_UCS_WORKFLOW_QUEUE = "boot-iso-ucs-workflow"
+UCS_KVM_ACTIVITY_QUEUE = "ucs-kvm-activity"
 
 # -- Cluster-upgrade domain --
 # Three workflows, each on its own queue as everywhere above: upgrade-cluster,

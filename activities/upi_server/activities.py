@@ -205,12 +205,13 @@ async def finish_upi_node(request: FinishUpiNodeRequest) -> FinishedUpiNode:
         if wrong:
             raise UpiNodeApiError(f"Node {request.hostname}'s labels did not read back: {sorted(wrong)}")
     ejected = False
-    try:
-        username, password = _bmc_credentials(request.server)
-        ejected = await redfish_media.eject(url=_bmc_url(request.server), username=username, password=password,
-                                            system_hint=request.server.bmc.path)
-    except Exception as err:  # best effort: the node is in; a person ejects by hand  # noqa: BLE001
-        notes.append(f"virtual media not ejected: {type(err).__name__}: {str(err)[:200]}")
+    if request.redfish_eject:
+        try:
+            username, password = _bmc_credentials(request.server)
+            ejected = await redfish_media.eject(url=_bmc_url(request.server), username=username,
+                                                password=password, system_hint=request.server.bmc.path)
+        except Exception as err:  # best effort: the node is in; a person ejects by hand  # noqa: BLE001
+            notes.append(f"virtual media not ejected: {type(err).__name__}: {str(err)[:200]}")
     try:
         removed = node_image.remove(_store(), request.hostname)
     except OSError as err:

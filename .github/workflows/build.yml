@@ -484,6 +484,13 @@ jobs:
       image-name: server-provisioning-worker
     secrets: inherit
 
+  cleanup-ucs-kvm-worker-on-delete:
+    if: github.event_name == 'delete'
+    uses: team-redbull/.github/.github/workflows/ghcr-cleanup-on-delete.yml@main
+    with:
+      image-name: ucs-kvm-worker
+    secrets: inherit
+
   cleanup-upgrade-agent-worker-on-delete:
     if: github.event_name == 'delete'
     uses: team-redbull/.github/.github/workflows/ghcr-cleanup-on-delete.yml@main

@@ -18,6 +18,11 @@ An OpenShift cluster lifecycle orchestrator built on Temporal. Four domains toda
   Non-RAID, has the naming service rename it, and completes when server-scan
   lists it — ready for add-server-to-mce. It replaces the DC team's manual OME and
   BIOS work; Cisco, HPE and Intersight get their own workflows later.
+  **boot-iso-ucs** boots a UCS-managed Cisco server (no Redfish) from an ISO
+  through its CIMC's KVM virtual DVD, driven by Cisco's own KVM page in a
+  headless browser on the `ucs-kvm-worker`, and holds it until it is ejected
+  (2026-12-21). It is add-server-to-upi's way to boot a Cisco server: its child,
+  released once the Node is Ready; it also runs alone from its own route.
 - **cluster-upgrade** (in progress) upgrades a HyperShift HostedCluster through
   day1 git and Argo CD, never by patching it: the control plane one minor at a
   time along a verified ladder, then the NodePools one at a time, at a person's
@@ -71,7 +76,8 @@ workflow_domains/                 The brain — one folder per domain, plus main
                                     router.py
   server_provisioning/            provision_dell_server.py, storage_plan.py and
                                     server_name.py (its pure rules), regions.py
-                                    (iDRAC prefix -> region), router.py
+                                    (iDRAC prefix -> region), boot_iso_ucs.py,
+                                    router.py
   cluster_upgrade/                upgrade_cluster.py, upgrade_control_plane.py (the
                                     per-MCE slot child), upgrade_path.py and gates.py
                                     (its pure rules), dispatch.py, router.py (not
@@ -107,7 +113,14 @@ activities/<domain>/              The limbs
                                     API), cluster_figures.py (the capacity
                                     arithmetic), vm_spec.py (the VirtualMachine it
                                     builds), vm_volumes.py (which volumes are one
-                                    VM's), vm_operations.py (each activity's body)
+                                    VM's), vm_operations.py (each activity's body),
+                                    and for boot-iso-ucs's ucs_kvm/ limb:
+                                    ucs_central.py (UCS Central, Cisco's SDK in a
+                                    thread), ucsm_xml.py (UCS Manager's XML API),
+                                    kvm_browser.py (Cisco's KVM page over the
+                                    DevTools protocol), kvm_session.py (one KVM
+                                    session), iso_prep.py + fat.py (the ISO, its
+                                    EFI image FAT16), boot_watch.py (pure)
   worker_init.py                  Registers this domain's activities, polls its queue
 docs/                             The static documentation site (its own image)
 ```
@@ -120,6 +133,7 @@ The prod charts are vendored into the Argo CD repo, not this one:
 | `redbull-platform/gitops/charts/segment-lifecycle-worker/` | the `segment-lifecycle-worker` limb |
 | `redbull-platform/gitops/charts/server-lifecycle-worker/` | the `server-lifecycle-worker` limb |
 | `redbull-platform/gitops/charts/server-provisioning-worker/` | the `server-provisioning-worker` limb — no `gitops/services/` entry yet, so nothing deploys it |
+| `redbull-platform/gitops/charts/ucs-kvm-worker/` | the `ucs-kvm-worker` limb (boot-iso-ucs): ONE replica on the hub with a headless Chromium sidecar on loopback and a shared ISO volume; no RBAC — no `gitops/services/` entry yet |
 | `redbull-platform/gitops/charts/cluster-lifecycle-worker/` | the `cluster-lifecycle-worker` limb (provision-cluster; create-vm's list of a zone's KV clusters and the placement buffer) — ONE release on the hub; reads the shared `redbull-git-token` (day1 push + its provider's merge-request API, the day2 sig repos) and names the `shortcuts-api-token` Secret |
 | `redbull-platform/gitops/charts/cluster-upgrade-worker/`, `.../upgrade-agent-worker/` | cluster-upgrade's per-MCE limbs, copied from `deploy/charts/` here by CI (`sync-upgrade-charts`) on every `main` push that changes them — no `gitops/services/` entry yet |
 | `redbull-platform/gitops/charts/vm-lifecycle-worker/` | the `vm-lifecycle-worker` limb (create-vm, delete-vm) — one release INSIDE each KV cluster, no Secret; copied from `deploy/charts/vm-lifecycle-worker/` here by the same CI job. No `gitops/services/` entry: each KV cluster gets it through day2. (Until 2026-11-20 this was a hub chart reaching each cluster through two HTTP agents) |
@@ -817,6 +831,27 @@ against a Dell simulator built from them (`tests/dell_simulator.py`).
 > (Dell's own sample does), which wipes the controller when it is deployed —
 > and the storage layout is this workflow's job, done after the template.
 
+### `boot-iso-ucs` — a UCS server booted from an ISO over its KVM, held until ejected
+
+`POST /workflows/server-provisioning/boot-iso-ucs` with `{"service_profile",
+"iso_url", "hold_hours", "auto_eject"}`, on the `ucs-kvm-worker`, for a
+UCS-managed Cisco server, which has no Redfish: UCS Central finds the profile's
+rack unit or blade and its UCS Manager, which gives the KVM's out-of-band
+address (the profile's pooled one, else the server's own) and the serial
+(checked in server-scan); the worker downloads the ISO and rebuilds a FAT12 El
+Torito EFI image as FAT16 in place (the C220 M5's UEFI refuses FAT12); then ONE
+activity is the KVM session — Cisco's own `kvm.html` in a headless Chromium maps
+the ISO as the virtual DVD, UCS Manager hard power-cycles the server, and the
+session holds, heartbeating the ISO bytes the server read, until a person's
+`POST …/boot-iso-ucs/{workflow_id}/eject` (a cancel the run waits for), its
+parent's `release` signal, `hold_hours`, or with `auto_eject` the server stopped
+reading. Nothing in UCS changes. **add-server-to-upi starts it as a child** for a
+CISCO server (no server-scan check then: the parent holds the lock) and releases
+it once the Node is Ready. Ported from the ucs-iso-boot tool's "approach 2"; its
+policy-based "approach 1" was not. Not verified yet: a blade (the tool ran on a
+C220 M5), two sessions at once in one browser, an RHCOS ISO over the KVM, and
+whether the installer's reboot boots the disk or the still-mapped ISO.
+
 ### `create-vm` — one VirtualMachine for a KubeVirt InfraEnv
 
 Under the platform naming convention an InfraEnv `<flavor>-kv<cpu>-<zone>`
@@ -1013,8 +1048,10 @@ POST /workflows/upi-lifecycle/add-server-to-upi
 
 The cluster's node VLAN, the named server from server-scan (locked), two link-UP NICs
 on distinct ports for bond0 (add-server-to-mce's policy), an `oc adm node-image create`
-ISO with `bond0.<vlan>` on DHCP, the ISO on the BMC's Redfish virtual media, this host's
-CSRs approved until its Node is Ready, its labels. Every cluster call runs on the
+ISO with `bond0.<vlan>` on DHCP, the ISO on the BMC's Redfish virtual media — or, for a
+UCS-managed Cisco server (no Redfish), on its KVM virtual DVD through a `boot-iso-ucs`
+child released once the Node is Ready — this host's CSRs approved until its Node is
+Ready, its labels. Every cluster call runs on the
 cluster's own upi-server worker. See the [docs page](docs/site/upi-lifecycle/add-server-to-upi.html).
 
 ### `allocate-segment` — give a cluster a segment
@@ -1084,6 +1121,8 @@ result.
 | `POST /workflows/server-lifecycle/update-nodepool` | one NodePool's replicas, by name (a scale-up or scale-down child); a scale-down may name its `server_names` or a `scale_down_policy` (OpenShift 4.19 and later only) |
 | `POST /workflows/server-provisioning/provision-dell-server` | one Dell server, by iDRAC IP |
 | `POST /workflows/server-provisioning/provision-dell-server/bulk` | one workflow PER iDRAC IP |
+| `POST /workflows/server-provisioning/boot-iso-ucs` | one UCS-managed server (`service_profile`; a rack unit or a blade) booted from an ISO over its KVM virtual DVD (`iso_url` the ucs-kvm worker can reach; `hold_hours` 1–24, `auto_eject`), held until ejected |
+| `POST /workflows/server-provisioning/boot-iso-ucs/{workflow_id}/eject` | the person's `eject` (`by`, `reason`): 409 unless the run holds the ISO |
 | `POST /workflows/vm-lifecycle/create-vm` | one workflow PER VM for a KubeVirt InfraEnv (`<flavor>-kv<cpu>-<zone>`; the site is the MCE's): one in the first free slot, or `count` of them; runs of one zone choose and create one after another |
 | `POST /workflows/cluster-lifecycle/provision-cluster?cluster=&mce=` | one hosted cluster from the YAML in the body (`application/yaml`): segment, day1 branch, merge request, the wait for the merge, day2, the console shortcut |
 | `POST /workflows/upi-lifecycle/create-upi-cluster` | one UPI cluster on vSphere (kind `mce` or `standalone`): segments, bootstrap-installer Jobs, readiness, Argo CD, and for an MCE its day1 folder by merge request |
@@ -1183,6 +1222,12 @@ would hide which segments actually got a workflow.
 | `SERVER_NAMER_URL` | `server-provisioning-config` | the naming service |
 | `SERVER_NAMER_API_TOKEN` | Secret | optional bearer token |
 | `SERVER_SCAN_URL`/`_API_TOKEN` | as above | the provisioning worker reads it too (a viewer token) |
+| `UCSC_HOST` | `ucs-kvm-config` | boot-iso-ucs: UCS Central, read-only |
+| `UCSC_USERNAME`/`UCSC_PASSWORD`, `UCSM_USERNAME`/`UCSM_PASSWORD` | Secret `ucs-kvm-credentials` | UCS Central (reads profiles), and ONE UCS Manager account for every domain (KVM tokens, hard reset) |
+| `KVM_BROWSER_CDP_URL` | `ucs-kvm-config` | the Chromium sidecar's DevTools endpoint, `http://127.0.0.1:9222`; loopback only, refused otherwise |
+| `KVM_FI_WEB_HOST`, `KVM_PORT` | `ucs-kvm-config` | the host serving Cisco's `kvm.html` (empty = the domain's UCS Manager) and the CIMC's KVM port (2068) |
+| `ISO_DIR`, `ISO_CACHE_GB`, `ISO_MIN_FREE_GB` | `ucs-kvm-config` | the ISO volume shared with the browser at the same path; ISOs idle an hour are evicted |
+| `KVM_BOOT_POST_WINDOW_MINUTES`, `KVM_BOOT_MIN_BYTES`, `KVM_BOOT_IDLE_MINUTES`, `KVM_BOOT_FULLSTREAM_QUIET_MINUTES` | `ucs-kvm-config` | the boot watch: the first read's deadline after the power cycle, and when the server "stopped reading" (ends a session only with `auto_eject`) |
 | `KV_CLUSTER` | `vm-lifecycle-config` (in each KV cluster) | the KV cluster this worker runs in: EXACTLY its day1 file name (`ocp4-<lifecycle>-kv-<site>-<zone>-<id>`), never abbreviated — it names the queue; the site and the zone are read from it |
 | `VM_STORAGE_CLASS_NAME` | `vm-lifecycle-config` | the root disk's storage class; must bind Immediately and allow RWX + Filesystem |
 | `INSTALLER_IMAGE` | `upi-provisioning-config` | bootstrap-installer's image (`main`, vSphere) the create-upi-cluster Jobs run |

@@ -366,6 +366,9 @@ class FinishUpiNodeRequest(BaseModel):
     hostname: str = Field(min_length=1)
     iso_file_name: str = Field(min_length=1)
     node_labels: dict[str, str] = Field(default_factory=dict)
+    # False for a server booted over its UCS KVM (boot-iso-ucs unmapped it):
+    # there is no Redfish virtual media to eject.
+    redfish_eject: bool = True
 
 
 class FinishedUpiNode(BaseModel):
@@ -384,6 +387,9 @@ class AddServerToUpiProgress(BaseModel):
     bond_macs: list[str] = Field(default_factory=list)
     iso_url: str | None = None
     waited_seconds: int | None = None
+    # "redfish" (the BMC's virtual media) or "ucs-kvm" (boot-iso-ucs, a child).
+    boot_media: str | None = None
+    kvm_session: str | None = None
 
 
 class AddServerToUpiResult(BaseModel):
@@ -400,3 +406,10 @@ class AddServerToUpiResult(BaseModel):
     already_joined: bool = False
     csrs_approved: list[str] = Field(default_factory=list)
     finished: FinishedUpiNode | None = None
+    boot_media: str | None = None
+    # A UCS server's boot-iso-ucs child: its id, how its KVM session ended and
+    # the ISO bytes the server read; a failure after the Node joined is a note.
+    kvm_session: str | None = None
+    kvm_session_ended: str | None = None
+    kvm_bytes_read: int | None = None
+    kvm_session_note: str | None = None

@@ -26,6 +26,7 @@ from shared.consts import (
     ADD_SERVER_TO_MCE_WORKFLOW_QUEUE,
     ADD_SERVER_TO_UPI_WORKFLOW_QUEUE,
     ALLOCATE_SEGMENT_WORKFLOW_QUEUE,
+    BOOT_ISO_UCS_WORKFLOW_QUEUE,
     CREATE_UPI_CLUSTER_WORKFLOW_QUEUE,
     CREATE_VM_WORKFLOW_QUEUE,
     DELETE_STRAY_VM_WORKFLOW_QUEUE,
@@ -87,6 +88,7 @@ from workflow_domains.server_lifecycle.uninstall_server_from_hc import (
     UninstallServerWorkflow,
 )
 from workflow_domains.server_lifecycle.update_nodepool import UpdateNodePoolWorkflow
+from workflow_domains.server_provisioning.boot_iso_ucs import BootIsoUcsWorkflow
 from workflow_domains.server_provisioning.provision_dell_server import (
     ProvisionDellServerWorkflow,
 )
@@ -107,6 +109,7 @@ _WORKER_SPECS: list[tuple[str, list[type]]] = [
     (ADD_SERVER_TO_MCE_WORKFLOW_QUEUE, [AddServerToMceWorkflow]),
     (ADD_SERVER_TO_UPI_WORKFLOW_QUEUE, [AddServerToUpiWorkflow]),
     (ALLOCATE_SEGMENT_WORKFLOW_QUEUE, [AllocateSegmentWorkflow]),
+    (BOOT_ISO_UCS_WORKFLOW_QUEUE, [BootIsoUcsWorkflow]),
     (CREATE_UPI_CLUSTER_WORKFLOW_QUEUE, [CreateUpiClusterWorkflow]),
     (CREATE_VM_WORKFLOW_QUEUE, [CreateVmWorkflow]),
     (DELETE_STRAY_VM_WORKFLOW_QUEUE, [DeleteStrayVmWorkflow]),

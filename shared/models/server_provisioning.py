@@ -2,7 +2,9 @@
 
 provision-dell-server takes a Dell server that has an iDRAC IP and nothing
 else, and leaves it named, templated, RAID-configured and visible in server-scan.
-Everything crossing the workflow/activity boundary is a model from this file.
+boot-iso-ucs boots a UCS-managed server from an ISO on its KVM virtual DVD
+and holds it until a person (or its parent, add-server-to-upi) ejects it. Everything crossing the workflow/activity boundary is a model from
+this file.
 
 NO PASSWORD EVER CROSSES THIS BOUNDARY. Activity inputs and results are recorded
 verbatim in Temporal history and shown in the UI, so an iDRAC credential is
@@ -318,3 +320,163 @@ class ProvisionDellServerResult(BaseModel):
     profile_name: str
     boss_raid1_created: bool
     non_raid_drives_converted: int
+
+
+# --- boot-iso-ucs: an ISO booted from a UCS server's KVM virtual DVD ----------
+
+
+class EjectIsoDecision(BaseModel):
+    """The argument of the `eject` Update: who ends the ISO's hold, and why.
+
+    A person's decision (CLAUDE.md §5): only they know when the OS booted from
+    the ISO stopped needing it — an installer that copied itself to disk, a
+    live system running from RAM.
+    """
+
+    by: str
+    reason: str | None = None
+
+
+class BootIsoUcsInput(BaseModel):
+    """One UCS-managed Cisco rack server to boot from an ISO.
+
+    `service_profile` is the server as UCS names it — the profile UCS Central
+    holds, bound to the rack unit or blade; server-scan names a UCS server
+    after it. The ISO is downloaded by the ucs-kvm worker
+    (so the URL must be reachable from the WORKER, not from the server) and
+    streamed to the server through the KVM. `hold_hours` caps how long the
+    KVM session may hold the ISO when nobody ejects it. `auto_eject` ends the
+    session by itself once the server has stopped reading the ISO
+    (`KVM_BOOT_IDLE_MINUTES` quiet after `KVM_BOOT_MIN_BYTES`) — off by
+    default: a person ejects.
+    """
+
+    service_profile: str
+    iso_url: str
+    hold_hours: int = 4
+    auto_eject: bool = False
+    # The parent's workflow id when started as a child (add-server-to-upi): the
+    # parent already holds the server's server-scan lock, so the run's own
+    # server-scan check is skipped, and the parent ends the session with the
+    # `release` signal. Never accepted from the API.
+    started_by: str | None = None
+
+
+class BootIsoUcsRunArgs(BaseModel):
+    """The ONE argument `run()` takes (CLAUDE.md §5)."""
+
+    input: BootIsoUcsInput
+
+
+class UcsServiceProfileRef(BaseModel):
+    service_profile: str
+
+
+class UcsKvmTarget(BaseModel):
+    """Everything the KVM flow needs about one server, resolved through UCS.
+
+    `server_dn` is the DOMAIN's DN (`sys/rack-unit-<n>`), the one UCS Manager
+    and the KVM page take; `ucsm_host` the domain's UCS Manager address;
+    `kvm_ip` the profile's pooled out-of-band address, where the CIMC's KVM
+    service listens.
+    """
+
+    service_profile: str
+    sp_dn: str
+    server_dn: str
+    ucsm_host: str
+    kvm_ip: str
+    serial: str
+    model: str | None = None
+
+
+class IsoPrepRequest(BaseModel):
+    """Download one ISO onto the worker's volume and make it UEFI-bootable there.
+
+    `cache_scope` keys the cache when the server gives the ISO no validator
+    (no ETag, no Last-Modified): the run id, so a retry reuses its own
+    download and another run downloads afresh — an image service may serve
+    new content at the same URL.
+    """
+
+    iso_url: str
+    cache_scope: str
+
+
+class PreparedIso(BaseModel):
+    """The ISO as the KVM will stream it, on the worker's volume.
+
+    `remastered` is True when its El Torito EFI image was FAT12 (refused by the
+    C220 M5's UEFI) and was rebuilt as FAT16 in place. `sha256` is the
+    DOWNLOADED file's. `notes` carry what a person should know (an EFI image
+    with long file names, kept under their short names).
+    """
+
+    path: str
+    size: int
+    sha256: str
+    volume_id: str
+    efi_fat: str | None = None
+    remastered: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class UcsKvmBootRequest(BaseModel):
+    """One KVM session: map the ISO, hard power cycle, hold until cancelled or expired."""
+
+    target: UcsKvmTarget
+    iso: PreparedIso
+    hold_seconds: int
+    auto_eject: bool = False
+
+
+class UcsKvmBootOutcome(BaseModel):
+    """How a KVM session ended — when it ENDED, not when it was cancelled.
+
+    `ended`: `ejected` (the run asked), `read` (auto_eject: the server stopped
+    reading the ISO) or `expired` (hold_seconds passed). `boot_state` is the
+    boot watch's last reading: `waiting` (no read yet), `streaming` or
+    `complete` (the server stopped reading). The bytes are the ISO bytes the
+    server read, counted from the KVM's own frames.
+    """
+
+    ended: str
+    power_cycle_escalated: bool = False
+    bytes_read: int = 0
+    read_frames: int = 0
+    boot_state: str
+    boot_detail: str | None = None
+
+
+class BootIsoUcsProgress(BaseModel):
+    """The `progress` query. `waiting_on` names what a long phase waits for."""
+
+    phase: str
+    service_profile: str | None = None
+    server_dn: str | None = None
+    ucsm_host: str | None = None
+    kvm_ip: str | None = None
+    serial: str | None = None
+    iso_url: str | None = None
+    iso_size: int | None = None
+    remastered: bool | None = None
+    ejected_by: str | None = None
+    waiting_on: str | None = None
+
+
+class BootIsoUcsResult(BaseModel):
+    service_profile: str
+    server_dn: str
+    serial: str
+    iso_url: str
+    iso_size: int
+    iso_sha256: str
+    remastered: bool
+    ended: str
+    bytes_read: int | None = None
+    boot_state: str | None = None
+    boot_detail: str | None = None
+    # UCS Manager ignored the hard reset and the server was powered off and on.
+    power_cycle_escalated: bool | None = None
+    ejected_by: str | None = None
+    eject_reason: str | None = None

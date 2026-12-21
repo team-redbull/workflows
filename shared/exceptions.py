@@ -1202,6 +1202,88 @@ class ServerNameNotAppliedError(OrchestratorError):
     convention for this machine (region and service tag included) in time."""
 
 
+# -- Server-provisioning domain (boot-iso-ucs) --------------------------------
+
+
+class BootIsoUpdateRefusedError(OrchestratorError):
+    """WORKFLOW-RAISED, by the `eject` Update's validator: the run is not holding an ISO.
+
+    An eject before the ISO is in, or after the run moved on. Nothing changed;
+    the API answers 409 with the phase the run is in.
+    """
+
+
+class UcsError(OrchestratorError):
+    """UCS Central or a domain's UCS Manager answered unexpectedly or was unreachable.
+
+    Transient: a fabric interconnect failing over or Central restarting answers
+    nothing for minutes. Retried.
+    """
+
+
+class UcsAuthError(OrchestratorError):
+    """UCS Central or UCS Manager refused the worker's account. Deterministic:
+    UCSC_USERNAME / UCSM_USERNAME and their passwords are wrong or locked."""
+
+
+class UcsServiceProfileError(OrchestratorError):
+    """The service profile cannot be booted from the KVM. Deterministic.
+
+    No service profile of that name or more than one, a profile bound to no
+    server, a server that is not a rack unit (a blade's KVM is not supported
+    yet), no out-of-band KVM address pooled for the profile, or a server with no
+    serial to check in server-scan. The message names which.
+    """
+
+
+class UcsRequestRejectedError(OrchestratorError):
+    """UCS Manager refused a request with an error code (a power change, a token
+    request). Deterministic: the same request is refused on every attempt."""
+
+
+class IsoDownloadError(OrchestratorError):
+    """The ISO could not be fetched: unreachable, a 5xx, a short read. Retried."""
+
+
+class IsoRejectedError(OrchestratorError):
+    """The ISO cannot be used as given. Deterministic.
+
+    The URL answered 4xx, or the file is not a bootable ISO this flow can
+    prepare: no ISO 9660 volume, no El Torito catalogue, or an EFI image too
+    small to be rebuilt as FAT16 in place.
+    """
+
+
+class IsoCacheFullError(OrchestratorError):
+    """The ISO volume has no room for this ISO even after evicting every ISO no
+    session used for an hour. Transient: a session ending frees its ISO."""
+
+
+class KvmBrowserError(OrchestratorError):
+    """The headless browser or the KVM page did not do what the flow needs.
+
+    The browser's debugging endpoint unreachable, the page not loading, the
+    primary KVM login or the virtual-media activation not completing, the ISO
+    not mapping. Transient — retried — because nothing was powered yet: a
+    failure after the power cycle is KvmSessionLostError instead.
+    """
+
+
+class KvmSessionLostError(OrchestratorError):
+    """The KVM session that streamed the ISO ended while the server was booting from it.
+
+    Deterministic: a worker or browser restart cut the ISO off mid-boot, and
+    mapping it again cannot resume what the server was doing. Start the
+    workflow again to boot the server from the start.
+    """
+
+
+class IsoNotReadError(OrchestratorError):
+    """After the power cycle the server read NOTHING from the virtual DVD within
+    the POST window. Deterministic: its boot order does not put the KVM-mapped
+    vDVD first, or its UEFI does not list it. The session was closed."""
+
+
 # --- cluster-upgrade --------------------------------------------------------
 
 
@@ -1734,10 +1816,16 @@ class SegmentWithoutDhcpError(OrchestratorError):
     `bond0.<vlan>`. Nothing was allocated."""
 
 
-class VirtualMediaUnsupportedError(OrchestratorError):
-    """WORKFLOW-RAISED. The server's BMC is driven over IPMI (a UCS-managed blade),
-    which has no virtual media to mount a node-image ISO from. Its lock in
-    server-scan is given back."""
+class KvmSessionBusyError(OrchestratorError):
+    """WORKFLOW-RAISED. add-server-to-upi could not start its boot-iso-ucs child: a
+    run of that id already holds the server's KVM (a standalone boot, or an
+    earlier session still ending). Let it end or eject it, then run again."""
+
+
+class BootIsoUcsFailedError(OrchestratorError):
+    """WORKFLOW-RAISED. add-server-to-upi's boot-iso-ucs child failed before the
+    Node joined (the message names the child's own failure type); the join wait
+    is cancelled. The server's server-scan lock is left to its TTL."""
 
 
 class BmcCredentialsMissingError(OrchestratorError):

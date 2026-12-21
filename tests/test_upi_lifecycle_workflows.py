@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import timedelta
 
 import pytest
 from temporalio import activity
@@ -22,13 +23,15 @@ from temporalio.worker import Worker
 from shared.consts import (
     ADD_SERVER_TO_UPI_WORKFLOW_QUEUE,
     ALLOCATE_SEGMENT_WORKFLOW_QUEUE,
+    BOOT_ISO_UCS_WORKFLOW_QUEUE,
     CLUSTER_LIFECYCLE_ACTIVITY_QUEUE,
     CREATE_UPI_CLUSTER_WORKFLOW_QUEUE,
     SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
+    UCS_KVM_ACTIVITY_QUEUE,
     UPI_PROVISIONING_ACTIVITY_QUEUE,
     upi_server_activity_queue,
 )
-from shared.exceptions import InstallerJobFailedError, NodeJoinTimeoutError
+from shared.exceptions import InstallerJobFailedError, IsoNotReadError, NodeJoinTimeoutError
 from shared.models.cluster_lifecycle import MergeRequestRef, MergeRequestRequest, MergeRequestState
 from shared.models.segment_lifecycle import (
     ClusterAllocationLookup,
@@ -38,6 +41,14 @@ from shared.models.segment_lifecycle import (
     SegmentEntry,
 )
 from shared.models.server_lifecycle import AcquiredServer, BmcEndpoint, LinkState, ServerInterface
+from shared.models.server_provisioning import (
+    IsoPrepRequest,
+    PreparedIso,
+    UcsKvmBootOutcome,
+    UcsKvmBootRequest,
+    UcsKvmTarget,
+    UcsServiceProfileRef,
+)
 from shared.models.upi_lifecycle import (
     AddServerToUpiInput,
     AddServerToUpiRunArgs,
@@ -67,6 +78,7 @@ from shared.models.upi_lifecycle import (
     VirtualMediaBootRequest,
 )
 from workflow_domains.segment_lifecycle.allocate_segment import AllocateSegmentWorkflow
+from workflow_domains.server_provisioning.boot_iso_ucs import BootIsoUcsWorkflow
 from workflow_domains.upi_lifecycle.add_server_to_upi import AddServerToUpiWorkflow
 from workflow_domains.upi_lifecycle.create_upi_cluster import CreateUpiClusterWorkflow
 
@@ -89,7 +101,12 @@ class _Harness:
             Worker(client, task_queue=CREATE_UPI_CLUSTER_WORKFLOW_QUEUE, workflows=[CreateUpiClusterWorkflow]),
             Worker(client, task_queue=ADD_SERVER_TO_UPI_WORKFLOW_QUEUE, workflows=[AddServerToUpiWorkflow]),
             Worker(client, task_queue=ALLOCATE_SEGMENT_WORKFLOW_QUEUE, workflows=[AllocateSegmentWorkflow]),
-            *(Worker(client, task_queue=queue, activities=acts) for queue, acts in self._queues.items()),
+            Worker(client, task_queue=BOOT_ISO_UCS_WORKFLOW_QUEUE, workflows=[BootIsoUcsWorkflow]),
+            # A shrunk heartbeat throttle, so a KVM session's cancel reaches it at once.
+            *(Worker(client, task_queue=queue, activities=acts,
+                     max_heartbeat_throttle_interval=timedelta(milliseconds=50),
+                     default_heartbeat_throttle_interval=timedelta(milliseconds=50))
+              for queue, acts in self._queues.items()),
         ]
         for worker in self._workers:
             await worker.__aenter__()
@@ -232,7 +249,9 @@ def _server(vendor: str = "DELL") -> AcquiredServer:
     )
 
 
-def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, join_error: Exception | None = None):
+def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, join_error: Exception | None = None,
+               session_error: Exception | None = None):
+    booted = asyncio.Event()  # the join waits for the boot, as a real Node does
     @activity.defn
     async def find_cluster_allocation(request: ClusterAllocationLookupRequest) -> ClusterAllocationLookup:
         calls.setdefault("lookup", []).append(request.type.value)
@@ -267,19 +286,51 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, j
     @activity.defn
     async def boot_from_virtual_media(request: VirtualMediaBootRequest) -> VirtualMediaBoot:
         calls.setdefault("boot", []).append(request.iso_url)
+        booted.set()
         return VirtualMediaBoot(system_path="/redfish/v1/Systems/1", media_path="/m", reset_type="On")
 
     @activity.defn
     async def await_node_joined(request: NodeJoinRequest) -> NodeJoined:
         if join_error is not None:
             raise join_error
+        while not booted.is_set():
+            activity.heartbeat()
+            await asyncio.sleep(0.02)
         return NodeJoined(node=UpiNode(name=request.hostname, internal_ip="10.1.5.40", ready=True),
                           csrs_approved=["csr-a", "csr-b"])
 
     @activity.defn
     async def finish_upi_node(request: FinishUpiNodeRequest) -> FinishedUpiNode:
         calls.setdefault("finish", []).append(request.node_labels)
-        return FinishedUpiNode(labelled=True, media_ejected=True, iso_removed=True)
+        calls.setdefault("redfish_eject", []).append(request.redfish_eject)
+        return FinishedUpiNode(labelled=True, media_ejected=request.redfish_eject, iso_removed=True)
+
+    # The hub's ucs-kvm worker, for a UCS server's boot-iso-ucs child.
+    @activity.defn
+    async def resolve_ucs_kvm_target(ref: UcsServiceProfileRef) -> UcsKvmTarget:
+        calls.setdefault("kvm_resolve", []).append(ref.service_profile)
+        return UcsKvmTarget(service_profile=ref.service_profile, sp_dn=f"org-root/ls-{ref.service_profile}",
+                            server_dn="sys/chassis-1/blade-3", ucsm_host="10.0.0.10", kvm_ip="10.9.0.7",
+                            serial="FCH2233ABCD")
+
+    @activity.defn
+    async def prepare_ucs_iso(request: IsoPrepRequest) -> PreparedIso:
+        calls.setdefault("kvm_iso", []).append(request.iso_url)
+        return PreparedIso(path="/data/iso/k.uefi.iso", size=1000, sha256="ab", volume_id="rhcos")
+
+    @activity.defn
+    async def boot_ucs_iso_over_kvm(request: UcsKvmBootRequest) -> UcsKvmBootOutcome:
+        calls.setdefault("kvm_session", []).append(request.target.server_dn)
+        if session_error is not None:
+            raise session_error
+        booted.set()
+        try:
+            while True:
+                activity.heartbeat({"stage": "holding"})
+                await asyncio.sleep(0.02)
+        except asyncio.CancelledError:
+            calls.setdefault("kvm_unmapped", []).append(True)
+            return UcsKvmBootOutcome(ended="ejected", bytes_read=1000, boot_state="complete")
 
     return {
         SEGMENT_LIFECYCLE_ACTIVITY_QUEUE: [find_cluster_allocation],
@@ -287,6 +338,7 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, j
             allocate_upi_server, release_upi_server, extend_upi_server_lock, inspect_upi_node, build_node_iso,
             boot_from_virtual_media, await_node_joined, finish_upi_node,
         ],
+        UCS_KVM_ACTIVITY_QUEUE: [resolve_ucs_kvm_target, prepare_ucs_iso, boot_ucs_iso_over_kvm],
     }
 
 
@@ -313,13 +365,43 @@ async def test_a_server_joins_with_a_bond_on_the_clusters_vlan():
     assert result.node.ready and result.csrs_approved == ["csr-a", "csr-b"] and not result.already_joined
 
 
-async def test_an_ipmi_bmc_is_refused_and_its_lock_given_back():
+async def test_a_ucs_server_boots_over_its_kvm_and_the_session_ends_once_its_node_is_ready():
     calls: dict = {}
     async with _Harness(_add_mocks(calls, vendor="CISCO")) as client:
+        result = await _add(client)
+    # No Redfish for a UCS-managed server: boot-iso-ucs, as a child, named after
+    # the server (server-scan's name for a UCS server is its service profile),
+    # with the ISO the cluster's worker serves. No server-scan check of its own:
+    # this run holds the server's lock (no server-provisioning worker here at all).
+    assert "boot" not in calls
+    assert calls["kvm_resolve"] == ["ocp-r760-tlv-abc"]
+    assert calls["kvm_iso"] == ["http://isos/ocp-r760-tlv-abc.iso"]
+    assert calls["kvm_session"] == ["sys/chassis-1/blade-3"]
+    # Released once the Node was Ready, unmapped, and no Redfish eject after it.
+    assert calls["kvm_unmapped"] == [True] and calls["redfish_eject"] == [False]
+    assert result.node.ready and result.boot_media == "ucs-kvm"
+    assert result.kvm_session == "boot-iso-ucs-ocp-r760-tlv-abc"
+    assert result.kvm_session_ended == "ejected" and result.kvm_bytes_read == 1000
+    assert "release" not in calls and calls["extend"] == [86_400]
+
+
+async def test_a_kvm_session_that_fails_before_the_join_fails_the_run():
+    calls: dict = {}
+    mocks = _add_mocks(calls, vendor="CISCO", session_error=IsoNotReadError("nothing read in the POST window"))
+    async with _Harness(mocks) as client:
         with pytest.raises(WorkflowFailureError) as exc_info:
             await _add(client)
-    assert _error(exc_info.value).type == "VirtualMediaUnsupportedError"
-    assert calls["release"] == ["srv_1"] and "iso" not in calls
+    error = _error(exc_info.value)
+    assert error.type == "BootIsoUcsFailedError" and "IsoNotReadError" in error.message
+    assert calls["kvm_session"] == ["sys/chassis-1/blade-3"]  # permanent: one attempt
+    assert "finish" not in calls and "release" not in calls  # the lock is left to its TTL
+
+
+async def test_a_redfish_server_is_ejected_through_redfish():
+    calls: dict = {}
+    async with _Harness(_add_mocks(calls)) as client:
+        result = await _add(client)
+    assert calls["redfish_eject"] == [True] and result.boot_media == "redfish" and result.kvm_session is None
 
 
 async def test_a_segment_without_dhcp_is_refused_before_anything_is_allocated():

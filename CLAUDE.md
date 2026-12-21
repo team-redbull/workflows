@@ -226,6 +226,14 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   server-lifecycle pattern: its own ServiceAccount, BMC credentials and server-scan token, nothing
   on the hub holding a credential for the cluster. The MCE's day1 folder is the cluster-lifecycle
   limb's (`publish_mce_folder`: it holds the day1 token), the segments allocate-segment's (children).
+- **server-provisioning has TWO limbs: `server-provisioning` and `ucs-kvm`, both ONE deployment on
+  the hub** (2026-12-21, with the operator). boot-iso-ucs (queue `boot-iso-ucs-workflow`, id
+  `boot-iso-ucs-<service profile>`) runs on its own limb, `activities/ucs_kvm/`, queue
+  `ucs-kvm-activity`, chart `gitops/charts/ucs-kvm-worker/` in redbull-platform: the UCS Central and
+  UCS Manager accounts and a headless Chromium SIDECAR are a dependency and credential set no other
+  limb has. Its server-scan guard borrows the server-provisioning limb's `find_in_server_scan` (a
+  second queue from one workflow, as add-server-to-mce reaches segment-lifecycle). ONE replica: a
+  KVM session lives in that pod's browser.
 - **Brain is ONE deployment for every domain**, not one per workflow — the `workflows-orchestrator`
   chart is standalone, deployed once. Each new domain adds `activities/<domain>/` + a
   `gitops/charts/<domain>-worker/` chart folder (plus its `gitops/services/` app.yaml) and registers
@@ -339,6 +347,58 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     Either way, never ask server-scan to refresh and never call `/servers/available` (live vendor
     recheck).
 
+- **boot-iso-ucs boots ONE UCS-managed server from an ISO over its KVM virtual DVD and HOLDS it
+  until it is ejected; it is add-server-to-upi's way to boot a CISCO server** (the operator,
+  2026-12-21: "inject the ISO into Cisco UCS without Redfish" — the point being add-server-to-upi
+  booting Cisco as well as Redfish servers). A standalone boot-iso-dell was built and DROPPED the
+  same day: add-server-to-upi already boots a Dell through Redfish (one-time override), so it added
+  nothing — it stays on the unmerged `feat/boot-iso` branch. The decisions:
+  - **The hold ends on a person's `eject` Update** (`EjectIsoDecision`, validator:
+    `BootIsoUpdateRefusedError` unless the session is up; route `/boot-iso-ucs/{workflow_id}/eject`)
+    **or the parent's `release` signal** (code to code, §5). No timer on that human wait; the
+    session also ends after `hold_hours` (1-24, a bound on a browser session, kept in the limb)
+    and, with `auto_eject`, once the server stopped reading the ISO. A release before the power
+    cycle boots nothing (`released-before-boot`).
+  - **Never a server a cluster uses**: alone, the server's serial in server-scan first
+    (provision-dell-server's guard and activity; `ServerAlreadyInstalledError`); as a child
+    (`started_by`, never accepted from the API) the parent's server-scan lock is that check.
+  - **As add-server-to-upi's child**: id `boot-iso-ucs-<server name>` (server-scan names a UCS
+    server after its service profile), the cluster's ISO URL (which the hub worker must reach),
+    `REQUEST_CANCEL` on parent close (a failed run's session unmaps), a child failing before the
+    join fails the parent (`BootIsoUcsFailedError`), a busy id is `KvmSessionBusyError`. The
+    parent skips the Redfish eject (`FinishUpiNodeRequest.redfish_eject`).
+  - **Blades and rack units**: `computeBlade` / `computeRackUnit` by DN for the power change; the
+    KVM address is the profile's pooled one, else the server's own `mgmt/if-1` extIp. The tool ran
+    on a C220 M5 rack unit only: a blade is unverified.
+  - **UCS: Cisco's own KVM page in a headless browser, NOTHING changed in UCS.** Ported from the
+    ucs-iso-boot tool v0.3.0 (its "approach 2", tested by the operator): the C220 M5's UEFI offers
+    the KVM vDVD only when Cisco's JavaScript owns the session, so the page maps and streams;
+    the limb resolves (Central via `ucscsdk` in a thread; UCS Manager's XML API over httpx),
+    prepares the ISO (FAT12 El Torito EFI image rebuilt as FAT16 in place, `fat.py`), HARD
+    power-cycles (never `cycle-immediate`: ACPI hangs on a wedged OS) and counts the ISO bytes the
+    server read from the page's own websocket frames (DevTools; never a proxy in the data path —
+    the tool found one stops the CIMC reading ~4 MiB in). Its "approach 1" (temporary vMedia and
+    boot policies on a service profile unbound from its template) was NOT ported — do not add it
+    without durable restore state: it changes production profiles, and its restore state lived in
+    the tool's memory.
+  - **The KVM session IS one heartbeating activity** (`boot_ucs_iso_over_kvm`), and the eject is
+    its CANCEL with `WAIT_CANCELLATION_COMPLETED`: the session unmaps, closes its tab and RETURNS
+    its outcome (Temporal records it as the result; `test_the_eject_ends_the_session_and_…` pins
+    that the run gets it). A cancel because the WORKER shuts down re-raises. The worker's
+    `max_heartbeat_throttle_interval` is 10 s so a cancel arrives within seconds. A retry after the
+    power cycle (heartbeat `power_cycled`) maps nothing: `KvmSessionLostError`, permanent.
+  - **Each session gets its own browser context and window** (`disposeOnDetach`), so a background
+    tab is never throttled and a dead worker takes its sessions with it. The CDP endpoint must be
+    loopback (`UcsKvmActivitySettings` refuses anything else: the protocol has no auth). The KVM
+    launch URL carries compute tokens: never logged, scrubbed from console lines in errors.
+  - **The ISO cache is the volume itself**: keyed by URL + ETag/Last-Modified/length, else by the
+    run id (an image service may serve new content at one URL); a file's mtime is its last use
+    (the session touches it); eviction takes ISOs idle an hour, oldest first. No registry.
+  - **Not built / not verified**: a blade, add-server-to-mce using it (it PXE-boots IPMI blades),
+    two sessions at once in one browser, an RHCOS ISO's root filesystem over the KVM, and THE
+    REBOOT: the vDVD is before the disk in the profile's boot order and add-server-to-upi unmaps
+    only once the Node is Ready, after the installer's own reboot — whether that reboot boots the
+    disk or the ISO again (a loop until the join times out) is the first lab question.
 - **server-scan is the inventory source of record for add-server-to-mce**
   (`SERVER_SCAN_URL`), and it ALLOCATES each run ONE server (server-scan's
   ADR-0063, 2026-11-16; adopted here 2026-11-17, the operator: "every workflow
@@ -1652,13 +1712,15 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
 - **add-server-to-upi: one named server, bond0 over two link-UP NICs, DHCP on `bond0.<vlan>`, the
   ISO on the BMC's virtual media** (the operator, 2026-11-27; what cluster-expender tried as a CLI).
   The bond is add-server-to-mce's `select_bond_members` (reused, `allow_link_down=True`: server-scan
-  vouches); an IPMI BMC (no virtual media) or an unknown vendor is refused and the lock given back.
+  vouches); an unknown vendor is refused and the lock given back. A UCS-managed CISCO server (IPMI:
+  no Redfish) boots through its KVM virtual DVD instead — a boot-iso-ucs CHILD, released once the
+  Node is Ready (2026-12-21, the boot-iso-ucs bullet above).
   The nodes-config binds MACs to LOGICAL names (`nic1`, `nic2`); the ISO is built by `oc adm
   node-image create` as the worker's ServiceAccount (cluster-admin by default — node-image needs it)
   and served by the worker pod's own nginx sidecar from its volume (ONE replica). Only THIS host's
   CSRs are approved (the bootstrapper's client CSR with CN `system:node:<hostname>`, the serving CSR
   BY that node). After the join, server-scan's lock is extended a day; on a failure it is left to
-  its TTL and nothing is undone. Not built yet: a pool draw, PXE for IPMI blades, a remove path.
+  its TTL and nothing is undone. Not built yet: a pool draw, a remove path.
 - **GitLab is the ONLY git provider the services know. Do not re-add a second one.** This repo's
   own source and CI live on GitHub; the air-gapped production is GitLab, with SUBGROUPS (which
   GitHub has not). provision-cluster's limb first carried both — `DAY1_GIT_PROVIDER` gitlab|github,
@@ -2147,7 +2209,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   fail at startup (§5) — so a new exception still rebuilds every image, and that is accepted.
   The classes: `TemporalSettings` (workers + api.py),
   `SegmentLifecycleActivitySettings`, `ServerLifecycleActivitySettings`,
-  `ServerProvisioningActivitySettings`, `VmLifecycleActivitySettings` (each that domain's activity
+  `ServerProvisioningActivitySettings`, `UcsKvmActivitySettings` (boot-iso-ucs's limb: UCS
+  Central / UCS Manager accounts, the loopback-only browser endpoint, the ISO volume, the boot
+  watch), `VmLifecycleActivitySettings` (each that domain's activity
   worker only; this one is the worker INSIDE a KV cluster and holds only that cluster's own values:
   `KV_CLUSTER`, REQUIRED and NEVER canonicalised — it must equal the day1 file name — parsed at start
   as `ocp4-<lifecycle>-kv-<site>-<zone>-<id>`, the site and the zone read from it (a request for
@@ -2222,7 +2286,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `gitops/charts/segment-lifecycle-worker/`, `gitops/charts/server-lifecycle-worker/`,
   `gitops/charts/server-provisioning-worker/` (each: ConfigMap + Secrets + limb +
   SA; the provisioning one needs no RBAC, only egress to the iDRACs, OME, the naming service and
-  server-scan), `gitops/charts/upgrade-gitops-worker/` (the cluster-upgrade hub limb; its only
+  server-scan), `gitops/charts/ucs-kvm-worker/` (boot-iso-ucs: ONE replica, `Recreate`, the
+  worker plus a Chromium sidecar on loopback with background throttling off, one ISO volume both
+  mount at the same path; no RBAC; egress to UCS Central, every UCS Manager, every CIMC's KVM
+  :2068 and the ISO URLs), `gitops/charts/upgrade-gitops-worker/` (the cluster-upgrade hub limb; its only
   copy, moved from `deploy/charts/` on 2026-11-02) and `gitops/charts/cluster-lifecycle-worker/`
   (provision-cluster's hub limb, which also lists day1's clusters for other domains and holds
   create-vm's placement buffer: ConfigMap + limb + SA, `automountServiceAccountToken: false`; it

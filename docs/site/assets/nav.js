@@ -115,6 +115,11 @@
           name: "provision-dell-server",
           href: "/server-provisioning/provision-dell-server.html",
           blurb: "rack-ready Dell → listed in server-scan"
+        },
+        {
+          name: "boot-iso-ucs",
+          href: "/server-provisioning/boot-iso-ucs.html",
+          blurb: "an ISO on a UCS server's KVM virtual DVD (ucs-kvm-activity); add-server-to-upi's child for Cisco"
         }
       ]
     },

@@ -48,7 +48,7 @@ def _affected(*paths: str) -> list[str]:
 
 def test_every_image_of_the_repo_is_found():
     assert sorted(BY_NAME) == sorted([BRAIN, DOCS, *LIMBS])
-    assert len(LIMBS) == len(list((REPO_ROOT / "activities").glob("*/Dockerfile"))) == 10
+    assert len(LIMBS) == len(list((REPO_ROOT / "activities").glob("*/Dockerfile"))) == 11
     assert BY_NAME[BRAIN].entrypoints == ("workflow_domains.main_worker_init", "workflow_domains.api")
     for limb in LIMBS:
         folder = limb.removesuffix("-worker").replace("-", "_")

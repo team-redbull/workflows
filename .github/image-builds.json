@@ -42,6 +42,13 @@
     "helm-image-path": "activityWorker.image"
   },
   {
+    "image-name": "ucs-kvm-worker",
+    "dockerfile": "activities/ucs_kvm/Dockerfile",
+    "chart-repo": "team-redbull/redbull-platform",
+    "helm-values-path": "gitops/charts/ucs-kvm-worker/values.yaml",
+    "helm-image-path": "activityWorker.image"
+  },
+  {
     "image-name": "upgrade-agent-worker",
     "dockerfile": "activities/upgrade_agent/Dockerfile",
     "chart-repo": "team-redbull/redbull-platform",

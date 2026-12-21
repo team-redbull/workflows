@@ -228,6 +228,16 @@ def provision_dell_server_workflow_id(idrac_ip: str) -> str:
     """
     return f"provision-dell-server-{idrac_ip}"
 
+
+def boot_iso_ucs_workflow_id(service_profile: str) -> str:
+    """`boot-iso-ucs-<service profile>`: one KVM session per server at a time.
+
+    The service profile is how UCS names the server the KVM opens, and a CIMC
+    serves one virtual-media session: a second run would preempt the first's
+    mapping mid-boot. Verbatim, as UCS names are case-sensitive.
+    """
+    return f"boot-iso-ucs-{service_profile}"
+
 def release_segment_workflow_id(segment_type: SegmentType, cluster: str) -> str:
     """`release-segment-<TYPE>-<cluster>`: natural dedup per (type, cluster).
 

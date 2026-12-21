@@ -13,27 +13,47 @@ The region is resolved HERE, from the iDRAC's address prefix (regions.py), and
 travels into the run as input. An address no prefix matches is refused now —
 a 422 on the single route, a `rejected` item in bulk — rather than failing the
 run later. An explicit `region` overrides the lookup.
+
+boot-iso-ucs boots one UCS-managed server from an ISO over its KVM and HOLDS it
+until a person ejects it: `/{workflow_id}/eject` sends the run's `eject` Update
+(409 when the run holds no ISO, 404 when there is no such run). There is
+NO AUTHENTICATION on this API (CLAUDE.md §9): anyone who reaches it can reboot
+a server that no cluster uses into an ISO — keep its Route internal.
 """
 
 from __future__ import annotations
 
 import asyncio
 import ipaddress
-from typing import Literal
+from datetime import timedelta
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from temporalio.client import Client
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.client import Client, WorkflowUpdateFailedError, WorkflowUpdateRPCTimeoutOrCancelledError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
+from temporalio.service import RPCError, RPCStatusCode
 
-from shared.consts import PROVISION_DELL_SERVER_WORKFLOW_QUEUE
+from shared.consts import (
+    BOOT_ISO_UCS_WORKFLOW_QUEUE,
+    PROVISION_DELL_SERVER_WORKFLOW_QUEUE,
+)
+from shared.exceptions import BootIsoUpdateRefusedError
 from shared.models.server_provisioning import (
+    BootIsoUcsInput,
+    BootIsoUcsRunArgs,
+    EjectIsoDecision,
     ProvisionDellServerInput,
     ProvisionDellServerRunArgs,
 )
-from shared.workflow_ids import provision_dell_server_workflow_id
+from shared.workflow_ids import (
+    boot_iso_ucs_workflow_id,
+    provision_dell_server_workflow_id,
+)
 from workflow_domains.routers.deps import get_temporal_client
 from workflow_domains.routers.models import StartWorkflowResponse
+from workflow_domains.server_provisioning.boot_iso_ucs import BootIsoUcsWorkflow
 from workflow_domains.server_provisioning.provision_dell_server import (
     ProvisionDellServerWorkflow,
 )
@@ -42,6 +62,8 @@ from workflow_domains.server_provisioning.regions import resolve_region
 router = APIRouter(prefix="/workflows/server-provisioning", tags=["server-provisioning"])
 
 _PROVISION_DELL_SERVER_PATH = "/provision-dell-server"
+_BOOT_ISO_UCS_PATH = "/boot-iso-ucs"
+_UPDATE_TIMEOUT = timedelta(seconds=15)
 
 
 class ProvisionDellServerRequest(ProvisionDellServerInput):
@@ -195,4 +217,133 @@ async def start_provision_dell_server_bulk(
         rejected=counts["rejected"],
         failed=counts["failed"],
         results=results,
+    )
+
+
+# --- boot-iso-ucs -------------------------------------------------------------------
+
+
+def _http_url(value: str) -> str:
+    """An http(s) URL with a host: what the ucs-kvm worker fetches."""
+    value = value.strip()
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"iso_url must be an http:// or https:// URL with a host (got {value!r})")
+    return value
+
+
+class BootIsoUcsRequest(BaseModel):
+    """The boot-iso-ucs request body, unknown fields refused.
+
+    `service_profile` is UCS's own name for the server (letters, digits and
+    `_ . : -`, at most 32, case kept). The ucs-kvm WORKER downloads the ISO:
+    the URL must be reachable from it, not from the server. Its own model,
+    not BootIsoUcsInput's subclass: `started_by` (which skips the server-scan
+    check) belongs to a parent workflow, never to a caller.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    service_profile: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,32}$")
+    iso_url: str
+    hold_hours: int = Field(default=4, ge=1, le=24)
+    auto_eject: bool = False
+
+    @field_validator("iso_url")
+    @classmethod
+    def _iso_url(cls, value: str) -> str:
+        return _http_url(value)
+
+
+class EjectIsoRequest(EjectIsoDecision):
+    model_config = ConfigDict(extra="forbid")
+
+    by: str = Field(min_length=1)
+
+
+class EjectResponse(BaseModel):
+    """200 to an eject: the run took it. Poll the run: it completes once the ISO is out."""
+
+    workflow_id: str
+    decision: str = "eject"
+
+
+@router.post(_BOOT_ISO_UCS_PATH, response_model=StartWorkflowResponse, status_code=202)
+async def start_boot_iso_ucs(
+    request: BootIsoUcsRequest,
+    client: Client = Depends(get_temporal_client),
+) -> StartWorkflowResponse:
+    """Boot one UCS-managed Cisco rack server from an ISO over its KVM — returns immediately (202).
+
+    No Redfish and no UCS policy change: the ucs-kvm worker downloads the ISO,
+    makes its EFI image FAT16, maps it as the CIMC's KVM virtual DVD through
+    Cisco's own KVM page in a headless browser, HARD power-cycles the server
+    and holds the session until a person ejects it (POST
+    .../boot-iso-ucs/{workflow_id}/eject), `hold_hours` pass, or — with
+    `auto_eject` — the server stopped reading the ISO. Poll GET
+    /workflows/runs/{workflow_id}. A second POST for the same service profile
+    while a run holds it gets a 409.
+    """
+    run_input = BootIsoUcsInput(
+        service_profile=request.service_profile,
+        iso_url=request.iso_url,
+        hold_hours=request.hold_hours,
+        auto_eject=request.auto_eject,
+    )
+    try:
+        handle = await client.start_workflow(
+            BootIsoUcsWorkflow.run,
+            BootIsoUcsRunArgs(input=run_input),
+            id=boot_iso_ucs_workflow_id(request.service_profile),
+            task_queue=BOOT_ISO_UCS_WORKFLOW_QUEUE,
+        )
+    except WorkflowAlreadyStartedError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A boot-iso-ucs run is already in flight for service profile {request.service_profile}",
+        )
+    return StartWorkflowResponse(workflow_id=handle.id, run_id=handle.result_run_id or "")
+
+
+def _root_cause(exc: BaseException) -> BaseException:
+    root = exc
+    while getattr(root, "cause", None) is not None:
+        root = root.cause  # type: ignore[assignment]
+    return root
+
+
+async def _eject(client: Client, workflow_id: str, prefix: str, update: Any, decision: EjectIsoDecision) -> EjectResponse:
+    """Send the run's `eject` Update and translate its answer into HTTP."""
+    if not workflow_id.startswith(prefix):
+        raise HTTPException(status_code=404, detail=f"{workflow_id} is not a {prefix.rstrip('-')} run")
+    handle = client.get_workflow_handle(workflow_id)
+    try:
+        await handle.execute_update(update, decision, rpc_timeout=_UPDATE_TIMEOUT)
+    except WorkflowUpdateFailedError as exc:
+        root = _root_cause(exc)
+        message = root.message if isinstance(root, ApplicationError) else str(root)
+        if isinstance(root, ApplicationError) and root.type == BootIsoUpdateRefusedError.__name__:
+            raise HTTPException(status_code=409, detail=message)
+        raise HTTPException(status_code=500, detail=f"{workflow_id}: the eject update failed: {message}")
+    except WorkflowUpdateRPCTimeoutOrCancelledError:
+        raise HTTPException(
+            status_code=504, detail=f"{workflow_id} did not answer in {_UPDATE_TIMEOUT.seconds}s: is the brain up?"
+        )
+    except RPCError as exc:
+        if exc.status == RPCStatusCode.NOT_FOUND:
+            raise HTTPException(status_code=404, detail=f"no running run {workflow_id}")
+        raise
+    return EjectResponse(workflow_id=workflow_id)
+
+
+@router.post(f"{_BOOT_ISO_UCS_PATH}/{{workflow_id}}/eject", response_model=EjectResponse)
+async def eject_boot_iso_ucs(
+    workflow_id: str,
+    request: EjectIsoRequest,
+    client: Client = Depends(get_temporal_client),
+) -> EjectResponse:
+    """The ISO is no longer needed: the run ends the KVM session (unmap) and completes. 409 unless it is booting."""
+    return await _eject(
+        client, workflow_id, "boot-iso-ucs-", BootIsoUcsWorkflow.eject,
+        EjectIsoDecision(by=request.by, reason=request.reason),
     )

@@ -356,7 +356,8 @@ class BmcCredentialsMissingError(OrchestratorError):
     """No BMC username/password is configured for this server's vendor.
 
     server-scan never holds BMC credentials; they come from this worker's own
-    Secret. A missing pair is a deployment gap, not a transient fault —
+    Secret (the server-lifecycle and upi-server workers' `<VENDOR>_BMC_USERNAME`
+    / `_PASSWORD`). A missing pair is a deployment gap, not a transient fault —
     non-retryable.
     """
 
@@ -1819,11 +1820,6 @@ class BootFromIsoFailedError(OrchestratorError):
     """WORKFLOW-RAISED. add-server-to-upi's boot-from-iso child failed before the
     Node joined (the message names the child's own failure type); the join wait
     is cancelled. The server's server-scan lock is left to its TTL."""
-
-
-class BmcCredentialsMissingError(OrchestratorError):
-    """The upi-server worker has no BMC username/password for this vendor
-    (`<VENDOR>_BMC_USERNAME` / `_PASSWORD`). Deterministic — non-retryable."""
 
 
 class RedfishAuthError(OrchestratorError):

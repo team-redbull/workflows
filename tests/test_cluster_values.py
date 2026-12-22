@@ -38,8 +38,8 @@ def _layers(root: Path, *, config_values: str = CONFIG_VALUES, mce_values: str =
         (root / relative).write_text(content)
 
 
-def _validate(root: Path, text: str, *, path: str = PATH, mce: str = MCE):
-    return cluster_values.validate_cluster_values(root, path, text, mce=mce)
+def _validate(root: Path, text: str, *, path: str = PATH, mce: str = MCE, sigs: list | None = None):
+    return cluster_values.validate_cluster_values(root, path, text, mce=mce, day2_sigs=list(sigs or []))
 
 
 def _reasons(root: Path, text: str, **kwargs) -> str:
@@ -161,76 +161,101 @@ class TestValidation:
 
 
 class TestDay2:
-    def test_sigs_from_the_layers_with_the_environment_from_the_name(self, tmp_path):
-        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull, data-eng]\n")
-        validated = _validate(tmp_path, EXAMPLE_CLUSTER_FILE)
+    """The sigs are the worker's DAY2_SIGS, passed in (the operator, 2026-12-22): checked, returned as given."""
+
+    def test_the_workers_sigs_with_the_environment_from_the_name(self, tmp_path):
+        _layers(tmp_path)
+        validated = _validate(tmp_path, EXAMPLE_CLUSTER_FILE, sigs=["redbull", "data-eng"])
         assert (validated.day2_sigs, validated.day2_env) == (["redbull", "data-eng"], "prep")
 
+    def test_no_sigs_means_no_day2_and_no_environment(self, tmp_path):
+        _layers(tmp_path)
+        validated = _validate(tmp_path, EXAMPLE_CLUSTER_FILE, sigs=[])
+        assert (validated.day2_sigs, validated.day2_env) == ([], None)
+
+    def test_the_files_own_copy_to_sigs_is_refused_with_or_without_worker_sigs(self, tmp_path):
+        _layers(tmp_path)
+        text = EXAMPLE_CLUSTER_FILE + "day2:\n  copy_to_sigs: [redbull]\n"
+        assert "DAY2_SIGS" in _reasons(tmp_path, text)
+        assert "DAY2_SIGS" in _reasons(tmp_path, text, sigs=["redbull"])
+        # Even an empty list in the file: the key itself reads as if it did something.
+        assert "DAY2_SIGS" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE + "day2:\n  copy_to_sigs: []\n")
+
+    def test_copy_to_sigs_in_a_value_layer_is_ignored(self, tmp_path):
+        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull, data-eng]\n")
+        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE).day2_sigs == []
+        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE, sigs=["other"]).day2_sigs == ["other"]
+
     def test_an_explicit_env_wins_and_skips_the_mce_cross_check(self, tmp_path):
-        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull]\n  env: test\n")
-        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE).day2_env == "test"
+        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  env: test\n")
+        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE, sigs=["redbull"]).day2_env == "test"
+        _layers(tmp_path)
+        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE + "day2:\n  env: test\n", sigs=["redbull"]).day2_env == "test"
 
     def test_the_cluster_and_mce_environments_must_agree(self, tmp_path):
-        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull]\n")
+        _layers(tmp_path)
         path = f"sites/site2/mces/{MCE}/hostedClusters/ocp4-prod-e2e-site2-a.yaml"
-        assert "disagree" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE, path=path)
+        assert "disagree" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE, path=path, sigs=["redbull"])
 
     def test_an_mce_folder_outside_the_convention_is_not_cross_checked(self, tmp_path):
         mce = "ocp4-mce-site2"
         for relative, content in {
-            "sites/configValues.yaml": CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull]\n",
+            "sites/configValues.yaml": CONFIG_VALUES,
             f"sites/site2/mces/{mce}/values.yaml": "mceName: ocp4-mce-site2\n",
         }.items():
             (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / relative).write_text(content)
         path = f"sites/site2/mces/{mce}/hostedClusters/ocp4-prod-dok-site2-b.yaml"
-        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE, path=path, mce=mce).day2_env == "prod"
+        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE, path=path, mce=mce, sigs=["redbull"]).day2_env == "prod"
 
     def test_a_dev_cluster_on_a_dev_mce_is_filed_under_dev(self, tmp_path):
         mce = "ocp4-dev-mce-site2-a"
         for relative, content in {
-            "sites/configValues.yaml": CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull]\n",
+            "sites/configValues.yaml": CONFIG_VALUES,
             "sites/site2/values.yaml": SITE_VALUES,
             f"sites/site2/mces/{mce}/values.yaml": f"mceName: {mce}\nimagePath: registry.example/ocp\n",
         }.items():
             (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / relative).write_text(content)
         path = f"sites/site2/mces/{mce}/hostedClusters/ocp4-dev-e2e-site2-a.yaml"
-        validated = _validate(tmp_path, EXAMPLE_CLUSTER_FILE, path=path, mce=mce)
+        validated = _validate(tmp_path, EXAMPLE_CLUSTER_FILE, path=path, mce=mce, sigs=["redbull"])
         assert (validated.day2_sigs, validated.day2_env) == (["redbull"], "dev")
 
     def test_every_day2_environment_is_accepted_when_set_explicitly(self, tmp_path):
         for env in ("prod", "prep", "test", "dev"):
-            _layers(tmp_path, config_values=CONFIG_VALUES + f"day2:\n  copy_to_sigs: [redbull]\n  env: {env}\n")
-            assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE).day2_env == env
+            _layers(tmp_path, config_values=CONFIG_VALUES + f"day2:\n  env: {env}\n")
+            assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE, sigs=["redbull"]).day2_env == env
 
     def test_an_explicit_environment_day2_has_no_folder_for_is_refused(self, tmp_path):
-        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull]\n  env: stage\n")
-        assert "day2 environment 'stage' is not one of" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE)
+        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  env: stage\n")
+        assert "day2 environment 'stage' is not one of" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE, sigs=["redbull"])
 
     @pytest.mark.parametrize("stem", ["ocp4-kubevirt-site2-a1", "ocp4-x"])
     def test_an_environment_outside_the_day2_folders_is_refused_only_when_there_are_sigs(self, tmp_path, stem):
-        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull]\n")
+        _layers(tmp_path)
         path = f"sites/site2/mces/{MCE}/hostedClusters/{stem}.yaml"
-        assert "set `day2.env`" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE, path=path)
-        _layers(tmp_path)  # no sigs: the environment is never derived, nothing refused
+        assert "set `day2.env`" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE, path=path, sigs=["redbull"])
+        # no sigs: the environment is never derived, nothing refused
         assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE, path=path).day2_env is None
 
     @pytest.mark.parametrize("sig", ["Redbull", "red bull", "-x", "a/b", 7])
     def test_a_sig_that_is_not_a_repo_name_is_refused(self, tmp_path, sig):
-        _layers(tmp_path, config_values=CONFIG_VALUES + f"day2:\n  copy_to_sigs: [{sig!r}]\n")
-        assert "not a sig repo name" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE)
-
-    def test_a_duplicate_sig_is_listed_once_and_an_empty_list_means_none(self, tmp_path):
-        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull, redbull]\n")
-        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE).day2_sigs == ["redbull"]
-        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: []\n")
-        assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE).day2_sigs == []
-
-    def test_the_cluster_file_itself_may_name_sigs(self, tmp_path):
         _layers(tmp_path)
-        validated = _validate(tmp_path, EXAMPLE_CLUSTER_FILE + "day2:\n  copy_to_sigs: [redbull]\n")
-        assert (validated.day2_sigs, validated.day2_env) == (["redbull"], "prep")
+        assert "not a sig repo name" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE, sigs=[sig])
+
+    def test_a_sig_named_twice_is_refused(self, tmp_path):
+        _layers(tmp_path)
+        assert "named twice" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE, sigs=["redbull", "redbull"])
+
+    def test_the_file_key_a_bad_sig_and_a_bad_environment_are_one_failure(self, tmp_path):
+        _layers(tmp_path)
+        path = f"sites/site2/mces/{MCE}/hostedClusters/ocp4-x.yaml"
+        said = _reasons(tmp_path, EXAMPLE_CLUSTER_FILE + "day2:\n  copy_to_sigs: [redbull]\n", path=path, sigs=["Bad", "redbull"])
+        assert "DAY2_SIGS" in said and "not a sig repo name" in said and "set `day2.env`" in said
+
+    def test_a_day2_that_is_not_a_mapping_is_refused(self, tmp_path):
+        _layers(tmp_path)
+        assert "`day2` must be a mapping" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE + "day2: [a]\n", sigs=["redbull"])
 
 
 class TestTheAssembledFile:

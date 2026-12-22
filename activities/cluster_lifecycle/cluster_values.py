@@ -36,6 +36,7 @@ from activities.day1_repo import cluster_env, load_cluster_values, load_yaml
 from shared.cluster_names import env_of_mce_folder
 from shared.exceptions import ClusterValuesRejectedError
 from shared.models.segment_lifecycle import DhcpValues
+from shared.settings.cluster_lifecycle import day2_sig_problems  # the rule only, no settings read
 
 # What the chart cannot render without (templates/owner-configmap.yaml is not
 # nil-safe; nodepool.yaml ranges over `nodepool`; hc.yaml needs `mastertag`).
@@ -44,8 +45,8 @@ REQUIRED_OWNER_FIELDS = ("merkaz", "anaf", "mador")
 # carries one would end up with a duplicate top-level key, whose first
 # occurrence YAML silently discards.
 FORBIDDEN_KEYS = ("vlanId", "dhcp_values", "mcConfigMap", "tuningConfigmap", "AutomateAllocation")
-# The environment folders day2 files a cluster under (add-cluster-to-day2.sh); the same list
-# as the csi path's shared/day2_paths.ENVS.
+# The environment folders a day2 sig repo files a cluster under; the same list as the
+# csi path's shared/day2_paths.ENVS.
 DAY2_ENVIRONMENTS = ("prod", "prep", "test", "dev")
 # The keys the day1 CI chain's injectors append, set aside by same_cluster_file:
 # the rendered MachineConfigs, and the tuning profiles (Tuned, PerformanceProfile)
@@ -57,8 +58,6 @@ CHAIN_APPENDED_KEYS = ("mcConfigMap", "tuningConfigmap")
 _MASTERTAG = re.compile(r"^\d+\.\d+\.\d+(?:-[A-Za-z0-9_]+)?$")
 # A config name becomes a ConfigMap name in hcp-<clusterName>: a DNS-1123 label.
 _DNS_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-# A sig repo name, as add-cluster-to-day2.sh accepts it.
-_SIG_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
 @dataclass
@@ -118,27 +117,32 @@ def _nodepool_reasons(own: dict) -> list[str]:
     return reasons
 
 
-def _day2(merged: dict, stem: str, mce: str) -> tuple[str | None, list[str], list[str]]:
-    """(env, sigs, reasons): the sig repos the merged layers register the cluster in,
-    and the environment folder they get — derived only when there are sigs."""
-    reasons: list[str] = []
+def _day2(
+    merged: dict, own: dict, stem: str, mce: str, sigs: list[str]
+) -> tuple[str | None, list[str], list[str]]:
+    """(env, sigs, reasons): the sig repos the cluster is registered in — the
+    worker's DAY2_SIGS, passed in — and the environment folder they get,
+    derived only when there are sigs.
+
+    The worker's list is the only source (the operator, 2026-12-22: "replace"),
+    so the file's own `day2.copy_to_sigs` is refused — it would read as if it
+    did something. The key in a value LAYER above the file is not the person's
+    to remove and is read by nothing: ignored."""
+    reasons = day2_sig_problems(sigs)
+    own_day2 = own.get("day2")
+    if isinstance(own_day2, dict) and "copy_to_sigs" in own_day2:
+        reasons.append(
+            "`day2.copy_to_sigs` must not be in the file: the day2 sig repos are the "
+            "cluster-lifecycle worker's DAY2_SIGS (its chart's config.day2Sigs)"
+        )
     day2 = merged.get("day2")
-    if day2 is None:
-        return None, [], reasons
-    if not isinstance(day2, dict):
-        return None, [], ["`day2` must be a mapping (copy_to_sigs, env)"]
-    raw_sigs = day2.get("copy_to_sigs") or []
-    if not isinstance(raw_sigs, list):
-        return None, [], ["`day2.copy_to_sigs` must be a list of sig repo names"]
-    sigs: list[str] = []
-    for sig in raw_sigs:
-        if not isinstance(sig, str) or not _SIG_NAME.fullmatch(sig):
-            reasons.append(f"`day2.copy_to_sigs` entry {sig!r} is not a sig repo name ({_SIG_NAME.pattern})")
-        elif sig not in sigs:
-            sigs.append(sig)
+    if day2 is not None and not isinstance(day2, dict):
+        reasons.append("`day2` must be a mapping (env)")
+        day2 = None
     if not sigs:
         return None, [], reasons
-    explicit = day2.get("env")
+    # Sig problems do not stop here: the environment's reasons go in the same failure.
+    explicit = day2.get("env") if day2 is not None else None
     if explicit is not None and not isinstance(explicit, str):
         reasons.append("`day2.env` must be a string")
         explicit = None
@@ -155,13 +159,15 @@ def _day2(merged: dict, stem: str, mce: str) -> tuple[str | None, list[str], lis
             f"day2 environment {env!r} is not one of {list(DAY2_ENVIRONMENTS)}; set `day2.env`"
             if env else "no day2 environment could be derived from the cluster name; set `day2.env`"
         )
-    return env, sigs, reasons
+    return env, list(sigs), reasons
 
 
-def validate_cluster_values(root: Path, path: str, text: str, *, mce: str) -> ValidatedCluster:
+def validate_cluster_values(
+    root: Path, path: str, text: str, *, mce: str, day2_sigs: list[str]
+) -> ValidatedCluster:
     """Judge the text the way the chart would render it at `path`, with the day1
-    value layers under `root`; raise ClusterValuesRejectedError listing EVERY
-    reason, or return what was derived."""
+    value layers under `root`, and the worker's `day2_sigs` with it; raise
+    ClusterValuesRejectedError listing EVERY reason, or return what was derived."""
     values = load_cluster_values(root, path, text=text)
     reasons = list(values.problems)
     own = values.own
@@ -208,7 +214,7 @@ def validate_cluster_values(root: Path, path: str, text: str, *, mce: str) -> Va
                 f"{derived!r}); leave it out, or name the cluster after it"
             )
 
-    env, sigs, day2_reasons = _day2(merged, stem, mce)
+    env, sigs, day2_reasons = _day2(merged, own, stem, mce, day2_sigs)
     reasons += day2_reasons
 
     if reasons:

@@ -74,9 +74,10 @@ async def test_inspect_hands_the_settings_and_the_request_to_the_writer(env, mon
     monkeypatch.setattr(day1_writer, "inspect", fake_inspect)
     target = await env.run(limb.inspect_cluster_target, ClusterTargetRequest(cluster=CLUSTER, mce="ocp4-prep-mce-site2-a", values="x: 1\n"))
     assert target.site == "site2"
+    # The sigs are this worker's DAY2_SIGS (conftest: ["redbull", "data-eng"]), never the request's or the file's.
     assert seen == {
         "repo_url": "https://git.test/team/gitops-day1-platform-config.git", "token": "test-git-token",
-        "cluster": CLUSTER, "mce": "ocp4-prep-mce-site2-a", "values": "x: 1\n",
+        "cluster": CLUSTER, "mce": "ocp4-prep-mce-site2-a", "values": "x: 1\n", "day2_sigs": ["redbull", "data-eng"],
     }
 
 

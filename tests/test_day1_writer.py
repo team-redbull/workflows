@@ -85,7 +85,7 @@ def _push_onto_branch(origin: Path, tmp_path: Path, name: str, edit, message: st
 
 
 async def _inspect(origin: Path, **overrides):
-    kwargs = dict(repo_url=str(origin), token="", cluster=CLUSTER, mce=MCE, values=EXAMPLE_CLUSTER_FILE)
+    kwargs = dict(repo_url=str(origin), token="", cluster=CLUSTER, mce=MCE, values=EXAMPLE_CLUSTER_FILE, day2_sigs=[])
     kwargs.update(overrides)
     return await day1_writer.inspect(**kwargs)
 
@@ -111,6 +111,11 @@ class TestInspect:
             "site2", MCE_DIR, "prep-e2e-site2-a", "4.22.20")
         assert target.config_names[0] == "nm-conf"
         assert target.revision == _git("rev-parse", "main", cwd=origin).strip()
+        assert (target.day2_sigs, target.day2_env) == ([], None)
+
+    async def test_the_workers_day2_sigs_come_back_with_their_environment(self, origin):
+        target = await _inspect(origin, day2_sigs=["redbull", "data-eng"])
+        assert (target.day2_sigs, target.day2_env) == (["redbull", "data-eng"], "prep")
 
     async def test_an_mce_folder_outside_the_convention_is_found_too(self, origin):
         target = await _inspect(origin, mce="ocp4-mce-site4", cluster="ocp4-prod-x-site4")

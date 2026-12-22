@@ -1010,8 +1010,10 @@ PersistentVolumes `get, list`, VolumeSnapshots `list`, VolumeImportSources `dele
 ### `provision-cluster` — a hosted cluster from the YAML a person wrote
 
 The body **is the hosted-cluster file**, as a person would commit it to day1 —
-without `vlanId`, `dhcp_values`, `mcConfigMap` or `tuningConfigmap`; the cluster and its MCE folder
-are query parameters (Swagger's "Try it out" shows this file pre-filled):
+without `vlanId`, `dhcp_values`, `mcConfigMap`, `tuningConfigmap` or `day2.copy_to_sigs`; the cluster and its MCE folder
+are query parameters (Swagger's "Try it out" shows this file pre-filled). The day2 sig repos every
+cluster is registered in are the worker's config, `DAY2_SIGS` (the chart's `config.day2Sigs`), never
+the file's: a `day2.copy_to_sigs` key in it fails the run.
 
 ```
 POST /workflows/cluster-lifecycle/provision-cluster?cluster=prep-e2e-site2-a&mce=ocp4-prep-mce-site2-a
@@ -1049,7 +1051,7 @@ on top, with `tuningConfigmap` — the tuning profiles the nodepools'
 `remove_source_branch`), and the run **waits
 for a person to merge it** — no deadline, a 5-minute durable timer, continued
 as new every 48 polls so history stays short. After the merge it registers the
-cluster in every day2 sig the value layers list under `day2.copy_to_sigs`
+cluster in every day2 sig of the worker's `DAY2_SIGS`
 (`sites/<site>/<env>/mces/<mce>/<cluster>/.gitkeep` on the sig repo's default
 branch), and last creates the cluster's **console shortcut** in the shortcuts
 service — the cluster name without `ocp4-` → the console URL, owned by
@@ -1313,6 +1315,7 @@ would hide which segments actually got a workflow.
 | `DAY1_REPO_URL` | `cluster-lifecycle-config` | provision-cluster's day1 repo: read at `main`, pushed on `provision-cluster/<cluster>` (the same repo the upgrade-gitops chart names); create-vm's list of a zone's KV clusters is read from it too. GitLab: the merge request is opened through the API on this URL's host, the project being the URL's path (subgroups included) |
 | `DHCP_EXCLUSION_OCTET_RANGES` | `cluster-lifecycle-config` | the DHCP policy written into every cluster file (was segment-lifecycle's until 2026-11-11) |
 | `DAY2_SIG_REPO_URL_TEMPLATE` | `cluster-lifecycle-config` | the day2 sig repos: the URL with `{sig}`, one GitLab project per sig, the tree at its root. allocate- and release-pflex-segment read the `block` sig and push the `redbull` sig through it, so the day2 token must reach both |
+| `DAY2_SIGS` | `cluster-lifecycle-config`, optional | WHICH day2 sig repos every provisioned cluster gets its folder in: a JSON list of sig names (the chart's `config.day2Sigs`), each checked at start. The only source — the file's `day2.copy_to_sigs` is refused. Empty = no day2 registration |
 | `REDBULL_GIT_TOKEN` | Secret `redbull-git-token`, key `REDBULL_GIT_TOKEN`, under its own name | push rights AND GitLab's API (`api` + `write_repository`), with a role that may push each sig project's protected default branch (Maintainer); `DAY1_GIT_TOKEN` is accepted too (a cluster with only `day1-git-token`), `REDBULL_GIT_TOKEN` wins; scrubbed from every error |
 | `DAY2_GIT_TOKEN` | not rendered by the chart | the sig repos' push token; empty = `REDBULL_GIT_TOKEN`. The chart sets none: `redbull-git-token` is the group token and pushes day1 and every sig repo |
 | `SHORTCUTS_API_URL` | `cluster-lifecycle-config` | the shortcuts service (go-links): `GET <url>/check/<name>`, `POST <url>/create` — provision-cluster's last step |

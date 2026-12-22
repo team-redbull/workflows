@@ -1936,10 +1936,16 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `ocp4-<clusterName>`) and `mce` (the MCE FOLDER name, its `ocp4-` added when missing
   like `cluster`'s, otherwise verbatim: `ocp4-mce-site2` and `ocp4-mce-site4-prep` are real folders
   no convention parses; the folder is found by NAME among
-  `sites/*/mces/`, never derived). The run: (1) `inspect_cluster_target` at day1 `main` — the folder,
+  `sites/*/mces/`, never derived). THE DAY2 SIGS ARE THE WORKER'S CONFIG, `DAY2_SIGS` — the chart's
+  `config.day2Sigs`, a list, the same for every cluster — and nothing else (the operator,
+  2026-12-22: not the request, not the file; "replace": the file's own `day2.copy_to_sigs` is
+  refused, one in a value layer ignored; nothing records the list in day1, because a future
+  deprovision-cluster removes the cluster from EVERY sig; the chart's post-sync Job that read the
+  key was never built in the air-gap and is gone from this repo's docs — do not re-add the key as a
+  source). The run: (1) `inspect_cluster_target` at day1 `main` — the folder,
   no file of that name there yet, and the text judged against the merged value layers the way the
   chart renders them (REQUIRED `mastertag`, non-empty `nodepool`, `owner.{merkaz,anaf,mador}`;
-  FORBIDDEN `vlanId`, `dhcp_values`, `mcConfigMap`, `tuningConfigmap`, `AutomateAllocation`; `clusterName` only equal to
+  FORBIDDEN `vlanId`, `dhcp_values`, `mcConfigMap`, `tuningConfigmap`, `AutomateAllocation`, `day2.copy_to_sigs`; `clusterName` only equal to
   the derived one; config names DNS-1123 labels; `configs` OPTIONAL per pool — a KubeVirt pool has
   none) — EVERY reason in one `ClusterValuesRejectedError`; (2) allocate-segment as an AWAITED
   child (§5); (3) the text plus the allocation block (`vlanId`, `dhcp_values` with the type's
@@ -1949,8 +1955,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   whole; do not re-add either) pushed to `provision-cluster/<stem>`,
   created from `main` by the push, with NO `[skip ci]`; (4) the merge request, found or created;
   (5) a HUMAN wait for the merge, no deadline (§5); (6) only AFTER the merge, the folder
-  `sites/<site>/<env>/mces/<mce>/<stem>/.gitkeep` in every sig the layers list under
-  `day2.copy_to_sigs`, on that sig repo's default branch — day2 renders `mastertag` from day1 `main`,
+  `sites/<site>/<env>/mces/<mce>/<stem>/.gitkeep` in every sig of `DAY2_SIGS` — read by the
+  inspection and returned in its target, so a run records the list it used and a changed value
+  applies to runs inspected after it (a limb before 2026-12-22 returned the layers'
+  `day2.copy_to_sigs`; no workflow change, no patch) — on that sig repo's default branch — day2 renders `mastertag` from day1 `main`,
   so a folder created before the merge breaks the sig's whole render (APPLY-DAY2-COPY §4b); the
   env is `day2.env` else the cluster name's first field, cross-checked against the MCE folder's
   when it is `ocp4-<env>-mce-…`, one of the env folders day2 has (`prod`, `prep`, `test`, `dev`),
@@ -2867,7 +2875,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `TEMPORAL_NAMESPACE`, `SEGMENTS_MANAGER_URL`. `<domain>-config` (owned by that domain's
   chart) holds its own endpoints/policy — e.g. `cluster-lifecycle-config` = provision-cluster's keys
   (`DAY1_REPO_URL`, `DHCP_EXCLUSION_OCTET_RANGES`, `DAY2_SIG_REPO_URL_TEMPLATE`, `SHORTCUTS_API_URL`,
-  `SHORTCUT_OWNER`, `CLUSTER_CONSOLE_URL_TEMPLATE`, and create-vm's `HEADROOM_BUFFER_PERCENT` when it is
+  `SHORTCUT_OWNER`, `CLUSTER_CONSOLE_URL_TEMPLATE`, `DAY2_SIGS` (the sigs every cluster is registered in),
+  and create-vm's `HEADROOM_BUFFER_PERCENT` when it is
   to differ from its default; the credentials from the shared `redbull-git-token`
   Secret under its own key, `REDBULL_GIT_TOKEN` — the group token, day1 and the sigs alike — and
   `SHORTCUTS_API_TOKEN` from the out-of-band `shortcuts-api-token` Secret) and `segment-lifecycle-config` = release-segment's
@@ -2907,7 +2916,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   operator 2026-11-11; `DAY1_GIT_TOKEN` accepted as an alias, the air-gap name winning,
   `DHCP_EXCLUSION_OCTET_RANGES` with its validator — moved here from segment-lifecycle 2026-11-11 —
   `DAY2_SIG_REPO_URL_TEMPLATE`, which must name `{sig}` (one GitLab project per sig),
-  `DAY2_GIT_TOKEN`, the day1 token when empty, and the shortcut's `SHORTCUTS_API_URL`,
+  `DAY2_GIT_TOKEN`, the day1 token when empty, `DAY2_SIGS`, a JSON list of sig names checked at
+  start, optional (empty = no day2 registration), and the shortcut's `SHORTCUTS_API_URL`,
   `SHORTCUTS_API_TOKEN`, `SHORTCUT_OWNER` and `CLUSTER_CONSOLE_URL_TEMPLATE`, which must name
   `{cluster}` and nothing else). `ServerLifecycleActivitySettings` carries `DAY1_*` too, OPTIONAL
   there — update-nodepool's alone, §4 — and, OPTIONAL the same way, the KubeVirt branch's

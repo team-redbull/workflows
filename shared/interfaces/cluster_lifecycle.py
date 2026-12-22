@@ -51,8 +51,10 @@ async def inspect_cluster_target(request: ClusterTargetRequest) -> ClusterTarget
     chart renders them: `mastertag`, a non-empty `nodepool`, the three `owner`
     fields, no `vlanId`/`dhcp_values`/`mcConfigMap`/`tuningConfigmap`/`AutomateAllocation`, a
     `clusterName` only if it equals the derived one, config names that are
-    DNS-1123 labels, no duplicate keys. Derives the config names, the day2 sig
-    list and its environment.
+    DNS-1123 labels, no duplicate keys, no `day2.copy_to_sigs`. Derives the
+    config names, and returns the day2 sigs — this worker's DAY2_SIGS, the
+    chart's `config.day2Sigs`, never a key of the file — with the environment
+    folder they get.
 
     Observe-only, so trivially idempotent. Raises MceFolderNotFoundError,
     AmbiguousMceFolderError, ClusterAlreadyProvisionedError and
@@ -119,8 +121,7 @@ async def register_cluster_in_day2_sig(request: Day2SigRegistrationRequest) -> D
     with `created=False` and nothing pushed. The push goes straight to the
     default branch, bypassing the sig's merge-request lint by design. A rejected
     push — the branch moved, or a token whose role may not push the protected
-    branch — is the retryable ValuesRepoGitError and the retry re-clones — the
-    convergence loop add-cluster-to-day2.sh ran itself.
+    branch — is the retryable ValuesRepoGitError and the retry re-clones.
     """
     ...
 

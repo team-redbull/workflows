@@ -83,8 +83,11 @@ def find_mce_dir(day1: Day1, mce: str) -> tuple[str, str]:
     return matches[0]
 
 
-async def inspect(*, repo_url: str, token: str, cluster: str, mce: str, values: str) -> ClusterTarget:
-    """Where the cluster goes at day1 `main`, and whether its text would render there."""
+async def inspect(
+    *, repo_url: str, token: str, cluster: str, mce: str, values: str, day2_sigs: list[str]
+) -> ClusterTarget:
+    """Where the cluster goes at day1 `main`, and whether its text would render there
+    with the worker's day2 sigs (DAY2_SIGS)."""
     _require_name(cluster, "cluster")
     async with main_snapshot(repo_url=repo_url, token=token) as day1:
         site, mce_dir = find_mce_dir(day1, mce)
@@ -95,7 +98,7 @@ async def inspect(*, repo_url: str, token: str, cluster: str, mce: str, values: 
                 "name is). This workflow creates cluster files and never rewrites one; changing a "
                 "cluster is an edit on day1"
             )
-        validated = cluster_values.validate_cluster_values(day1.root, path, values, mce=mce)
+        validated = cluster_values.validate_cluster_values(day1.root, path, values, mce=mce, day2_sigs=day2_sigs)
         return ClusterTarget(
             site=site,
             mce_dir=mce_dir,

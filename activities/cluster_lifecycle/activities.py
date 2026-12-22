@@ -88,7 +88,7 @@ def _provider() -> git_provider.GitLabProvider:
 async def inspect_cluster_target(request: ClusterTargetRequest) -> ClusterTarget:
     target = await day1_writer.inspect(
         repo_url=_settings.day1_repo_url, token=_settings.redbull_git_token,
-        cluster=request.cluster, mce=request.mce, values=request.values,
+        cluster=request.cluster, mce=request.mce, values=request.values, day2_sigs=_settings.day2_sigs,
     )
     activity.logger.info(
         "day1 %s: %s goes in %s (site %s, clusterName %s, mastertag %s, configs %s, day2 sigs %s)",

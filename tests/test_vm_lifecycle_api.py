@@ -77,6 +77,10 @@ def test_the_run_carries_what_the_edge_derived(client, fake):
         ("prep-mce-site1-a", "c200-kv8-az1", ("c200", "site1", "prod", "az1", 8, 60)),       # the 2026-12-19 report
         ("ocp4-dev-mce-five-a", "c200-kv8-az1", ("c200", "five", "prod", "az1", 8, 60)),
         ("prod-mce-bat-yam-b", "x201-kv2-az2", ("x201", "bat-yam", "prod", "az2", 2, 15)),
+        # MCEs named before the convention (the operator, 2026-12-23): the site from that shape.
+        ("ocp4-mce-five", "c200-kv8-az1", ("c200", "five", "prod", "az1", 8, 60)),
+        ("ocp4-mce-five-prep", "c200-kv8-az1", ("c200", "five", "prod", "az1", 8, 60)),
+        ("mce-five-prep", "c200-kv8-az1", ("c200", "five", "prod", "az1", 8, 60)),
     ],
 )
 def test_the_two_names_say_everything_about_the_vm(client, fake, mce, infra_env, derived):
@@ -113,6 +117,8 @@ def test_the_mce_is_canonical(client, fake, typed):
         ({**BODY, "infra_env": "c200-kv1-az1"}, "2..256"),
         ({**BODY, "infra_env": "c200-kv7-az1"}, "odd number"),               # 7.5 GiB per vCPU: 52.5 GiB is no VM size
         ({**BODY, "mce_cluster": "ocp4-mce-bat-yam-01"}, "ocp4-<lifecycle>-mce-<site>-<id>"),
+        ({**BODY, "mce_cluster": "ocp4-mce-five-a"}, "ocp4-mce-<site>-prep"),     # neither shape: not site `five-a`
+        ({**BODY, "mce_cluster": "ocp4-mce-five-prod"}, "ocp4-mce-<site>-prep"),  # only `-prep` names a lifecycle
         ({**BODY, "namespace": ""}, "namespace"),
         ({**BODY, "count": 0}, "count"),
         ({**BODY, "count": 21}, "count"),

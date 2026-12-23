@@ -64,7 +64,9 @@ shared/                      Contract layer — the API between brain and limbs
                                convention), vm_requests.py (a VM's size as the
                                scheduler counts it), upgrade_layout.py, day2_paths.py
                                (the day2 sig tree: a cluster's csi folder parsed, its
-                               nncp-pf path built)
+                               nncp-pf path built); legacy_mce_names.py is the ONE
+                               exception to "both sides": the pre-convention MCE shape,
+                               brain-only on purpose, deleted with those MCEs (§4)
   settings/<limb>.py         pydantic-settings BaseSettings (fail-fast typed config),
                                ONE module per worker + temporal.py; __init__ imports nothing
   logging_config.py          Shared worker logging setup
@@ -1483,10 +1485,26 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     required to equal it. A test pins that this equals what create-vm's own route derives from a
     conventional name. Every problem in ONE failure before any VM: `InfraEnvAgentLabelsError`,
     or `MceNameNotConventionalError` when it is the MCE's name (so the branch needs an MCE named
-    `ocp4-<lifecycle>-mce-<site>-<id>`, as create-vm's route does). This is the one place a
+    `ocp4-<lifecycle>-mce-<site>-<id>`, as create-vm's route does — or one of the MCEs named
+    BEFORE the convention, next sentence). This is the one place a
     name's parts are NOT carried from the API edge: the labels are known only in the run. Replay
     holds because the inputs are recorded (an activity result, the run's input); a change to
     what that module REFUSES is a `workflow.patched` change, a change to a derived value is not.
+    **THE LEGACY MCEs** (the operator, 2026-12-23): three MCEs predate the convention and are
+    going away, named `ocp4-mce-<site>` (prod) and `ocp4-mce-<site>-prep` (prep), `<site>` ONE
+    word. Until they are deleted they take VMs: `shared/legacy_mce_names.py` reads the site out
+    of that SHAPE — `parse_legacy_mce_cluster`, tried only when `parse_mce_cluster` (unchanged,
+    strict) refuses, and `mce_site`, both shapes, for create-vm's route. Only the shape is in
+    the repo, never a name: the real names carry real site names, written only where the MCEs
+    run. The `redbull.io/site` label is still checked against that site, and the lifecycle is
+    parsed for the record only (seeds are prod). A one-word site keeps a convention name missing
+    its lifecycle (`ocp4-mce-five-a`) refused, not read as site `five-a`. The module is
+    brain-only on purpose (not `cluster_names.py`, which seven images load). Gated
+    `add-server-vm-legacy-mce`, asked only for a legacy-shaped name; a run recorded before
+    refused one and replays that (golden `vm-legacy-mce-refused-before-the-patch`). DELETE the
+    module, the patch's branch and the route's fallback once those MCEs are gone; never widen
+    the shape. `MceNameNotConventionalError`'s docstring in `shared/exceptions.py` still names
+    only the convention (that file re-tags every image): correct it at its next real change.
   - **Gated `add-server-creates-vm`, asked LAZILY** — only for a KubeVirt-labelled InfraEnv, and
     only when the limb reports `agent_labels` (key presence) — so a bare-metal run records no
     marker for it and every older golden replays unchanged. A run recorded before, on such an
@@ -3222,7 +3240,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   inside the run, so nothing at the edge can key it (§4). `infra_env` must parse as a KubeVirt
   InfraEnv of the convention, `<flavor>-kv<cpu>-<zone>` (zone `az<N>`, 1..256 vCPUs; a
   `-mtl-` InfraEnv, the draft's `<flavor>-kv<cpu>-<site>-<zone>` and the 2026-11-04
-  `…-zone-<zone>-<cpu>` form are refused), `mce_cluster` as `ocp4-<lifecycle>-mce-<site>-<id>` (its
+  `…-zone-<zone>-<cpu>` form are refused), `mce_cluster` as `ocp4-<lifecycle>-mce-<site>-<id>`, or
+  a legacy `ocp4-mce-<site>` / `ocp4-mce-<site>-prep` (§4, until those MCEs are gone) (its
   site is the VM's; its lifecycle does not matter, the seeds are always prod), and the VM name the cluster's worker will build —
   the InfraEnv's flavor and size, the MCE's site — must fit a Kubernetes name with its `-root`
   DataVolume — each a 422 otherwise. The flavor, zone, cpu and memory (the InfraEnv's) and the site

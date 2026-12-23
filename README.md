@@ -1072,14 +1072,21 @@ file goes in, as the Segments Manager spells it) and the **type** to allocate
 as (default `HC`):
 
 ```json
-{"cluster": "ocp4-prep-herzi-site1-a", "site": "site1"}
+{"cluster": "ocp4-prep-herzi-site1-a", "site": "site1", "temporal_grpc_whitelist": false}
 ```
 
 Cross-check the site against `GET /api/sites`, allocate a segment from the
 Segments Manager — any Available segment at the site, which becomes the
 requested type in the same step — and **read it back** to verify
-status/cluster/vlan/type all match. The run ends there: nothing is written to
-git. HC only for now; any other type is rejected up front.
+status/cluster/vlan/type all match. Without `temporal_grpc_whitelist` the run
+ends there. With it (`true`, default `false`), the cluster-lifecycle worker then
+appends the verified segment to the temporal-grpc Route's `ipWhitelist` in
+redbull-platform (`TEMPORAL_GRPC_VALUES_*`) and pushes it to the default branch;
+release-segment removes it. provision-cluster sets it for a cluster whose name
+holds `-kv-` (a KV cluster runs remote workers that dial the hub's Temporal).
+The field is accepted in the body but hidden from Swagger: send it by hand only
+for a cluster that runs remote workers and was not provisioned by
+provision-cluster. HC only for now; any other type is rejected up front.
 
 It is normally started by **provision-cluster as an awaited child**, which
 records the allocation in the cluster file it publishes; the route stays for a
@@ -1099,6 +1106,10 @@ Takes the cluster and the **type** to release (default `HC`):
 
 Find the segment the Segments Manager holds for that (cluster, type) — none is a
 **completed no-op** (`released: false`), so a repeated trigger stays green. Then
+take the segment out of the temporal-grpc Route's `ipWhitelist` in
+redbull-platform (on the cluster-lifecycle worker; usually it is not listed and
+nothing is pushed), so the next cluster given the segment never inherits
+Temporal access. Then
 look up the cluster's DHCP scope: normally it is already gone, because deleting
 the cluster's values file made Argo CD delete the Application, whose finalizer
 deleted the Crossplane `Request`, whose deletion made provider-http delete the
@@ -1106,8 +1117,8 @@ scope. If it survived, the run deletes it (the orchestrator's one write to the
 DHCP API, and only ever a DELETE) and reads back its absence — **before** the
 segment returns to the pool, so a re-allocated segment never collides with live
 leases. Then it re-reads the segment's owner, releases it, and reads it back as
-`Available` with no cluster and no type. There is no git step: deleting the file
-was the decommission.
+`Available` with no cluster and no type. The cluster file gets no git step:
+deleting it was the decommission.
 
 It is started by an Argo CD **PostDelete hook** in the hostedcluster-setup chart,
 which runs only after every resource of the cluster's Application is gone. A
@@ -1228,8 +1239,8 @@ result.
 | --- | --- |
 | `POST /workflows/segment-lifecycle/initialize-segment` | one segment |
 | `POST /workflows/segment-lifecycle/initialize-segment/bulk` | one workflow PER segment |
-| `POST /workflows/segment-lifecycle/allocate-segment` | one allocation (manual; provision-cluster starts it as a child) |
-| `POST /workflows/segment-lifecycle/release-segment` | one release (after the cluster's Application is gone) |
+| `POST /workflows/segment-lifecycle/allocate-segment` | one allocation (manual; provision-cluster starts it as a child); `temporal_grpc_whitelist: true` (not in Swagger) also lists the segment in the temporal-grpc Route's `ipWhitelist` |
+| `POST /workflows/segment-lifecycle/release-segment` | one release (after the cluster's Application is gone); takes the segment out of the temporal-grpc `ipWhitelist` first |
 | `POST /workflows/segment-lifecycle/allocate-pflex-segment` | one cluster's PowerFlex storage networks: `csi_path` (the csi folder the `block` sig added) and `branch`; allocated in the Segments Manager, written to `nncp-pf/values.yaml` (plus, for a hosted cluster, an empty `nmstate/values.yaml`) in the `redbull` sig; 423 while the cluster's release runs |
 | `POST /workflows/segment-lifecycle/release-pflex-segment` | their undo, with the same body (`branch` = the `block` branch that deleted the csi folder): `nncp-pf/` (and a hosted cluster's `nmstate/`) deleted in the `redbull` sig, the cluster released from its array; 423 while the cluster's allocation runs |
 | `POST /workflows/server-lifecycle/add-server-to-mce` | one workflow PER server into an InfraEnv: one from its pool, `count` from its pool in parallel, or the machines in `server_names`; `max_health` (default `HEALTHY`) the worst server-scan tier accepted, best first |
@@ -1240,7 +1251,7 @@ result.
 | `POST /workflows/server-provisioning/provision-dell-server` | one Dell server, by iDRAC IP |
 | `POST /workflows/server-provisioning/provision-dell-server/bulk` | one workflow PER iDRAC IP |
 | `POST /workflows/vm-lifecycle/create-vm` | one workflow PER VM for a KubeVirt InfraEnv (`<flavor>-kv<cpu>-<zone>`; the site is the MCE's): one in the first free slot, or `count` of them; runs of one zone choose and create one after another |
-| `POST /workflows/cluster-lifecycle/provision-cluster?cluster=&mce=` | one hosted cluster from the YAML in the body (`application/yaml`): segment, day1 branch, merge request, the wait for the merge, day2, the console shortcut |
+| `POST /workflows/cluster-lifecycle/provision-cluster?cluster=&mce=` | one hosted cluster from the YAML in the body (`application/yaml`): segment, day1 branch, merge request, the wait for the merge, day2, the console shortcut; a `cluster` holding `-kv-` also has its segment added to the temporal-grpc `ipWhitelist` by the allocate-segment child |
 | `GET  /workflows/runs/{workflow_id}` | (status, every domain) |
 
 ### Paths: `/workflows/<domain>/<workflow>`, status on `/workflows/runs`
@@ -1319,6 +1330,8 @@ would hide which segments actually got a workflow.
 | `SHORTCUTS_API_TOKEN` | Secret `shortcuts-api-token`, key `SHORTCUTS_API_TOKEN` | its bearer token, created out of band; a rejected one holds runs at `creating-shortcut` (retried) |
 | `SHORTCUT_OWNER` | `cluster-lifecycle-config` | the `username` every shortcut is created with; the service reports it back as the owner, which is how a re-run knows a taken name is its own |
 | `CLUSTER_CONSOLE_URL_TEMPLATE` | `cluster-lifecycle-config` | the console URL a shortcut points at, `{cluster}` = the day1 file stem: `https://console-openshift-console.apps.{cluster}.<base domain>` |
+| `TEMPORAL_GRPC_VALUES_REPO_URL`, `TEMPORAL_GRPC_VALUES_PATH` | `cluster-lifecycle-config`, optional | redbull-platform (https) and the temporal-grpc-route values file in it: allocate-segment (`temporal_grpc_whitelist`) appends a cluster's segment to its `ipWhitelist` block list, release-segment removes it, both pushed to the default branch. Both or neither; empty = not configured (a removal is a no-op, an add fails `TemporalGrpcWhitelistNotConfiguredError`) |
+| `TEMPORAL_GRPC_GIT_TOKEN` | Secret, optional | the push token for that repo; empty = `REDBULL_GIT_TOKEN` |
 | `HEADROOM_BUFFER_PERCENT` | `cluster-lifecycle-config`, optional | create-vm's placement policy, ONE value for every KV cluster: the share of each cluster's usable allocatable kept unrequested after placing a VM, 0–90, default 15. Handed to each run with its zone's cluster list |
 | `MCE_CLUSTER` | `server-lifecycle-config` | which MCE this worker serves — names its queue, so it must match callers' `mce_cluster` |
 | `SERVER_SCAN_URL` | `server-lifecycle-config` | inventory API base, INCLUDING `/api/v1` |

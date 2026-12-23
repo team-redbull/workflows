@@ -117,6 +117,12 @@
           <code>AllocateSegmentFailedError</code> carrying the child's own type and message (<code>UnknownSite</code>,
           <code>SegmentPoolExhaustedError</code>, …). The child is never cut off by the parent closing — it verifies
           by read-back, and must finish.</p>
+          <p>When the cluster's name holds <code>-kv-</code> (<code>ocp4-prep-kv-bat-yam-az1-a</code>,
+          <code>ocp-prep-kv-bat-yam</code>) the child is started with <code>temporal_grpc_whitelist: true</code> and,
+          once the allocation verifies, adds the segment to the temporal-grpc Route's <code>ipWhitelist</code> in
+          redbull-platform: a KV cluster runs remote workers that must reach the hub's Temporal. The name alone
+          decides; there is no knob on this API. The merge request's description says so, and the result carries
+          it as <code>temporal_grpc_whitelist</code>. release-segment takes the entry out again.</p>
           <p class="note">The segment-lifecycle limb holds the Segments Manager token; this limb never does. That is why
           the allocation is a child and not an activity here.</p>
         </div>
@@ -331,7 +337,9 @@ mcConfigMap:
           <p><code>cluster</code>: the hosted cluster's name, with or without <code>ocp4-</code> — a lowercase
           DNS-1123 label of at most 24 characters (so <code>hcp-&lt;name&gt;-openshift-&lt;name&gt;</code> fits a
           label). <code>mce</code>: the MCE <em>folder</em> name under <code>sites/&lt;site&gt;/mces/</code>,
-          verbatim. The body, <code>Content-Type: application/yaml</code>, must be non-empty, at most 256 KiB,
+          verbatim. A <code>cluster</code> holding <code>-kv-</code> also has its segment join the temporal-grpc
+          Route's allow-list (step 2).
+          The body, <code>Content-Type: application/yaml</code>, must be non-empty, at most 256 KiB,
           UTF-8 and ONE YAML mapping; everything else about it is judged in the run, where a rejected file is a
           FAILED run naming every reason — never a 4xx here.</p>
           <pre><span class="c">// request</span>
@@ -473,8 +481,7 @@ curl -X POST -H 'Content-Type: application/yaml' --data-binary @cluster.yaml \
         <thead><tr><th>Where</th><th>Name</th><th>Rules</th><th>What it's for</th></tr></thead>
         <tbody>
           <tr><td class="k">query</td><td class="k">cluster</td><td class="muted">required; DNS-1123 label ≤ 24 chars, with or without <code>ocp4-</code></td><td class="muted">The cluster: the day1 file <code>ocp4-&lt;name&gt;.yaml</code>, the Argo CD Application, the Segments Manager's cluster, the run's id.</td></tr>
-          <tr><td class="k">query</td><td class="k">mce</td><td class="muted">required; a folder name (lowercase, digits, dashes)</td><td class="muted">The MCE folder under <code>sites/&lt;site&gt;/mces/</code>, verbatim; the site is read from where it is.</td></tr>
-          <tr><td class="k">body</td><td class="k">the cluster file</td><td class="muted">required; <code>application/yaml</code>; one mapping, ≤ 256 KiB</td><td class="muted">Sent verbatim. Must carry <code>mastertag</code>, <code>nodepool</code>, <code>owner.{merkaz,anaf,mador}</code>; must not carry <code>vlanId</code>, <code>dhcp_values</code>, <code>mcConfigMap</code>, <code>tuningConfigmap</code>, <code>AutomateAllocation</code>.</td></tr>
+          <tr><td class="k">query</td><td class="k">mce</td><td class="muted">required; a folder name (lowercase, digits, dashes)</td><td class="muted">The MCE folder under <code>sites/&lt;site&gt;/mces/</code>, verbatim; the site is read from where it is.</td></tr>          <tr><td class="k">body</td><td class="k">the cluster file</td><td class="muted">required; <code>application/yaml</code>; one mapping, ≤ 256 KiB</td><td class="muted">Sent verbatim. Must carry <code>mastertag</code>, <code>nodepool</code>, <code>owner.{merkaz,anaf,mador}</code>; must not carry <code>vlanId</code>, <code>dhcp_values</code>, <code>mcConfigMap</code>, <code>tuningConfigmap</code>, <code>AutomateAllocation</code>.</td></tr>
         </tbody>
       </table>
     </div>

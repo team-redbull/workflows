@@ -16,7 +16,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from shared.models.segment_lifecycle import AllocateSegmentResult, DhcpValues, SegmentType
+from shared.models.segment_lifecycle import (
+    AllocateSegmentResult,
+    DhcpValues,
+    SegmentType,
+    TemporalGrpcWhitelistChange,
+)
 
 # --- the run ----------------------------------------------------------------------------
 
@@ -33,6 +38,9 @@ class ProvisionClusterInput(BaseModel):
     clone and never derived. `values` is the hosted-cluster YAML a person wrote,
     byte for byte: the run appends the allocation block to it and pushes it; it
     never re-serialises it, so comments and layout reach day1 unchanged.
+    No whitelist knob: a cluster whose name holds `-kv-` has its segment added
+    to the temporal-grpc Route's `ipWhitelist` by the allocate-segment child
+    (cluster_names.runs_remote_workers); any other cluster never.
     """
 
     cluster: str = Field(min_length=1)
@@ -180,6 +188,9 @@ class ProvisionClusterResult(BaseModel):
     # The console shortcut (the last step). None for a run recorded before the
     # step existed (patch `provision-cluster-shortcut`), which never made one.
     shortcut: ClusterShortcut | None = None
+    # The allocate-segment child's add to the temporal-grpc Route's ipWhitelist.
+    # None unless the cluster's name holds `-kv-`.
+    temporal_grpc_whitelist: TemporalGrpcWhitelistChange | None = None
 
 
 # --- activity requests ------------------------------------------------------------------

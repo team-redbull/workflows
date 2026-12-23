@@ -35,6 +35,8 @@ from shared.models.segment_lifecycle import (
     NncpTargetRequest,
     NncpValuesPublication,
     NncpValuesRequest,
+    TemporalGrpcWhitelistChange,
+    TemporalGrpcWhitelistRequest,
 )
 from shared.models.vm_lifecycle import KvClusterList, KvClusterListRequest
 
@@ -339,5 +341,42 @@ async def remove_nncp_folders(request: NncpRemovalRequest) -> NncpRemoval:
     ValuesRepoGitError: the retry re-clones and finds the folders gone if the
     push had landed. Raises Day2PathInvalidError and NncpValuesConflictError
     (deterministic, non-retryable); ValuesBranchNotFoundError is retried.
+    """
+    ...
+
+
+@activity.defn
+async def add_temporal_grpc_whitelist_entry(request: TemporalGrpcWhitelistRequest) -> TemporalGrpcWhitelistChange:
+    """Add the segment to the temporal-grpc Route's `ipWhitelist` — one line,
+    `- <cidr>  # <cluster>`, at the end of the list in the values file
+    TEMPORAL_GRPC_VALUES_PATH names in redbull-platform
+    (TEMPORAL_GRPC_VALUES_REPO_URL), pushed to its default branch.
+
+    ONE fresh clone per attempt holds the check and the push. Idempotent on
+    the NETWORK: a list already holding it (quoted or not, any comment) is
+    `changed=False`, nothing pushed. The file is edited as text and parsed
+    again before the push: refused unless the list now holds exactly the old
+    entries plus this one and no other key moved. A push the remote rejects is
+    the retryable ValuesRepoGitError: the retry re-clones and meets its own
+    line. Raises TemporalGrpcWhitelistNotConfiguredError (no TEMPORAL_GRPC_*
+    keys, before any git call) and TemporalGrpcWhitelistFileError (a file
+    missing or of a shape it does not edit, a segment that is no CIDR) — both
+    deterministic, non-retryable; ValuesBranchNotFoundError is retried.
+    """
+    ...
+
+
+@activity.defn
+async def remove_temporal_grpc_whitelist_entry(request: TemporalGrpcWhitelistRequest) -> TemporalGrpcWhitelistChange:
+    """Remove every `ipWhitelist` line equal to the segment's network from the
+    same file, pushed to redbull-platform's default branch.
+
+    No TEMPORAL_GRPC_* keys on this worker is `configured=False`, nothing done
+    (there is nowhere it could have been added). A list that does not hold the
+    network is `changed=False`, nothing pushed: the usual answer, for a cluster
+    that never asked to be listed. Refuses to leave the list EMPTY (an empty
+    allow-list admits every source). Same clone, read-back and push rules as
+    the add. Raises TemporalGrpcWhitelistFileError (deterministic,
+    non-retryable); ValuesBranchNotFoundError is retried.
     """
     ...

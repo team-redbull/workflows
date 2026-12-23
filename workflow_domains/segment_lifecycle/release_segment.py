@@ -27,6 +27,17 @@ Shape of the run:
                             (cluster, type). None is a COMPLETED no-op
                             (released=False): already released, or never
                             allocated — a late or repeated trigger stays green.
+  1b. removing-temporal-grpc-whitelist — (cluster-lifecycle queue, which
+                            holds the git token) the segment out of the
+                            temporal-grpc Route's `ipWhitelist` in
+                            redbull-platform, where allocate-segment put it
+                            when asked (temporal_grpc_whitelist). Usually not
+                            listed = nothing pushed. On EVERY release, the flag
+                            is not remembered anywhere else, and BEFORE the
+                            segment returns to the pool: the next cluster given
+                            it must not inherit Temporal access. Gated
+                            `release-segment-temporal-grpc-whitelist`: a run
+                            recorded before it replays without it.
   2. removing-dhcp-scope  — GET the scope for the segment's network. Normally
                             404 (the cascade deleted it). If it survived — an
                             orphaned Request, a cascade that did not run — this
@@ -41,8 +52,9 @@ Shape of the run:
                             Available is success — someone released it first.
   4. verifying-release    — read it back: Available, no cluster, no type.
 
-There is deliberately NO git step: deleting the cluster's file IS the
-decommission, and it is already gone when the run starts.
+The cluster file gets NO git step: deleting it IS the decommission, and it
+is already gone when the run starts. The one git write is step 1b's, in
+another repo.
 
 This run is the ONLY DELETE caller of the DHCP API in the orchestrator, and
 it never POSTs or PUTs a scope — Crossplane stays the only creator/updater
@@ -64,7 +76,7 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
 with workflow.unsafe.imports_passed_through():
-    from shared.consts import SEGMENT_LIFECYCLE_ACTIVITY_QUEUE
+    from shared.consts import CLUSTER_LIFECYCLE_ACTIVITY_QUEUE, SEGMENT_LIFECYCLE_ACTIVITY_QUEUE
     from shared.exceptions import (
         AllocationOwnerMismatchError,
         AmbiguousAllocationError,
@@ -75,8 +87,10 @@ with workflow.unsafe.imports_passed_through():
         SegmentNotFoundError,
         SegmentsManagerAuthError,
         SegmentValidationError,
+        TemporalGrpcWhitelistFileError,
         UnsupportedSegmentType,
     )
+    from shared.interfaces.cluster_lifecycle import remove_temporal_grpc_whitelist_entry
     from shared.interfaces.segment_lifecycle import (
         delete_dhcp_scope,
         find_cluster_allocation,
@@ -90,6 +104,8 @@ with workflow.unsafe.imports_passed_through():
         ReleaseSegmentResult,
         ReleaseSegmentRunArgs,
         SegmentType,
+        TemporalGrpcWhitelistChange,
+        TemporalGrpcWhitelistRequest,
     )
 
 # Same budget rules as allocate-segment: bounded attempts (the HTTP client
@@ -100,6 +116,8 @@ with workflow.unsafe.imports_passed_through():
 # per-attempt budget (the activity's own HTTP timeout is 150s).
 _ACTIVITY_TIMEOUT = timedelta(seconds=90)
 _DHCP_ACTIVITY_TIMEOUT = timedelta(seconds=180)
+# The whitelist removal: a clone and a push (git_repo's 150 s per command).
+_GIT_TIMEOUT = timedelta(seconds=180)
 
 # Every deterministic error the activities below can raise. Built from the
 # CLASSES, never written as strings: Temporal matches the list against the
@@ -116,6 +134,9 @@ _PERMANENT_ACTIVITY_ERRORS = (
     DhcpApiAuthError,
     # 400 INVALID_SCOPE: the network we derived is not one the API takes.
     DhcpScopeInvalidError,
+    # The temporal-grpc values file is of a shape a person must fix, or the
+    # removal would empty the allow-list.
+    TemporalGrpcWhitelistFileError,
 )
 _RETRY_POLICY = RetryPolicy(
     initial_interval=timedelta(seconds=1),
@@ -183,6 +204,19 @@ class ReleaseSegmentWorkflow:
                 dhcp_scope_removed=False,
             )
         entry = lookup.entry
+
+        # Step 1b — out of the temporal-grpc allow-list, BEFORE the segment
+        # returns to the pool. A run recorded before this step replays without it.
+        whitelist: TemporalGrpcWhitelistChange | None = None
+        if workflow.patched("release-segment-temporal-grpc-whitelist"):
+            self._phase = "removing-temporal-grpc-whitelist"
+            whitelist = await workflow.execute_activity(
+                remove_temporal_grpc_whitelist_entry,
+                TemporalGrpcWhitelistRequest(cidr=entry.segment, cluster=cluster),
+                task_queue=CLUSTER_LIFECYCLE_ACTIVITY_QUEUE,
+                start_to_close_timeout=_GIT_TIMEOUT,
+                retry_policy=_RETRY_POLICY,
+            )
 
         # Step 2 — the DHCP scope, BEFORE the segment returns to the pool. The
         # scope is keyed by the mask-stripped network address (same
@@ -303,4 +337,5 @@ class ReleaseSegmentWorkflow:
             vlan_id=entry.vlan_id,
             site=entry.site,
             dhcp_scope_removed=scope.found,
+            temporal_grpc_whitelist=whitelist,
         )

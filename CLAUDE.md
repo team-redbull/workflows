@@ -1891,8 +1891,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
 - **The day1 values repo is reached by git subprocess** (`DAY1_REPO_URL`), never a Python git
   dependency — see §5. ONE git client, `activities/git_repo.py`, shared by every limb that clones
   (cluster-lifecycle, upgrade-gitops, server-lifecycle for update-nodepool; segment-lifecycle no
-  longer touches git, and neither does vm-lifecycle since 2026-11-20 — its worker runs inside a KV
-  cluster and create-vm's day1 list is read on the cluster-lifecycle limb).
+  longer touches git — its workflows' git writes, nncp-pf and the temporal-grpc `ipWhitelist`, run
+  on the cluster-lifecycle limb — and neither does vm-lifecycle since 2026-11-20: its worker runs
+  inside a KV cluster and create-vm's day1 list is read on the cluster-lifecycle limb).
 - **The cluster-upgrade hub limb (`upgrade-gitops-worker`) works on `main` only**: Argo CD
   renders nothing else. It reads the rules after day1's own `scripts/validate_upgrade_rules.py`
   passed them, and a cluster file the way the hostedclusters-setup chart renders it — the value
@@ -2019,6 +2020,38 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   (next bullet), not for this wait; when provision-cluster verifies the scope after ITS merge wait
   (a follow-up), it reuses them with a bounded deadline (`git log -S dhcp_scope_ready` has the
   removed loop).
+- **allocate-segment can admit the cluster to the temporal-grpc Route; release-segment always takes it
+  out** (the operator, 2026-12-22). Remote activity workers (`server-lifecycle-worker`, one per cluster
+  that runs one) dial the hub's Temporal through the `temporal-grpc-route` release — a passthrough Route
+  to an nginx TLS proxy — which admits SOURCE NETWORKS only (`haproxy.router.openshift.io/ip_whitelist`
+  from the chart value `ipWhitelist`): Temporal has no authentication of its own. Each new worker cluster
+  used to be a hand edit of that list. Now `AllocateSegmentInput.temporal_grpc_whitelist` (default
+  **false**: a hosted cluster that runs no worker must never reach Temporal) adds, AFTER the read-back, a step
+  `whitelisting-temporal-grpc` on the **cluster-lifecycle** queue — that limb holds a GitLab token, and
+  the segment-lifecycle limb stays git-free (the 2026-11-11 removal above is not undone). It appends ONE
+  line, `- <cidr>  # <cluster>`, to the values file `TEMPORAL_GRPC_VALUES_PATH` in redbull-platform
+  (`TEMPORAL_GRPC_VALUES_REPO_URL`, token `TEMPORAL_GRPC_GIT_TOKEN` else `REDBULL_GIT_TOKEN`), pushed to
+  its default branch, which Argo CD deploys (`activities/cluster_lifecycle/temporal_grpc_whitelist.py`).
+  Edited as TEXT, then re-parsed and refused unless the list is exactly old + new and no other key moved;
+  `ipWhitelist` must be a block list or `[]` (the chart still renders a legacy string, the workflow refuses
+  to edit one: `TemporalGrpcWhitelistFileError`); "already listed" is judged on the network. No patch on
+  allocate-segment: a run recorded before the field decodes it False and never reaches the step.
+  release-segment removes every line equal to the segment's network on EVERY release (the flag is
+  remembered nowhere else), as step 1b BEFORE the DHCP scope and the release — segments are reused, and
+  the next cluster given one must not inherit Temporal access; gated
+  `release-segment-temporal-grpc-whitelist`. It refuses to leave the list EMPTY (an empty allow-list admits
+  every source). No keys on the worker = not configured: the removal answers `configured=False`, an add
+  fails `TemporalGrpcWhitelistNotConfiguredError` (the allocation stands; a re-run with the flag adds the
+  line). A broader entry covering the segment is left alone. Deploy order: the cluster-lifecycle worker
+  (new activities, keys in redbull-platform's chart) BEFORE the brain — a release run on the new brain
+  otherwise waits at `removing-temporal-grpc-whitelist` for a worker that registers the activity.
+  **Who sets the flag (the operator, 2026-12-23):** provision-cluster, from the NAME alone — a cluster
+  whose name holds `-kv-` (`cluster_names.runs_remote_workers`, a substring test on purpose, so
+  `ocp-prep-kv-bat-yam` counts though no convention parses it) runs remote workers; no knob on its API
+  or its input. On the allocate-segment API the field is accepted but hidden from Swagger
+  (`SkipJsonSchema` on `AllocateSegmentRequest`, and named in neither the model's nor the endpoint's
+  docstring, which FastAPI publishes): only for a cluster with remote workers that provision-cluster did
+  not make. Do not add it back to the OpenAPI schema or to provision-cluster's query.
 - **release-segment gives a decommissioned cluster's segment back — and is the ONE DHCP API writer,
   delete-only.** Decommissioning a hosted cluster is deleting its `<cluster>.yaml` from the day1
   repo's `main`: the ApplicationSet deletes the Application, its resources finalizer deletes the

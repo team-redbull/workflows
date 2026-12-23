@@ -145,6 +145,31 @@
         </div>
       </div>
 
+      <div class="step">
+        <div class="marker">4</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>add_temporal_grpc_whitelist_entry</h3>
+            <span class="phase">phase <b>whitelisting-temporal-grpc</b> · only when asked</span>
+          </div>
+          <p>Only when the input says <code>temporal_grpc_whitelist: true</code> (default <code>false</code>) — which
+          provision-cluster sets for a cluster whose name holds <code>-kv-</code>: the cluster runs remote workers
+          that dial the hub's Temporal through the temporal-grpc Route, and that Route admits source networks it
+          lists and nothing else. On the
+          <b>cluster-lifecycle</b> queue (that worker holds the GitLab token), the verified segment is appended to
+          the chart value <code>ipWhitelist</code> in redbull-platform (<code>TEMPORAL_GRPC_VALUES_PATH</code>) as
+          one line, <code>- &lt;cidr&gt;  # &lt;cluster&gt;</code>, and pushed to the repo's default branch, which
+          Argo&nbsp;CD deploys. Already listed (any quoting, any comment) is success, nothing pushed.</p>
+          <p class="note">The file is edited as text and parsed again before the push: refused unless the list now
+          holds exactly the old entries plus this one, and nothing else moved. <code>ipWhitelist</code> must be a
+          block list (or <code>[]</code>). <a href="/segment-lifecycle/release-segment.html">release-segment</a>
+          removes the line before the segment goes back to the pool.</p>
+          <div class="calls">
+            <div class="call"><span class="verb">GIT</span><span class="path">clone + push redbull-platform <em>· default branch</em></span></div>
+          </div>
+        </div>
+      </div>
+
       <div class="step wait">
         <div class="marker">⏸</div>
         <div class="card">
@@ -169,9 +194,10 @@
             <h3>Done</h3>
             <span class="phase">phase <b>completed</b></span>
           </div>
-          <p>The result carries the cluster, site, type, segment, VLAN and EPG. Nothing about git: the
-          <code>values_branch</code>, <code>commit_sha</code> and <code>values_updated</code> fields went with the
-          git step (a result recorded before still decodes).</p>
+          <p>The result carries the cluster, site, type, segment, VLAN and EPG, and
+          <code>temporal_grpc_whitelist</code> — what step 4 did, or <code>null</code> when not asked. Nothing about
+          the cluster file: the <code>values_branch</code>, <code>commit_sha</code> and <code>values_updated</code>
+          fields went with that git step (a result recorded before still decodes).</p>
         </div>
       </div>
 
@@ -205,7 +231,8 @@
 {
   "cluster": "ocp4-prep-herzi-site1-a",
   "site":    "site1",                 <span class="c">// required — the day1 folder, as the Segments Manager names it</span>
-  "type":    "HC"                     <span class="c">// optional — HC is the default and the only supported value</span>
+  "type":    "HC",                    <span class="c">// optional — HC is the default and the only supported value</span>
+  "temporal_grpc_whitelist": true    <span class="c">// optional, default false; NOT shown in Swagger — for a cluster not provisioned by provision-cluster that runs remote workers</span>
 }
 
 <span class="c">// 202 response</span>
@@ -235,7 +262,10 @@
 <span class="c">// COMPLETED</span>
 { …, "status": "COMPLETED",
   "result": { "cluster": "ocp4-prep-herzi-site1-a", "site": "site1", "type": "HC",
-              "vlan_id": 23, "segment": "10.20.90.0/24", "epg_name": "EPG_HC_23" } }</pre>
+              "vlan_id": 23, "segment": "10.20.90.0/24", "epg_name": "EPG_HC_23",
+              "temporal_grpc_whitelist": { "configured": true, "present": true, "changed": true,
+                "path": "gitops/services/temporal-grpc-route/values.yaml", "branch": "main",
+                "commit_sha": "…" } } }   <span class="c">// null when not asked</span></pre>
         </div>
       </div>
 
@@ -263,13 +293,19 @@
           <li><code>SegmentPoolExhaustedError</code> — no Available segment at the site (the pool is shared by every type)</li>
           <li><code>AllocationNotConfirmed</code> — the read-back didn't match the allocation</li>
           <li><code>SegmentsManagerAuthError</code> · <code>SegmentNotFoundError</code></li>
+          <li><code>TemporalGrpcWhitelistNotConfiguredError</code> — asked to whitelist, and the cluster-lifecycle
+          worker has no <code>TEMPORAL_GRPC_VALUES_*</code> keys (the allocation stands)</li>
+          <li><code>TemporalGrpcWhitelistFileError</code> — the values file is missing or not of a shape the run
+          edits (e.g. <code>ipWhitelist</code> still one string): fix it, run again</li>
         </ul>
       </div>
       <div class="panel">
         <h3>Transient by classification</h3>
         <p style="font-size:var(--fs-14);color:var(--ink-2)"><code>SegmentsManagerError</code> — any other answer
-        from the Segments Manager, or none. It retries forever; an unclassified permanent error shows as a run stuck
-        <b>RUNNING</b> in the Temporal UI — the fix is to classify it, not to add a deadline.</p>
+        from the Segments Manager, or none. <code>ValuesRepoGitError</code> — a clone or push that failed, a push
+        the branch moved under (the retry re-clones and finds its own line). Both retry forever; an unclassified
+        permanent error shows as a run stuck <b>RUNNING</b> in the Temporal UI — the fix is to classify it, not to
+        add a deadline.</p>
         <h3 style="margin-top:6px">Nothing to clean up</h3>
         <p style="font-size:var(--fs-14);color:var(--ink-2)">On failure or cancellation there is deliberately no
         compensating cleanup: the allocation is kept — a re-run idempotently reclaims it. When provision-cluster is
@@ -293,6 +329,7 @@
           <tr><td class="k">cluster</td><td class="k">str</td><td class="muted">non-empty</td><td class="muted">The hosted cluster's name — the day1 file stem, <code>ocp4-&lt;clusterName&gt;</code>.</td></tr>
           <tr><td class="k">site</td><td class="k">str</td><td class="muted">required; lowercase letters, digits, single dashes</td><td class="muted">The site to allocate at — the day1 folder the cluster's file goes in, as the Segments Manager spells it. Cross-checked, never trusted.</td></tr>
           <tr><td class="k">type</td><td class="k">enum</td><td class="muted">default <code>HC</code>; only <code>HC</code> supported</td><td class="muted">The type the segment is allocated <em>as</em> — the only place a type enters the system. Scopes the allocation and the workflow id; any other value fails up front.</td></tr>
+          <tr><td class="k">temporal_grpc_whitelist</td><td class="k">bool</td><td class="muted">default <code>false</code></td><td class="muted">The cluster will run a <code>server-lifecycle-worker</code>: add the verified segment to the temporal-grpc Route's <code>ipWhitelist</code> in redbull-platform (step 4). Hidden from Swagger but accepted in the body; provision-cluster sets it for a cluster whose name holds <code>-kv-</code>.</td></tr>
           <tr><td class="k">values_branch</td><td class="k">—</td><td class="muted">retired: a 422</td><td class="muted">The day1 branch the run pushed to until 2026-11-11. provision-cluster owns the file now.</td></tr>
         </tbody>
       </table>
@@ -307,13 +344,17 @@
           <tr><td class="k">validating-site</td><td class="muted">Fetching the site list and cross-checking</td><td class="muted">seconds</td></tr>
           <tr><td class="k">allocating-segment</td><td class="muted">Reserving the segment in the Segments Manager</td><td class="muted">seconds</td></tr>
           <tr><td class="k">verifying-allocation</td><td class="muted">Reading the allocation back</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">whitelisting-temporal-grpc</td><td class="muted">Only when asked: adding the segment to the temporal-grpc Route's <code>ipWhitelist</code> (clone + push)</td><td class="muted">seconds</td></tr>
           <tr><td class="k">completed</td><td class="muted">Done; <code>result</code> is available</td><td class="muted">—</td></tr>
         </tbody>
       </table>
     </div>
     <p class="note" style="margin-top:10px">The DHCP exclusion policy (<code>DHCP_EXCLUSION_OCTET_RANGES</code>) and the
     day1 repo keys are provision-cluster's now — see its <a href="/cluster-lifecycle/provision-cluster.html#reference">knobs</a>.
-    This limb needs only <code>SEGMENTS_MANAGER_URL</code> / <code>SEGMENTS_MANAGER_API_TOKEN</code>.</p>
+    This limb needs only <code>SEGMENTS_MANAGER_URL</code> / <code>SEGMENTS_MANAGER_API_TOKEN</code>. Step 4 runs on the
+    <b>cluster-lifecycle</b> worker and reads its <code>TEMPORAL_GRPC_VALUES_REPO_URL</code> (redbull-platform, https),
+    <code>TEMPORAL_GRPC_VALUES_PATH</code> (the temporal-grpc-route values file in it) and
+    <code>TEMPORAL_GRPC_GIT_TOKEN</code> (empty = <code>REDBULL_GIT_TOKEN</code>). Both paths empty = not configured.</p>
   </section>
 
   <!-- ======================= RE-RUNNING ======================= -->
@@ -331,7 +372,8 @@
         <h3>Re-run after completion — the same allocation</h3>
         <p>The Segments Manager returns the <em>same</em> segment (idempotent per cluster/site/type) and the
         read-back verifies it again. provision-cluster relies on exactly this: a re-run of a cluster whose child
-        already ran gets the allocation it recorded.</p>
+        already ran gets the allocation it recorded. Forgot <code>temporal_grpc_whitelist</code> on a manual run? Run it
+        again with the flag: same segment, and the line is added (already listed = nothing pushed).</p>
       </div>
       <div class="panel warn">
         <h3>The one thing a re-run will not do</h3>

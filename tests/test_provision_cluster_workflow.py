@@ -69,6 +69,8 @@ from shared.models.segment_lifecycle import (
     SegmentAllocationRequest,
     SegmentEntry,
     SegmentType,
+    TemporalGrpcWhitelistChange,
+    TemporalGrpcWhitelistRequest,
 )
 from shared.workflow_ids import allocate_segment_workflow_id, provision_cluster_workflow_id
 from workflow_domains.cluster_lifecycle.provision_cluster import _POLLS_PER_RUN, ProvisionClusterWorkflow
@@ -122,7 +124,9 @@ def make_mocks(
     `register_results` maps a sig to whether its folder was created (default
     True for every sig).
     """
-    calls: dict[str, list] = {k: [] for k in ("inspect", "publish", "ensure", "state", "register", "shortcut", "order")}
+    calls: dict[str, list] = {
+        k: [] for k in ("inspect", "publish", "ensure", "state", "register", "shortcut", "whitelist", "order")
+    }
     remaining_states = list(states or ["merged"])
     publish_failures = [publish_errors_before_success]
     state_failures = [state_errors_before_success]
@@ -188,8 +192,18 @@ def make_mocks(
         return ClusterShortcut(shortcut=request.shortcut, url=f"https://console-openshift-console.apps.{request.cluster}.test",
                                owner="redbull-workflows", created=shortcut_created)
 
+    @activity.defn
+    async def add_temporal_grpc_whitelist_entry(request: TemporalGrpcWhitelistRequest) -> TemporalGrpcWhitelistChange:
+        # The allocate-segment CHILD's last step, on this same limb.
+        calls["whitelist"].append(request)
+        calls["order"].append("whitelist")
+        return TemporalGrpcWhitelistChange(
+            configured=True, present=True, changed=True, path="gitops/services/temporal-grpc-route/values.yaml",
+            branch="main", commit_sha="w" * 40,
+        )
+
     return calls, [inspect_cluster_target, publish_cluster_file, ensure_merge_request, get_merge_request_state,
-                   register_cluster_in_day2_sig, ensure_cluster_shortcut]
+                   register_cluster_in_day2_sig, ensure_cluster_shortcut, add_temporal_grpc_whitelist_entry]
 
 
 def make_segment_mocks(*, valid_sites: tuple[str, ...] = (SITE, "site4"), allocate_error: Exception | None = None,
@@ -215,7 +229,9 @@ def make_segment_mocks(*, valid_sites: tuple[str, ...] = (SITE, "site4"), alloca
     @activity.defn
     async def get_segment(segment: str) -> SegmentEntry:
         calls["verify"].append(segment)
-        return SegmentEntry(segment=segment, site=SITE, vlan_id=VLAN_ID, status="Allocated", type="HC", cluster_name=CLUSTER)
+        # Reads back whichever cluster it was allocated to, as the Segments Manager does.
+        owner = calls["allocate"][-1].cluster if calls["allocate"] else CLUSTER
+        return SegmentEntry(segment=segment, site=SITE, vlan_id=VLAN_ID, status="Allocated", type="HC", cluster_name=owner)
 
     return calls, [get_valid_sites, allocate_segment, get_segment]
 
@@ -313,6 +329,36 @@ async def test_the_whole_run_from_text_to_merged_file():
     assert (result.merge_request_url, result.merge_request_created, result.merged_sha) == (MR_URL, True, "m" * 40)
     assert result.day2 == []
     assert result.shortcut == ClusterShortcut(shortcut=SHORTCUT, url=CONSOLE, owner="redbull-workflows", created=True)
+
+
+async def test_a_kv_cluster_has_the_child_list_its_segment_in_the_temporal_grpc_whitelist():
+    # The operator, 2026-12-23: a name holding `-kv-` runs remote workers, so
+    # the flag is set from the name — there is no knob on the input.
+    kv_cluster = "ocp4-prep-kv-site2-az1-a"
+    calls, segment_calls, harness = _harness()
+    kv = ProvisionClusterInput(cluster=kv_cluster, mce=MCE, values=EXAMPLE_CLUSTER_FILE)
+    async with harness as client:
+        result = await _execute(client, ProvisionClusterRunArgs(input=kv))
+
+    # After the child verified the allocation, before the file is published.
+    assert calls["order"] == ["inspect", "whitelist", "publish", "ensure", "state", "shortcut"]
+    assert calls["whitelist"] == [TemporalGrpcWhitelistRequest(cidr=SEGMENT, cluster=kv_cluster)]
+    assert result.temporal_grpc_whitelist is not None and result.temporal_grpc_whitelist.commit_sha == "w" * 40
+    # The reviewer is told.
+    assert f"temporal-grpc ipWhitelist: `{SEGMENT}`" in calls["ensure"][0].description
+
+
+def test_the_input_has_no_whitelist_knob():
+    assert "temporal_grpc_whitelist" not in ProvisionClusterInput.model_fields
+
+
+async def test_a_cluster_without_kv_in_its_name_is_never_whitelisted():
+    calls, _, harness = _harness()
+    async with harness as client:
+        result = await _execute(client)
+    assert calls["whitelist"] == []
+    assert result.temporal_grpc_whitelist is None
+    assert "ipWhitelist" not in calls["ensure"][0].description
 
 
 async def test_a_rerun_converges_file_present_merge_request_open_folders_present():

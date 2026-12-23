@@ -738,7 +738,8 @@
           <p>Two fields are required: the MCE and the InfraEnv. <code>namespace</code> defaults to
           <code>inventory</code>; <code>count</code> asks for several VMs. <code>mce_cluster</code> is
           accepted with or without its <code>ocp4-</code> prefix and must be named
-          <code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code> (its site is the
+          <code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code> &mdash; or, for an MCE named
+          before the convention, <code>ocp4-mce-&lt;site&gt;</code> / <code>ocp4-mce-&lt;site&gt;-prep</code>, a one-word site &mdash; (its site is the
           VM&rsquo;s; whatever its lifecycle, the VM goes on a prod KV cluster); <code>infra_env</code> must be a KubeVirt InfraEnv of the convention,
           <code>&lt;flavor&gt;-kv&lt;cpu&gt;-&lt;zone&gt;</code>.</p>
           <pre><span class="c">// request — one VM</span>
@@ -855,7 +856,7 @@
       <table>
         <thead><tr><th>Field</th><th>Type</th><th>Rules</th><th>What it&rsquo;s for</th></tr></thead>
         <tbody>
-          <tr><td class="k">mce_cluster</td><td class="k">str</td><td class="muted">required; <code>ocp4-</code> added if missing; must be <code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code></td><td class="muted">Which MCE the InfraEnv belongs to; its site is the VM&rsquo;s; its lifecycle does not matter, the seeds are always prod. It goes on the VM as <code>redbull.io/mce</code> and in the workflow id.</td></tr>
+          <tr><td class="k">mce_cluster</td><td class="k">str</td><td class="muted">required; <code>ocp4-</code> added if missing; must be <code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code>, or a legacy <code>ocp4-mce-&lt;site&gt;</code> / <code>ocp4-mce-&lt;site&gt;-prep</code></td><td class="muted">Which MCE the InfraEnv belongs to; its site is the VM&rsquo;s; its lifecycle does not matter, the seeds are always prod. It goes on the VM as <code>redbull.io/mce</code> and in the workflow id.</td></tr>
           <tr><td class="k">infra_env</td><td class="k">str</td><td class="muted">required; <code>&lt;flavor&gt;-kv&lt;cpu&gt;-&lt;zone&gt;</code>, 2&ndash;256 vCPU and even, zone <code>az&lt;N&gt;</code>; <code>-mtl-</code> refused</td><td class="muted">Gives the <b>flavor</b>, the VM&rsquo;s size (memory = cpu &times; 7.5 GiB) and the <b>zone</b>; never the site (the MCE&rsquo;s).</td></tr>
           <tr><td class="k">namespace</td><td class="k">str</td><td class="muted">non-empty, default <code>inventory</code></td><td class="muted">The VM&rsquo;s namespace on the KV cluster &mdash; the InfraEnv&rsquo;s namespace on the MCE, verbatim. Must exist there as a kubevirt-redfish chassis namespace.</td></tr>
           <tr><td class="k">count</td><td class="k">int | null</td><td class="muted">1&ndash;20</td><td class="muted">That many runs, one per free slot, with a per-run report. Without it one run and <code>{workflow_id, run_id}</code>.</td></tr>

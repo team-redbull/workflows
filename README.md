@@ -236,7 +236,9 @@ VM**; a cancel does the same; a terminated run's child cancels itself and remove
 its own VM. `server_names` is refused for such an InfraEnv
 (`NamedServerOnKubevirtInfraEnvError`). What create-vm is asked for comes from
 the InfraEnv's labels (flavor, size, zone) and the MCE's name (site, lifecycle),
-so the MCE must be named `ocp4-<lifecycle>-mce-<site>-<id>`. Full section:
+so the MCE must be named `ocp4-<lifecycle>-mce-<site>-<id>`, or, for one of the MCEs
+named before the convention, `ocp4-mce-<site>` / `ocp4-mce-<site>-prep` (one-word site; until those MCEs are
+deleted). Full section:
 `docs/site/server-lifecycle/add-server-to-mce.html#kubevirt`. Everything below
 is the bare-metal run.
 
@@ -896,7 +898,8 @@ VM it made (the route below makes a VM with no install). Full page:
 **The zone's clusters come from day1, their numbers from the clusters themselves, only
 one run at a time chooses in a zone, and the chosen cluster builds the VM.**
 
-Input: `mce_cluster` (named `ocp4-<lifecycle>-mce-<site>-<id>`: the **site** comes from
+Input: `mce_cluster` (named `ocp4-<lifecycle>-mce-<site>-<id>`, or a legacy
+`ocp4-mce-<site>` / `ocp4-mce-<site>-prep`: the **site** comes from
 it; its lifecycle does not matter — seeds and KV clusters are always **prod**), `infra_env` (the **flavor**, the **size** and the **zone** come from it),
 `namespace` (default `inventory` — the VM's namespace on the KV cluster, verbatim, a
 kubevirt-redfish chassis namespace the platform created) and an optional `count`. The

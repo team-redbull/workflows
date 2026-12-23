@@ -224,6 +224,15 @@ def make_vm_mocks(
     return calls, segment_acts, server_acts, [delete_vm_on_cluster]
 
 
+def _markers(history) -> list[str]:
+    """The patch markers a history recorded, as text (their ids are readable there)."""
+    return [
+        str(event.marker_recorded_event_attributes)
+        for event in history.events
+        if event.HasField("marker_recorded_event_attributes")
+    ]
+
+
 class _Harness:
     """The brain, the MCE's limb, the segment limb, the KV cluster's limb and the two children."""
 
@@ -388,6 +397,30 @@ class TestAVmIsMadeThenInstalled:
         assert (asked.flavor, asked.cpu, asked.memory_gib, asked.zone) == ("c200", 32, 240, "az1")
         assert (asked.site, asked.lifecycle) == ("five", "prod")  # the MCE's name
         assert (asked.mce_cluster, asked.infra_env, asked.namespace) == (MCE, INFRA_ENV, NAMESPACE)
+
+    @pytest.mark.parametrize("mce", ["ocp4-mce-five", "ocp4-mce-five-prep"])
+    async def test_an_mce_named_before_the_convention_gets_its_vm(self, mce):
+        """`ocp4-mce-<site>[-prep]` (the operator, 2026-12-23): the site from that shape,
+        the VM on the prod seeds' clusters, the run's marker recorded."""
+        mocks = make_vm_mocks(segment=SEGMENT.model_copy(update={"cluster_name": mce}))
+        legacy = AddServerToMceRunArgs(input=INPUT.model_copy(update={"mce_cluster": mce}))
+        async with _Harness(mocks, mce_queue=server_lifecycle_activity_queue(mce)) as client:
+            handle = await _start(client, legacy)
+            result = await _result(handle)
+            history = await handle.fetch_history()
+        assert result.server_name == VM
+        asked = CHILD["inputs"][0]
+        assert (asked.mce_cluster, asked.site, asked.lifecycle) == (mce, "five", "prod")
+        assert any("add-server-vm-legacy-mce" in marker for marker in _markers(history))
+
+    async def test_a_conventional_mce_records_no_legacy_marker(self):
+        async with _Harness(make_vm_mocks()) as client:
+            handle = await _start(client)
+            await _result(handle)
+            history = await handle.fetch_history()
+        markers = _markers(history)
+        assert any("add-server-creates-vm" in marker for marker in markers)  # the patches ARE read this way
+        assert not any("add-server-vm-legacy-mce" in marker for marker in markers)
 
     async def test_the_host_is_one_nic_on_the_mces_inventory_vlan(self):
         mocks = make_vm_mocks()

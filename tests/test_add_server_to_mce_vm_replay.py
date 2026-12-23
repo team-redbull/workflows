@@ -30,7 +30,7 @@ import pytest
 from temporalio.client import WorkflowFailureError, WorkflowHistory
 from temporalio.exceptions import is_cancelled_exception
 
-from shared.consts import ADD_SERVER_TO_MCE_WORKFLOW_QUEUE
+from shared.consts import ADD_SERVER_TO_MCE_WORKFLOW_QUEUE, server_lifecycle_activity_queue
 from shared.exceptions import (
     AgentNeverAppearedError,
     BmcCredentialsMissingError,
@@ -47,6 +47,7 @@ from tests.test_add_server_to_mce_vm_workflow import (
     CHILD,
     INPUT,
     KV_LABELS,
+    SEGMENT,
     VM,
     _Harness,
     _failure,
@@ -70,6 +71,8 @@ class Scenario:
     fails_with: str | None = None
     # Cancel the run once it reports this phase: it must then end CANCELED.
     cancel_at: str | None = None
+    # Another MCE than the fixtures' (its name, its inventory segment and its worker's queue).
+    mce: str | None = None
 
 
 SCENARIOS: dict[str, Scenario] = {
@@ -110,18 +113,27 @@ SCENARIOS: dict[str, Scenario] = {
     "vm-cancelled-during-create": Scenario(child="hold", cancel_at="creating-vm"),
     # Cancelled while waiting for the Agent: remove-server-from-mce, then the VM deleted.
     "vm-cancelled-awaiting-agent": Scenario(mocks={"agent_never_for": {VM}}, cancel_at="awaiting-agent"),
+    # An MCE named before the convention (`add-server-vm-legacy-mce`): its site from the legacy
+    # shape. Its golden's twin, `vm-legacy-mce-refused-before-the-patch`, was recorded on the
+    # code before (refused): it is replayed with every golden, and has no scenario here.
+    "vm-legacy-mce": Scenario(mce="ocp4-mce-five-prep"),
 }
 
 
 async def _record(name: str) -> WorkflowHistory:
     scenario = SCENARIOS[name]
+    mocks, run_input, harness = scenario.mocks, scenario.input, {}
+    if scenario.mce is not None:
+        mocks = {"segment": SEGMENT.model_copy(update={"cluster_name": scenario.mce}), **mocks}
+        run_input = run_input.model_copy(update={"mce_cluster": scenario.mce})
+        harness = {"mce_queue": server_lifecycle_activity_queue(scenario.mce)}
     # A cached brain: the history is replayed whole right after (and the Agent's
     # hour, replayed on every poll, outlasts the 60 s the run is given).
-    async with _Harness(make_vm_mocks(**scenario.mocks), replay_every_task=False) as client:
+    async with _Harness(make_vm_mocks(**mocks), replay_every_task=False, **harness) as client:
         CHILD["mode"] = scenario.child
         handle = await client.start_workflow(
             AddServerToMceWorkflow.run,
-            AddServerToMceRunArgs(input=scenario.input),
+            AddServerToMceRunArgs(input=run_input),
             id=f"add-server-to-mce-replay-{name}",
             task_queue=ADD_SERVER_TO_MCE_WORKFLOW_QUEUE,
         )

@@ -23,6 +23,11 @@ inspect_nncp_target / publish_nncp_values check and write the same cluster's
 nncp-pf values in the `redbull` sig (nncp_values.py). Which sig each one
 reaches is a constant of shared/day2_paths.py, never a request field.
 
+Two more are allocate-segment's and release-segment's, here because this limb
+holds a GitLab token: add_ / remove_temporal_grpc_whitelist_entry edit the
+temporal-grpc Route's `ipWhitelist` in redbull-platform
+(temporal_grpc_whitelist.py), the file TEMPORAL_GRPC_VALUES_* names.
+
 Budgets, all under the workflow's timeouts (workflow_domains/cluster_lifecycle/
 provision_cluster.py): git under the 180 s start_to_close (git_repo's 150 s
 per command), GitLab's HTTP calls at 60 s under the 90 s start_to_close, the
@@ -43,10 +48,11 @@ from activities.cluster_lifecycle import (
     git_provider,
     nncp_values,
     shortcuts_api,
+    temporal_grpc_whitelist,
 )
 from activities.cluster_lifecycle.dhcp_values import build_dhcp_values
 from shared.day2_paths import BLOCK_SIG, REDBULL_SIG
-from shared.exceptions import Day1QueryInvalidError
+from shared.exceptions import Day1QueryInvalidError, TemporalGrpcWhitelistNotConfiguredError
 from shared.models.cluster_lifecycle import (
     ClusterFilePublishRequest,
     ClusterFileRef,
@@ -73,6 +79,8 @@ from shared.models.segment_lifecycle import (
     NncpTargetRequest,
     NncpValuesPublication,
     NncpValuesRequest,
+    TemporalGrpcWhitelistChange,
+    TemporalGrpcWhitelistRequest,
 )
 from shared.models.vm_lifecycle import KvClusterList, KvClusterListRequest
 from shared.settings.cluster_lifecycle import ClusterLifecycleActivitySettings
@@ -281,3 +289,43 @@ async def remove_nncp_folders(request: NncpRemovalRequest) -> NncpRemoval:
         else f"nothing to remove in {', '.join(removal.folders)}",
     )
     return removal
+
+
+# --- shared with the segment-lifecycle domain: allocate- and release-segment --------------
+
+
+@activity.defn
+async def add_temporal_grpc_whitelist_entry(request: TemporalGrpcWhitelistRequest) -> TemporalGrpcWhitelistChange:
+    if not _settings.temporal_grpc_configured:
+        raise TemporalGrpcWhitelistNotConfiguredError(
+            f"allocate-segment asked to add {request.cidr[:100]} ({request.cluster[:100]}) to the temporal-grpc "
+            "Route's ipWhitelist, and this cluster-lifecycle worker has no TEMPORAL_GRPC_VALUES_REPO_URL / "
+            "TEMPORAL_GRPC_VALUES_PATH. The allocation stands; set both, then run again"
+        )
+    change = await temporal_grpc_whitelist.add(
+        repo_url=_settings.temporal_grpc_values_repo_url, token=_settings.temporal_grpc_token,
+        path=_settings.temporal_grpc_values_path, request=request,
+    )
+    activity.logger.info(
+        "%s, %s: %s %s for %s", temporal_grpc_whitelist.REPO, change.branch,
+        f"pushed {change.commit_sha}, adding" if change.changed else "already lists", request.cidr, request.cluster,
+    )
+    return change
+
+
+@activity.defn
+async def remove_temporal_grpc_whitelist_entry(request: TemporalGrpcWhitelistRequest) -> TemporalGrpcWhitelistChange:
+    if not _settings.temporal_grpc_configured:
+        activity.logger.info(
+            "no TEMPORAL_GRPC_VALUES_* on this worker: nothing to remove %s (%s) from", request.cidr, request.cluster
+        )
+        return TemporalGrpcWhitelistChange(configured=False)
+    change = await temporal_grpc_whitelist.remove(
+        repo_url=_settings.temporal_grpc_values_repo_url, token=_settings.temporal_grpc_token,
+        path=_settings.temporal_grpc_values_path, request=request,
+    )
+    activity.logger.info(
+        "%s, %s: %s %s of %s", temporal_grpc_whitelist.REPO, change.branch,
+        f"pushed {change.commit_sha}, removing" if change.changed else "does not list", request.cidr, request.cluster,
+    )
+    return change

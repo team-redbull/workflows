@@ -27,6 +27,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
@@ -132,9 +133,16 @@ class AllocateSegmentRequest(AllocateSegmentInput):
     instead of silently allocating as if it had not been sent.
     """
 
+    # The ipWhitelist knob is taken but left out of the OpenAPI schema (the
+    # operator, 2026-12-23): provision-cluster sets it from the name (`-kv-`),
+    # and a person allocating by hand for a cluster not provisioned by that
+    # flow sends it knowingly. Not named in this docstring or the endpoint's
+    # either — FastAPI publishes both in Swagger. A misspelling of it is still
+    # a 422 (extra="forbid").
     model_config = ConfigDict(extra="forbid")
 
     site: str = Field(min_length=1)
+    temporal_grpc_whitelist: SkipJsonSchema[bool] = False
 
     @field_validator("site")
     @classmethod
@@ -414,9 +422,9 @@ async def start_allocate_segment(
     allocate it as (default HC). The segment is whichever Available one the
     Segments Manager reserves at the site — it becomes that type in the same
     step — and the run completes once the allocation reads back verified.
-    Nothing is written to git: provision-cluster (which starts this run as a
-    child) records the allocation in the cluster file it publishes, and the
-    DHCP scope follows when a human merges that file to main. Poll
+    The cluster file is not written here: provision-cluster (which starts this
+    run as a child) records the allocation in the cluster file it publishes,
+    and the DHCP scope follows when a human merges that file to main. Poll
     GET /workflows/runs/{workflow_id} for progress/result; an unknown site, a
     bad cluster name or an exhausted pool surfaces there as a FAILED run, not
     as a 4xx here. `values_branch`, the branch the run used to push to, is a

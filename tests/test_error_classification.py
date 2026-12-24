@@ -46,6 +46,10 @@ _ADD_SERVER_TO_MCE = (
 # The cluster-lifecycle limb's modules that serve allocate-pflex-segment ONLY (the csi
 # folder in the block sig, nncp-pf in the redbull sig): classified by that workflow.
 _PFLEX_GIT_MODULES = {"csi_folder.py", "nncp_values.py", "sig_tree.py"}
+# The cluster-lifecycle limb's errors that serve allocate- and release-segment ONLY (the
+# temporal-grpc Route's ipWhitelist): classified by those workflows
+# (TestTemporalGrpcWhitelistClassification), never by provision-cluster's own list.
+_WHITELIST_ERRORS = {"TemporalGrpcWhitelistNotConfiguredError", "TemporalGrpcWhitelistFileError"}
 
 
 def _workflow_raised_errors() -> set[str]:
@@ -559,7 +563,7 @@ class TestProvisionClusterClassification:
                 call = node.exc if isinstance(node, ast.Raise) else None
                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
                     names.add(call.func.id)
-        return {name for name in names if isinstance(getattr(exceptions, name, None), type)}
+        return {name for name in names if isinstance(getattr(exceptions, name, None), type)} - _WHITELIST_ERRORS
 
     def test_every_error_the_limb_raises_is_permanent_or_retried_on_purpose(self):
         from workflow_domains.cluster_lifecycle.provision_cluster import _PERMANENT_ACTIVITY_ERRORS
@@ -578,8 +582,42 @@ class TestProvisionClusterClassification:
 
         assert {error.__name__ for error in _PERMANENT_ACTIVITY_ERRORS} == {
             "SegmentsManagerAuthError", "SegmentNotFoundError", "SegmentValidationError", "SegmentPoolExhaustedError",
+            # its optional last step, on the cluster-lifecycle limb
+            *_WHITELIST_ERRORS,
         }
         assert not _workflow_raised_errors() & set(policy.non_retryable_error_types or [])
+
+
+class TestTemporalGrpcWhitelistClassification:
+    """The ipWhitelist activities' errors, classified by the two workflows that call them.
+    A missing default branch (ValuesBranchNotFoundError) and a git failure stay RETRIED."""
+
+    def _raised(self) -> set[str]:
+        root = pathlib.Path(__file__).resolve().parent.parent / "activities" / "cluster_lifecycle"
+        names = set()
+        for module in (root / "temporal_grpc_whitelist.py", root / "activities.py"):
+            for node in ast.walk(ast.parse(module.read_text())):
+                call = node.exc if isinstance(node, ast.Raise) else None
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
+                    names.add(call.func.id)
+        return names & _WHITELIST_ERRORS
+
+    def test_the_scan_finds_both(self):
+        assert self._raised() == _WHITELIST_ERRORS
+
+    def test_allocate_segment_stops_on_both(self):
+        from workflow_domains.segment_lifecycle.allocate_segment import _RETRY_POLICY as policy
+
+        assert _WHITELIST_ERRORS <= set(policy.non_retryable_error_types or [])
+        assert not {"ValuesRepoGitError", "ValuesBranchNotFoundError"} & set(policy.non_retryable_error_types or [])
+
+    def test_release_segment_stops_on_a_file_a_person_must_fix(self):
+        # NotConfigured is never raised by the removal (it answers configured=False).
+        from workflow_domains.segment_lifecycle.release_segment import _RETRY_POLICY as policy
+
+        listed = set(policy.non_retryable_error_types or [])
+        assert "TemporalGrpcWhitelistFileError" in listed
+        assert not {"ValuesRepoGitError", "ValuesBranchNotFoundError"} & listed
 
 
 class TestAllocatePflexSegmentClassification:

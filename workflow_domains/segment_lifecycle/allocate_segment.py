@@ -26,8 +26,20 @@ Shape of the run:
   3. verifying-allocation — read the segment back and require
                             status=Allocated + the exact cluster + the exact
                             vlan + the requested type (the allocation wrote
-                            it). The run ends here: the allocation is on
-                            record in the Segments Manager, verified.
+                            it). Without temporal_grpc_whitelist the run ends
+                            here: the allocation is on record in the Segments
+                            Manager, verified.
+  4. whitelisting-temporal-grpc — ONLY when the input says
+                            temporal_grpc_whitelist (the operator, 2026-12-22:
+                            the cluster will run a server-lifecycle-worker that
+                            dials the hub's Temporal through the temporal-grpc
+                            Route). On the cluster-lifecycle queue, which holds
+                            the git token: the verified segment is added to the
+                            Route's `ipWhitelist` in redbull-platform, pushed
+                            to its default branch (already listed = success).
+                            release-segment takes it out again. No patch: a run
+                            recorded before the field decodes it as False and
+                            never reaches this step.
 
 Where it runs: as an AWAITED CHILD of provision-cluster (the cluster-lifecycle
 domain), which then writes the vlanId + dhcp_values block into the cluster
@@ -59,7 +71,7 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
 with workflow.unsafe.imports_passed_through():
-    from shared.consts import SEGMENT_LIFECYCLE_ACTIVITY_QUEUE
+    from shared.consts import CLUSTER_LIFECYCLE_ACTIVITY_QUEUE, SEGMENT_LIFECYCLE_ACTIVITY_QUEUE
     from shared.exceptions import (
         AllocationNotConfirmed,
         SegmentNotFoundError,
@@ -67,9 +79,12 @@ with workflow.unsafe.imports_passed_through():
         SegmentsManagerAuthError,
         SegmentValidationError,
         SiteMissingError,
+        TemporalGrpcWhitelistFileError,
+        TemporalGrpcWhitelistNotConfiguredError,
         UnknownSite,
         UnsupportedSegmentType,
     )
+    from shared.interfaces.cluster_lifecycle import add_temporal_grpc_whitelist_entry
     from shared.interfaces.segment_lifecycle import (
         allocate_segment,
         get_segment,
@@ -81,6 +96,8 @@ with workflow.unsafe.imports_passed_through():
         AllocateSegmentRunArgs,
         SegmentAllocationRequest,
         SegmentType,
+        TemporalGrpcWhitelistChange,
+        TemporalGrpcWhitelistRequest,
     )
 
 # Same budget rules as initialize-segment: bounded attempts (with the HTTP
@@ -88,6 +105,8 @@ with workflow.unsafe.imports_passed_through():
 # out-waited, and every known-permanent error classified — as CLASSES, so a
 # wrong name is an ImportError at worker start, never a silent "retryable".
 _ACTIVITY_TIMEOUT = timedelta(seconds=90)
+# The whitelist step: a clone and a push (git_repo's 150 s per command).
+_GIT_TIMEOUT = timedelta(seconds=180)
 _PERMANENT_ACTIVITY_ERRORS: tuple[type[Exception], ...] = (
     SegmentsManagerAuthError,
     SegmentNotFoundError,
@@ -95,6 +114,10 @@ _PERMANENT_ACTIVITY_ERRORS: tuple[type[Exception], ...] = (
     # validation, which the UnknownSite pre-check below does not cover.
     SegmentValidationError,
     SegmentPoolExhaustedError,
+    # The whitelist step: no file configured, or one a person must fix. A
+    # missing default branch stays retried (a repo to fix, not a run to fail).
+    TemporalGrpcWhitelistNotConfiguredError,
+    TemporalGrpcWhitelistFileError,
 )
 _RETRY_POLICY = RetryPolicy(
     initial_interval=timedelta(seconds=1),
@@ -210,13 +233,29 @@ class AllocateSegmentWorkflow:
                 type=AllocationNotConfirmed.__name__,
             )
 
+        # Step 4 — only when asked: the verified segment joins the temporal-grpc
+        # Route's allow-list, so the worker this cluster will run reaches Temporal.
+        whitelist: TemporalGrpcWhitelistChange | None = None
+        if allocate_input.temporal_grpc_whitelist:
+            self._phase = "whitelisting-temporal-grpc"
+            whitelist = await workflow.execute_activity(
+                add_temporal_grpc_whitelist_entry,
+                TemporalGrpcWhitelistRequest(cidr=allocation.segment, cluster=cluster),
+                task_queue=CLUSTER_LIFECYCLE_ACTIVITY_QUEUE,
+                start_to_close_timeout=_GIT_TIMEOUT,
+                retry_policy=_RETRY_POLICY,
+            )
+
         self._phase = "completed"
         workflow.logger.info(
-            "Segment %s (vlan=%d) allocated to %s at %s and verified",
+            "Segment %s (vlan=%d) allocated to %s at %s and verified%s",
             allocation.segment,
             allocation.vlan_id,
             cluster,
             site,
+            ""
+            if whitelist is None
+            else f"; temporal-grpc ipWhitelist {'pushed' if whitelist.changed else 'already listed it'}",
         )
         return AllocateSegmentResult(
             cluster=cluster,
@@ -225,4 +264,5 @@ class AllocateSegmentWorkflow:
             vlan_id=allocation.vlan_id,
             segment=allocation.segment,
             epg_name=allocation.epg_name,
+            temporal_grpc_whitelist=whitelist,
         )

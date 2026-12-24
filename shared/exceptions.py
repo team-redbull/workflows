@@ -1897,6 +1897,26 @@ class NncpValuesInvalidError(OrchestratorError):
     call. Deterministic — non-retryable."""
 
 
+class TemporalGrpcWhitelistNotConfiguredError(OrchestratorError):
+    """An allocate-segment run asked for `temporal_grpc_whitelist`, and the
+    cluster-lifecycle worker has no TEMPORAL_GRPC_VALUES_REPO_URL /
+    TEMPORAL_GRPC_VALUES_PATH: it does not know which file holds the Temporal
+    gRPC Route's allow-list. Raised before any git call. The allocation stands
+    (idempotent); set both keys, then run again. Deterministic —
+    non-retryable."""
+
+
+class TemporalGrpcWhitelistFileError(OrchestratorError):
+    """The temporal-grpc-route values file cannot be edited safely: it is
+    missing, a symbolic link, not one YAML mapping, has no top-level
+    `ipWhitelist` written as a block list (`- <cidr>` per line) or `[]`,
+    holds an entry this module does not parse (one value per line, an
+    optional `# comment`), would be left EMPTY by a removal (an empty
+    allow-list admits every source), or was handed a segment that is not a
+    CIDR. Nothing was pushed. Deterministic — non-retryable: a person fixes the
+    file, then runs again."""
+
+
 class ClusterSegmentNotFoundError(OrchestratorError):
     """WORKFLOW-RAISED. The Segments Manager holds no layer 3 segment of the
     cluster's type (HC for a hosted cluster, MCE for an MCE) under the name

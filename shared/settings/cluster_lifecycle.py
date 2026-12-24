@@ -142,6 +142,65 @@ class ClusterLifecycleActivitySettings(BaseSettings):
     # worker inside a KV cluster (docs/design/create-vm-placement.md §6.4).
     headroom_buffer_percent: int = 15
 
+    # --- the temporal-grpc Route's allow-list (allocate- and release-segment) ----
+    # The hub's temporal-grpc-route release admits remote workers by source
+    # network only (Temporal has no authentication of its own), from its chart
+    # value `ipWhitelist`, a list. allocate-segment with temporal_grpc_whitelist
+    # adds the cluster's segment there; release-segment removes it. The repo is
+    # redbull-platform (https://, the GitLab project), the path the values file
+    # of that release in it, e.g. gitops/services/temporal-grpc-route/values.yaml
+    # — pushed straight to the repo's default branch, which Argo CD deploys.
+    # BOTH empty (the default) = not configured: a removal is a no-op, an add
+    # fails TemporalGrpcWhitelistNotConfiguredError. Pushed with
+    # TEMPORAL_GRPC_GIT_TOKEN, REDBULL_GIT_TOKEN when empty.
+    temporal_grpc_values_repo_url: str = ""
+    temporal_grpc_values_path: str = ""
+    temporal_grpc_git_token: str = ""
+
+    @field_validator("temporal_grpc_values_repo_url")
+    @classmethod
+    def _https_temporal_grpc_repo(cls, url: str) -> str:
+        if url and not url.startswith("https://"):
+            raise ValueError(
+                "temporal_grpc_values_repo_url must be an https:// URL — the token is only "
+                f"injected into https clone URLs (got {url.split('@')[-1]!r})"
+            )
+        return url.rstrip("/")
+
+    @field_validator("temporal_grpc_values_path")
+    @classmethod
+    def _relative_temporal_grpc_path(cls, path: str) -> str:
+        """A path inside the clone: relative, no `..`, a .yaml/.yml file."""
+        if not path:
+            return path
+        parts = path.split("/")
+        if path.startswith("/") or "\\" in path or any(part in ("", ".", "..") for part in parts):
+            raise ValueError(
+                f"temporal_grpc_values_path {path!r} must be a relative path inside the repo "
+                "(no leading `/`, no `.`/`..`, no empty segment)"
+            )
+        if not path.endswith((".yaml", ".yml")):
+            raise ValueError(f"temporal_grpc_values_path {path!r} must name a .yaml or .yml values file")
+        return path
+
+    @model_validator(mode="after")
+    def _temporal_grpc_both_or_neither(self) -> ClusterLifecycleActivitySettings:
+        if bool(self.temporal_grpc_values_repo_url) != bool(self.temporal_grpc_values_path):
+            raise ValueError(
+                "temporal_grpc_values_repo_url and temporal_grpc_values_path are set together or not at "
+                "all: one without the other names no file"
+            )
+        return self
+
+    @property
+    def temporal_grpc_configured(self) -> bool:
+        return bool(self.temporal_grpc_values_repo_url)
+
+    @property
+    def temporal_grpc_token(self) -> str:
+        """The token redbull-platform is pushed with: TEMPORAL_GRPC_GIT_TOKEN, else REDBULL_GIT_TOKEN."""
+        return self.temporal_grpc_git_token or self.redbull_git_token
+
     @field_validator("headroom_buffer_percent")
     @classmethod
     def _buffer(cls, value: int) -> int:

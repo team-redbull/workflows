@@ -56,6 +56,9 @@ os.environ.update(
         "SHORTCUTS_API_TOKEN": "test-shorts-token",
         "SHORTCUT_OWNER": "redbull-workflows",
         "CLUSTER_CONSOLE_URL_TEMPLATE": "https://console-openshift-console.apps.{cluster}.test",
+        # --- allocate-/release-segment: the temporal-grpc Route's ipWhitelist ---
+        "TEMPORAL_GRPC_VALUES_REPO_URL": "https://git.test/redbull/redbull-platform.git",
+        "TEMPORAL_GRPC_VALUES_PATH": "gitops/services/temporal-grpc-route/values.yaml",
         # --- add-server-to-mce: server-scan + BMC credentials ---
         # Names this worker's queue; one deployment serves one MCE.
         "MCE_CLUSTER": "ocp4-mce-test",

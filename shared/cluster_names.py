@@ -147,6 +147,21 @@ def parse_kv_cluster(name: str) -> ParsedClusterName:
     return _parse_zoned(name, KV_FLAVOR)
 
 
+KV_NAME_MARKER = f"-{KV_FLAVOR}-"
+
+
+def runs_remote_workers(name: str) -> bool:
+    """True when the cluster's name holds `-kv-` (`ocp4-prod-kv-five-az1-a`, `ocp-prep-kv-bat-yam`).
+
+    Such a cluster runs remote workers that dial the hub's Temporal through the
+    temporal-grpc Route, so provision-cluster has allocate-segment add its
+    segment to the Route's ipWhitelist. A substring test on purpose, not
+    parse_kv_cluster: the operator (2026-12-23) asked for every name that
+    contains `-kv-`, convention-shaped or not.
+    """
+    return KV_NAME_MARKER in name
+
+
 def parse_seed(name: str) -> ParsedClusterName:
     """A seed's name (and its day1 folder's), `ocp4-<lifecycle>-seed-<site>-<zone>-<id>`; ClusterNameError otherwise."""
     return _parse_zoned(name, SEED_FLAVOR)

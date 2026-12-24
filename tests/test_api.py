@@ -11,6 +11,8 @@ never runs that module's lifespan, which would try to connect to Temporal.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -310,6 +312,24 @@ def test_allocate_rejects_unknown_fields(make_client):
         _FakeClient(expected_queue=ALLOCATE_SEGMENT_WORKFLOW_QUEUE)
     ).post(_ALLOCATE, json={**_ALLOCATE_BODY, "branch": "x"})
     assert response.status_code == 422
+
+
+def test_allocate_takes_the_whitelist_flag_but_swagger_does_not_show_it(make_client):
+    """The operator, 2026-12-23: provision-cluster sets it from the name (`-kv-`);
+    a person allocating by hand for a cluster not provisioned by that flow may
+    still send it, but Swagger offers it to no one."""
+    fake = _FakeClient(expected_queue=ALLOCATE_SEGMENT_WORKFLOW_QUEUE)
+    client = make_client(fake)
+    assert client.post(_ALLOCATE, json=_ALLOCATE_BODY).status_code == 202
+    assert client.post(
+        _ALLOCATE, json={**_ALLOCATE_BODY, "cluster": "ocp4-prep-b", "temporal_grpc_whitelist": True}
+    ).status_code == 202
+    assert [args.input.temporal_grpc_whitelist for args in fake.args] == [False, True]
+
+    spec = client.get("/openapi.json").json()
+    assert "temporal_grpc_whitelist" not in json.dumps(spec)
+    # The rest of the body is still there.
+    assert {"cluster", "site", "type"} <= set(spec["components"]["schemas"]["AllocateSegmentRequest"]["properties"])
 
 
 def test_allocate_dedups_whatever_the_site(make_client):

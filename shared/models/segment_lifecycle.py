@@ -121,12 +121,24 @@ class AllocateSegmentInput(BaseModel):
     provision-cluster owns the cluster file, allocate-segment allocates and
     verifies only. The field stays, ignored, so history recorded before still
     decodes; the router refuses it with a 422 that says so.
+
+    `temporal_grpc_whitelist` (the operator, 2026-12-22): true = the cluster
+    will run a remote activity worker (server-lifecycle-worker) that dials the
+    hub's Temporal through the temporal-grpc Route, so once the allocation is
+    verified the run adds the segment to that Route's `ipWhitelist` in git.
+    False by default: a hosted cluster that runs no worker must never reach a
+    Temporal with no authentication of its own. A run recorded before the
+    field decodes as False and replays as it ran. provision-cluster sets it
+    for a cluster whose name holds `-kv-` (2026-12-23); the HTTP body still
+    takes it, for a cluster not provisioned by that flow, but Swagger does
+    not show it (AllocateSegmentRequest).
     """
 
     cluster: str = Field(min_length=1)
     type: SegmentType = SegmentType.HC
     site: str | None = Field(default=None, min_length=1)
     values_branch: str | None = Field(default=None, min_length=1)
+    temporal_grpc_whitelist: bool = False
 
 
 class AllocateSegmentRunArgs(BaseModel):
@@ -203,6 +215,34 @@ class DhcpValues(BaseModel):
     exclusions: list[DhcpExclusion] = Field(default_factory=list)
 
 
+class TemporalGrpcWhitelistRequest(BaseModel):
+    """Input to add_temporal_grpc_whitelist_entry and
+    remove_temporal_grpc_whitelist_entry (the cluster-lifecycle limb, which
+    holds the git token): which segment, for which cluster. `cluster` is
+    written as the entry's `# comment` on add, so a person reading the file
+    sees whose network each line is; a removal matches on the CIDR alone."""
+
+    cidr: str = Field(min_length=1)
+    cluster: str = Field(min_length=1)
+
+
+class TemporalGrpcWhitelistChange(BaseModel):
+    """What an add or a remove did to the temporal-grpc-route values file.
+
+    `configured=False` (every other field empty, nothing done) is a removal on
+    a worker with no TEMPORAL_GRPC_VALUES_* keys: nothing to remove from. An add
+    in that state is TemporalGrpcWhitelistNotConfiguredError instead.
+    `present` is whether the file lists the CIDR now; `changed=False` means it
+    already said so and nothing was pushed."""
+
+    configured: bool
+    present: bool = False
+    changed: bool = False
+    path: str | None = None
+    branch: str | None = None
+    commit_sha: str | None = None
+
+
 class AllocateSegmentResult(BaseModel):
     """What the run did: the segment the Segments Manager holds for the cluster,
     verified by read-back. Nothing about git: provision-cluster records the
@@ -210,7 +250,10 @@ class AllocateSegmentResult(BaseModel):
     `commit_sha` and `values_updated` fields went with that, 2026-11-11; a
     result recorded before still decodes, extras ignored). The DHCP scope is
     NOT part of this result either: it appears only after a human merges the
-    cluster file to main (Argo CD reads main only), outside this run."""
+    cluster file to main (Argo CD reads main only), outside this run.
+
+    `temporal_grpc_whitelist` is None unless the input asked for it; then it
+    says what the add did in redbull-platform (pushed, or already listed)."""
 
     cluster: str
     site: str
@@ -218,6 +261,7 @@ class AllocateSegmentResult(BaseModel):
     vlan_id: int
     segment: str
     epg_name: str
+    temporal_grpc_whitelist: TemporalGrpcWhitelistChange | None = None
 
 
 # --- release-segment --------------------------------------------------------
@@ -269,7 +313,12 @@ class ReleaseSegmentResult(BaseModel):
     `dhcp_scope_removed=True` means the safety net fired: the scope was still
     there when the run looked, and the run deleted it. Normally False — the
     Argo CD cascade (Application -> Request CR -> provider-http DELETE) has
-    already removed it by the time the run starts."""
+    already removed it by the time the run starts.
+
+    `temporal_grpc_whitelist` says what the removal of the segment from the
+    temporal-grpc Route's `ipWhitelist` did (usually `present=False,
+    changed=False`: the cluster never asked for it). None when nothing was
+    allocated, or for a run recorded before the step existed."""
 
     cluster: str
     type: SegmentType
@@ -278,6 +327,7 @@ class ReleaseSegmentResult(BaseModel):
     vlan_id: int | None
     site: str | None
     dhcp_scope_removed: bool
+    temporal_grpc_whitelist: TemporalGrpcWhitelistChange | None = None
 
 
 class ClusterAllocationLookupRequest(BaseModel):

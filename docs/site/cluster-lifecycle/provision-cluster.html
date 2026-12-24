@@ -119,6 +119,12 @@
           <code>AllocateSegmentFailedError</code> carrying the child's own type and message (<code>UnknownSite</code>,
           <code>SegmentPoolExhaustedError</code>, …). The child is never cut off by the parent closing — it verifies
           by read-back, and must finish.</p>
+          <p>When the cluster's name holds <code>-kv-</code> (<code>ocp4-prep-kv-bat-yam-az1-a</code>,
+          <code>ocp-prep-kv-bat-yam</code>) the child is started with <code>temporal_grpc_whitelist: true</code> and,
+          once the allocation verifies, adds the segment to the temporal-grpc Route's <code>ipWhitelist</code> in
+          redbull-platform: a KV cluster runs remote workers that must reach the hub's Temporal. The name alone
+          decides; there is no knob on this API. The merge request's description says so, and the result carries
+          it as <code>temporal_grpc_whitelist</code>. release-segment takes the entry out again.</p>
           <p class="note">The segment-lifecycle limb holds the Segments Manager token; this limb never does. That is why
           the allocation is a child and not an activity here.</p>
         </div>
@@ -334,7 +340,9 @@ mcConfigMap:
           DNS-1123 label of at most 24 characters (so <code>hcp-&lt;name&gt;-openshift-&lt;name&gt;</code> fits a
           label). <code>mce</code>: the MCE <em>folder</em> name under <code>sites/&lt;site&gt;/mces/</code>,
           verbatim. The day2 sig repos are not the request's: they are the worker's <code>DAY2_SIGS</code>, and
-          a <code>day2.copy_to_sigs</code> key in the file fails the run. The body, <code>Content-Type: application/yaml</code>, must be non-empty, at most 256 KiB,
+          a <code>day2.copy_to_sigs</code> key in the file fails the run. A <code>cluster</code> holding
+          <code>-kv-</code> also has its segment join the temporal-grpc Route's allow-list (step 2).
+          The body, <code>Content-Type: application/yaml</code>, must be non-empty, at most 256 KiB,
           UTF-8 and ONE YAML mapping; everything else about it is judged in the run, where a rejected file is a
           FAILED run naming every reason — never a 4xx here.</p>
           <pre><span class="c">// request</span>

@@ -20,6 +20,11 @@ Shape of the run:
                               folder's site and the child verifies it by
                               read-back. A child already running is a named
                               failure; a child's failure carries its type.
+                              When the cluster's name holds `-kv-` the child
+                              is started with temporal_grpc_whitelist and also
+                              adds the segment to the temporal-grpc Route's
+                              ipWhitelist in redbull-platform (decided from
+                              the name alone; no API knob).
   3. publishing-cluster-file — the person's text plus the allocation block
                               (vlanId, dhcp_values with the type's exclusion
                               policy), pushed to `provision-cluster/<cluster>`
@@ -83,7 +88,7 @@ from temporalio.exceptions import ActivityError, ApplicationError, ChildWorkflow
 from temporalio.workflow import ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
-    from shared.cluster_names import provision_cluster_branch
+    from shared.cluster_names import provision_cluster_branch, runs_remote_workers
     from shared.consts import ALLOCATE_SEGMENT_WORKFLOW_QUEUE, CLUSTER_LIFECYCLE_ACTIVITY_QUEUE
     from shared.exceptions import (
         AllocateSegmentAlreadyRunningError,
@@ -172,12 +177,20 @@ def merge_request_description(
     target: ClusterTarget, allocation: AllocateSegmentResult, published: ClusterFileRef, workflow_id: str
 ) -> str:
     """What a reviewer reads before merging: what was written, and what follows the merge."""
+    whitelist = allocation.temporal_grpc_whitelist
+    whitelist_line = (
+        f"- temporal-grpc ipWhitelist: `{allocation.segment}` listed in `{whitelist.path}` on "
+        f"`{whitelist.branch}` ({f'commit `{whitelist.commit_sha}`' if whitelist.changed else 'already there'})\n"
+        if whitelist is not None
+        else ""
+    )
     return (
         f"provision-cluster run `{workflow_id}` adds `{published.relative_path}`.\n\n"
         f"- site: `{target.site}` · MCE folder: `{target.mce_dir}` · clusterName: `{target.cluster_name}`\n"
         f"- mastertag: `{target.mastertag}` · MachineConfigs: {', '.join(f'`{n}`' for n in target.config_names) or 'none'}\n"
         f"- segment: `{allocation.segment}` · vlan `{allocation.vlan_id}` · EPG `{allocation.epg_name}` "
         f"(verified in the Segments Manager)\n"
+        f"{whitelist_line}"
         f"- day2 sigs: {', '.join(f'`{s}`' for s in target.day2_sigs) or 'none'}\n\n"
         "The branch's CI pipeline renders the MachineConfigs into this file in its own commit "
         "(`CI: Update mcConfigMap from mc-files [skip ci]`): merge only once the pipeline is green "
@@ -343,10 +356,15 @@ class ProvisionClusterWorkflow:
             merged_sha=merged.merged_sha,
             day2=registrations,
             shortcut=shortcut,
+            temporal_grpc_whitelist=allocation.temporal_grpc_whitelist,
         )
 
     async def _allocate(self, cluster: str, site: str) -> AllocateSegmentResult:
         """allocate-segment as an awaited child, on its own id and queue.
+
+        A cluster whose name holds `-kv-` runs remote workers, so the child is
+        asked to add its segment to the temporal-grpc Route's ipWhitelist too
+        (runs_remote_workers; pure, so replay-safe).
 
         ABANDON on parent close: the child verifies an allocation by read-back
         and must never be cut off between the allocate and the verify; a
@@ -358,7 +376,12 @@ class ProvisionClusterWorkflow:
         try:
             return await workflow.execute_child_workflow(
                 AllocateSegmentWorkflow.run,
-                AllocateSegmentRunArgs(input=AllocateSegmentInput(cluster=cluster, site=site, type=SegmentType.HC)),
+                AllocateSegmentRunArgs(
+                    input=AllocateSegmentInput(
+                        cluster=cluster, site=site, type=SegmentType.HC,
+                        temporal_grpc_whitelist=runs_remote_workers(cluster),
+                    )
+                ),
                 id=child_id,
                 task_queue=ALLOCATE_SEGMENT_WORKFLOW_QUEUE,
                 parent_close_policy=ParentClosePolicy.ABANDON,

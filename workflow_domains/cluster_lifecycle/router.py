@@ -151,7 +151,8 @@ async def start_provision_cluster(
     out" shows the slim shape to edit). `cluster` and `mce` are query
     parameters. The run reads day1 main for the MCE folder, judges the file
     against the value layers, allocates a segment (allocate-segment, as a
-    child), pushes the file with the allocation block to
+    child — which, for a cluster whose name holds `-kv-`, also adds it to the
+    temporal-grpc Route's ipWhitelist), pushes the file with the allocation block to
     `provision-cluster/<cluster>`, opens the merge request and WAITS for a
     person to merge it — no deadline — then registers the cluster in the day2
     sig repos the value layers list, and completes. A rejected file, an

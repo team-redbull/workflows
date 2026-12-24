@@ -21,7 +21,11 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from shared import exceptions
-from shared.consts import RELEASE_SEGMENT_WORKFLOW_QUEUE, SEGMENT_LIFECYCLE_ACTIVITY_QUEUE
+from shared.consts import (
+    CLUSTER_LIFECYCLE_ACTIVITY_QUEUE,
+    RELEASE_SEGMENT_WORKFLOW_QUEUE,
+    SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
+)
 from shared.exceptions import (
     AmbiguousAllocationError,
     DhcpApiAuthError,
@@ -30,6 +34,7 @@ from shared.exceptions import (
     SegmentNotFoundError,
     SegmentsManagerAuthError,
     SegmentValidationError,
+    TemporalGrpcWhitelistFileError,
 )
 from shared.models.segment_lifecycle import (
     ClusterAllocationLookup,
@@ -40,6 +45,8 @@ from shared.models.segment_lifecycle import (
     ReleaseSegmentRunArgs,
     SegmentEntry,
     SegmentType,
+    TemporalGrpcWhitelistChange,
+    TemporalGrpcWhitelistRequest,
 )
 from workflow_domains.segment_lifecycle.release_segment import (
     ReleaseSegmentWorkflow,
@@ -51,6 +58,9 @@ SITE = "site1"
 SEGMENT = "10.20.90.0/24"
 NETWORK = "10.20.90.0"  # the mask-stripped address the DHCP API is keyed by
 VLAN_ID = 23
+WHITELIST_PATH = "gitops/services/temporal-grpc-route/values.yaml"
+_CLUSTER_LIFECYCLE_ACTIVITIES = {"remove_temporal_grpc_whitelist_entry"}
+NOT_LISTED = TemporalGrpcWhitelistChange(configured=True, present=False, changed=False, path=WHITELIST_PATH, branch="main")
 
 HC_INPUT = ReleaseSegmentInput(cluster=CLUSTER)  # type defaults to HC
 
@@ -78,6 +88,8 @@ def make_mock_activities(
     release_error: Exception | None = None,
     release_fail_times: int = 0,
     post_release_overrides: dict | None = None,
+    whitelist_listed: bool = False,
+    whitelist_error: Exception | None = None,
 ):
     """Build the full mock activity set + a call recorder.
 
@@ -85,6 +97,9 @@ def make_mock_activities(
     a surviving scope that the delete removes (found, then gone).
     get_segment returns the pre-release read first, the post-release read
     after that; the *_overrides distort either one.
+    whitelist_listed: the temporal-grpc ipWhitelist holds the segment, so the
+    removal (on the cluster-lifecycle queue) pushes; `sequence` records the
+    order of the removal, the DHCP read and the release.
     """
     calls: dict[str, list] = {
         name: []
@@ -94,6 +109,8 @@ def make_mock_activities(
             "delete_dhcp_scope",
             "get_segment",
             "release_segment",
+            "remove_temporal_grpc_whitelist_entry",
+            "sequence",
         )
     }
     scope_answers = list(scope_found)
@@ -116,6 +133,7 @@ def make_mock_activities(
     @activity.defn
     async def get_dhcp_scope(network: str) -> DhcpScopeState:
         calls["get_dhcp_scope"].append(network)
+        calls["sequence"].append("get_dhcp_scope")
         if scope_get_error is not None:
             raise scope_get_error
         if scope_failures_left[0] > 0:
@@ -142,11 +160,23 @@ def make_mock_activities(
     @activity.defn
     async def release_segment(segment: str) -> None:
         calls["release_segment"].append(segment)
+        calls["sequence"].append("release_segment")
         if release_error is not None:
             raise release_error
         if release_failures_left[0] > 0:
             release_failures_left[0] -= 1
             raise RuntimeError("simulated transient Segments Manager outage")
+
+    @activity.defn
+    async def remove_temporal_grpc_whitelist_entry(request: TemporalGrpcWhitelistRequest) -> TemporalGrpcWhitelistChange:
+        calls["remove_temporal_grpc_whitelist_entry"].append(request)
+        calls["sequence"].append("remove_temporal_grpc_whitelist_entry")
+        if whitelist_error is not None:
+            raise whitelist_error
+        return TemporalGrpcWhitelistChange(
+            configured=True, present=False, changed=whitelist_listed, path=WHITELIST_PATH, branch="main",
+            commit_sha="c0ffee" if whitelist_listed else None,
+        )
 
     return calls, [
         find_cluster_allocation,
@@ -154,6 +184,7 @@ def make_mock_activities(
         delete_dhcp_scope,
         get_segment,
         release_segment,
+        remove_temporal_grpc_whitelist_entry,
     ]
 
 
@@ -173,16 +204,25 @@ class _Harness:
             task_queue=RELEASE_SEGMENT_WORKFLOW_QUEUE,
             workflows=[ReleaseSegmentWorkflow],
         )
+        # The whitelist removal runs on the cluster-lifecycle limb (the git token).
+        on_cluster_lifecycle = [fn for fn in self._mock_activities if fn.__name__ in _CLUSTER_LIFECYCLE_ACTIVITIES]
         self._activity_worker = Worker(
             client,
             task_queue=SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
-            activities=self._mock_activities,
+            activities=[fn for fn in self._mock_activities if fn not in on_cluster_lifecycle],
+        )
+        self._cluster_lifecycle_worker = Worker(
+            client,
+            task_queue=CLUSTER_LIFECYCLE_ACTIVITY_QUEUE,
+            activities=on_cluster_lifecycle,
         )
         await self._workflow_worker.__aenter__()
         await self._activity_worker.__aenter__()
+        await self._cluster_lifecycle_worker.__aenter__()
         return client
 
     async def __aexit__(self, *exc_info):
+        await self._cluster_lifecycle_worker.__aexit__(*exc_info)
         await self._activity_worker.__aexit__(*exc_info)
         await self._workflow_worker.__aexit__(*exc_info)
         await self._env.shutdown()
@@ -233,12 +273,18 @@ async def test_surviving_scope_is_deleted_then_the_segment_released():
         vlan_id=VLAN_ID,
         site=SITE,
         dhcp_scope_removed=True,
+        temporal_grpc_whitelist=NOT_LISTED,
     )
     # The hook and the runs API consumers read this shape — pin it whole.
     assert set(ReleaseSegmentResult.model_fields) == {
         "cluster", "type", "released", "segment", "vlan_id", "site",
-        "dhcp_scope_removed",
+        "dhcp_scope_removed", "temporal_grpc_whitelist",
     }
+    # The allow-list entry goes first, whatever the cluster asked at allocation.
+    assert calls["remove_temporal_grpc_whitelist_entry"] == [
+        TemporalGrpcWhitelistRequest(cidr=SEGMENT, cluster=CLUSTER)
+    ]
+    assert calls["sequence"][0] == "remove_temporal_grpc_whitelist_entry"
     assert calls["find_cluster_allocation"] == [
         ClusterAllocationLookupRequest(cluster=CLUSTER, type=SegmentType.HC)
     ]
@@ -280,8 +326,50 @@ async def test_no_allocation_completes_as_a_no_op():
         dhcp_scope_removed=False,
     )
     assert len(calls["find_cluster_allocation"]) == 1
-    for name in ("get_dhcp_scope", "delete_dhcp_scope", "get_segment", "release_segment"):
+    for name in (
+        "get_dhcp_scope", "delete_dhcp_scope", "get_segment", "release_segment",
+        "remove_temporal_grpc_whitelist_entry",
+    ):
         assert calls[name] == [], name
+
+
+# --- the temporal-grpc allow-list ---------------------------------------------
+
+
+async def test_a_listed_segment_is_removed_before_it_returns_to_the_pool():
+    calls, mocks = make_mock_activities(scope_found=(False,), whitelist_listed=True)
+    async with _Harness(mocks) as client:
+        result = await _execute(client)
+
+    assert result.released is True
+    assert result.temporal_grpc_whitelist == TemporalGrpcWhitelistChange(
+        configured=True, present=False, changed=True, path=WHITELIST_PATH, branch="main", commit_sha="c0ffee"
+    )
+    assert calls["sequence"] == ["remove_temporal_grpc_whitelist_entry", "get_dhcp_scope", "release_segment"]
+
+
+async def test_a_whitelist_file_a_person_must_fix_stops_the_release():
+    """The segment must not go back to the pool while it may still be listed."""
+    calls, mocks = make_mock_activities(whitelist_error=TemporalGrpcWhitelistFileError("not a block list"))
+    assert await _expect_failure(mocks) == "TemporalGrpcWhitelistFileError"
+    assert calls["get_dhcp_scope"] == []
+    assert calls["release_segment"] == []
+
+
+async def test_a_worker_without_the_whitelist_keys_releases_as_before():
+    calls, mocks = make_mock_activities(scope_found=(False,))
+
+    @activity.defn
+    async def remove_temporal_grpc_whitelist_entry(request: TemporalGrpcWhitelistRequest) -> TemporalGrpcWhitelistChange:
+        return TemporalGrpcWhitelistChange(configured=False)
+
+    mocks = [fn for fn in mocks if fn.__name__ != "remove_temporal_grpc_whitelist_entry"]
+    async with _Harness([*mocks, remove_temporal_grpc_whitelist_entry]) as client:
+        result = await _execute(client)
+
+    assert result.released is True
+    assert result.temporal_grpc_whitelist == TemporalGrpcWhitelistChange(configured=False)
+    assert calls["release_segment"] == [SEGMENT]
 
 
 async def test_segment_already_available_is_not_released_again():
@@ -364,6 +452,7 @@ _CLASSIFIED_CASES = [
     ("SegmentNotFoundError", "get_segment"),
     ("DhcpApiAuthError", "delete_dhcp_scope"),
     ("DhcpScopeInvalidError", "get_dhcp_scope"),
+    ("TemporalGrpcWhitelistFileError", "remove_temporal_grpc_whitelist_entry"),
 ]
 
 _ERRORS = {
@@ -373,6 +462,7 @@ _ERRORS = {
     "SegmentNotFoundError": SegmentNotFoundError("gone"),
     "DhcpApiAuthError": DhcpApiAuthError("401"),
     "DhcpScopeInvalidError": DhcpScopeInvalidError("400 INVALID_SCOPE"),
+    "TemporalGrpcWhitelistFileError": TemporalGrpcWhitelistFileError("the last entry"),
 }
 
 _KNOB = {
@@ -381,6 +471,7 @@ _KNOB = {
     "get_segment": "get_segment_error",
     "delete_dhcp_scope": "delete_error",
     "get_dhcp_scope": "scope_get_error",
+    "remove_temporal_grpc_whitelist_entry": "whitelist_error",
 }
 
 

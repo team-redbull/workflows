@@ -208,6 +208,31 @@
         </div>
       </div>
 
+      <!-- 1b -->
+      <div class="step">
+        <div class="marker">1b</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>remove_temporal_grpc_whitelist_entry</h3>
+            <span class="phase">phase <b>removing-temporal-grpc-whitelist</b></span>
+          </div>
+          <p>On the <b>cluster-lifecycle</b> queue (that worker holds the GitLab token): every line of the
+          temporal-grpc Route's <code>ipWhitelist</code> equal to the segment's network is removed from the values
+          file in redbull-platform and pushed to its default branch. allocate-segment put it there when the cluster
+          asked (<code>temporal_grpc_whitelist</code>); usually it isn't listed, and nothing is pushed. It runs on
+          <em>every</em> release, because the flag is not remembered anywhere else, and <b>before</b> the segment
+          goes back to the pool: the next cluster given the segment must not inherit Temporal access.</p>
+          <div class="calls">
+            <div class="call"><span class="verb">GIT</span><span class="path">clone + push redbull-platform <em>· default branch · only when listed</em></span></div>
+          </div>
+          <p class="note">Refused (<code>TemporalGrpcWhitelistFileError</code>, nothing released) when the file is
+          not of a shape the run edits, or when the segment is the list's last entry: an empty allow-list admits
+          every source. A worker with no <code>TEMPORAL_GRPC_VALUES_*</code> keys answers
+          <code>configured: false</code> and the release goes on. A run recorded before this step replays without
+          it (patch <code>release-segment-temporal-grpc-whitelist</code>).</p>
+        </div>
+      </div>
+
       <!-- 2 -->
       <div class="step">
         <div class="marker">2</div>
@@ -277,8 +302,9 @@
             <span class="phase">phase <b>completed</b></span>
           </div>
           <p>The result names the segment, VLAN and site given back, and whether this run had to delete the DHCP
-          scope itself (<code>dhcp_scope_removed</code> — normally <code>false</code>). There is no git step:
-          deleting the cluster's file <em>was</em> the decommission.</p>
+          scope itself (<code>dhcp_scope_removed</code> — normally <code>false</code>), and
+          <code>temporal_grpc_whitelist</code>: what step 1b did (<code>changed: true</code> when it pushed a
+          removal). The cluster file gets no git step: deleting it <em>was</em> the decommission.</p>
         </div>
       </div>
 
@@ -417,13 +443,16 @@
           <li><code>AllocationOwnerMismatchError</code> — the segment now belongs to another cluster; nothing released</li>
           <li><code>ReleaseNotConfirmedError</code> — the read-back is not Available with no owner and no type</li>
           <li><code>SegmentsManagerAuthError</code> · <code>SegmentValidationError</code> · <code>SegmentNotFoundError</code></li>
+          <li><code>TemporalGrpcWhitelistFileError</code> — the temporal-grpc values file is not of a shape the run
+          edits, or the removal would empty the allow-list; nothing released</li>
         </ul>
       </div>
       <div class="panel">
         <h3>Transient by classification</h3>
         <p style="font-size:var(--fs-14);color:var(--ink-2)"><code>DhcpApiError</code> and
-        <code>SegmentsManagerError</code> — an unreachable service, a 5xx, a lost release race. They retry
-        forever.</p>
+        <code>SegmentsManagerError</code> — an unreachable service, a 5xx, a lost release race.
+        <code>ValuesRepoGitError</code> — redbull-platform unreachable, or a push the branch moved under. They
+        retry forever.</p>
         <h3 style="margin-top:6px">A DHCP API outage holds the release back</h3>
         <p style="font-size:var(--fs-14);color:var(--ink-2)">The scope goes before the pool, so while the DHCP API
         is down — or answers 503 because no DHCP server is configured behind it — the run sits RUNNING in
@@ -458,6 +487,7 @@
         <tbody>
           <tr><td class="k">pending</td><td class="muted">Run accepted, type not yet checked</td><td class="muted">instant</td></tr>
           <tr><td class="k">locating-allocation</td><td class="muted">Finding the cluster's segment in the Segments Manager</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">removing-temporal-grpc-whitelist</td><td class="muted">Taking the segment out of the temporal-grpc Route's <code>ipWhitelist</code> (clone; a push only when listed)</td><td class="muted">seconds</td></tr>
           <tr><td class="k">removing-dhcp-scope</td><td class="muted">Checking for a surviving scope, deleting it if needed</td><td class="muted">seconds; longer if a delete runs</td></tr>
           <tr><td class="k">releasing-segment</td><td class="muted">Re-reading the owner, then releasing</td><td class="muted">seconds</td></tr>
           <tr><td class="k">verifying-release</td><td class="muted">Reading the released segment back</td><td class="muted">seconds</td></tr>
@@ -474,6 +504,8 @@
           <tr><td class="k">DHCP_API_URL</td><td class="muted">segment-lifecycle-config</td><td class="muted">Where the DHCP scope API is. Its scope GETs are anonymous.</td></tr>
           <tr><td class="k">DHCP_API_TOKEN</td><td class="muted">Secret (dhcp-api-token)</td><td class="muted">Bearer token for the scope DELETE — a copy of the DHCP API's own token; rotate both together.</td></tr>
           <tr><td class="k">SEGMENTS_MANAGER_URL · SEGMENTS_MANAGER_API_TOKEN</td><td class="muted">workflows-orchestrator-config / Secret</td><td class="muted">Shared with the rest of the domain.</td></tr>
+          <tr><td class="k">TEMPORAL_GRPC_VALUES_REPO_URL · TEMPORAL_GRPC_VALUES_PATH</td><td class="muted">cluster-lifecycle-config</td><td class="muted">redbull-platform (https) and the temporal-grpc-route values file in it — step 1b's file. Both empty = not configured: the step does nothing.</td></tr>
+          <tr><td class="k">TEMPORAL_GRPC_GIT_TOKEN</td><td class="muted">Secret (optional)</td><td class="muted">The push token; empty = <code>REDBULL_GIT_TOKEN</code>.</td></tr>
         </tbody>
       </table>
     </div>

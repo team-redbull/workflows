@@ -10,7 +10,9 @@ it also answers other domains' questions about day1 (list_day1_clusters) and giv
 a zone's KV clusters with the placement buffer (list_kv_clusters); and because it holds the day2
 token, it reads the block sig and writes the redbull sig for allocate-pflex-segment
 (read_csi_folder, inspect_nncp_target, publish_nncp_values) and release-pflex-segment
-(inspect_csi_removal, remove_nncp_folders).
+(inspect_csi_removal, remove_nncp_folders); and it edits the temporal-grpc Route's
+ipWhitelist in redbull-platform for allocate-segment and release-segment
+(add_temporal_grpc_whitelist_entry, remove_temporal_grpc_whitelist_entry).
 
 Connects with the Pydantic data converter so that Pydantic models serialize
 correctly across the workflow boundary.
@@ -25,6 +27,7 @@ from datetime import timedelta
 from temporalio.worker import Worker
 
 from activities.cluster_lifecycle.activities import (
+    add_temporal_grpc_whitelist_entry,
     ensure_cluster_shortcut,
     ensure_merge_request,
     get_merge_request_state,
@@ -38,6 +41,7 @@ from activities.cluster_lifecycle.activities import (
     read_csi_folder,
     register_cluster_in_day2_sig,
     remove_nncp_folders,
+    remove_temporal_grpc_whitelist_entry,
 )
 from shared.consts import CLUSTER_LIFECYCLE_ACTIVITY_QUEUE
 from shared.logging_config import configure_logging
@@ -74,6 +78,10 @@ async def main() -> None:
             # release-pflex-segment (segment-lifecycle domain): the same sigs, the same token.
             inspect_csi_removal,
             remove_nncp_folders,
+            # allocate-segment / release-segment (segment-lifecycle domain): the
+            # temporal-grpc Route's ipWhitelist in redbull-platform.
+            add_temporal_grpc_whitelist_entry,
+            remove_temporal_grpc_whitelist_entry,
         ],
         # A clone or a push in flight gets this long to finish after shutdown
         # starts; a cut push is re-done from a fresh clone by Temporal's retry.

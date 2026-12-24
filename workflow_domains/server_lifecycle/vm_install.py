@@ -15,8 +15,12 @@ what an InfraEnv is FOR is stated by the labels its Agents receive — the same
 three the bare-metal pool draw is built from, plus the zone. So the flavor,
 the vCPU count and the zone come from the labels, each judged by the rule the
 name's parser applies to that part (shared/infraenv_names.py — one copy of
-each rule), and the site and the lifecycle from the MCE's name, as create-vm's
-route takes them. The InfraEnv's own name need not follow the convention.
+each rule), and the site from the MCE's name (the seeds' lifecycle is always
+prod, `placement.KV_CLUSTER_LIFECYCLE`, whatever the MCE's), as create-vm's
+route takes them. The InfraEnv's own name need not follow the convention. An
+MCE named BEFORE the convention, `ocp4-mce-<site>[-prep]`, says its site through
+shared/legacy_mce_names.py — behind the caller's patch, `legacy_mce` (the
+operator, 2026-12-23; deleted with those MCEs).
 
 REPLAY. Nothing here is carried in the run's input: it is recomputed, from an
 activity result (the labels) and the run's input (the MCE), both recorded, so
@@ -39,6 +43,7 @@ from temporalio import workflow
 
 with workflow.unsafe.imports_passed_through():
     from shared.cluster_names import MceNameError, parse_mce_cluster
+    from shared.legacy_mce_names import parse_legacy_mce_cluster
     from shared.infraenv_names import (
         InfraEnvKind,
         flavor_problem,
@@ -50,6 +55,7 @@ with workflow.unsafe.imports_passed_through():
         zone_problem,
     )
     from shared.models.vm_lifecycle import CreateVmInput
+    from workflow_domains.vm_lifecycle.placement import KV_CLUSTER_LIFECYCLE
     from shared.upgrade_layout import ZONE_LABEL
 
 # The InfraEnv's agentLabels that state what its hosts are (the convention's §4.a).
@@ -100,9 +106,15 @@ def _label(agent_labels: Mapping[str, str], key: str, problems: list[str], judge
 
 
 def derive(
-    agent_labels: Mapping[str, str], *, mce_cluster: str, infra_env: str, namespace: str
+    agent_labels: Mapping[str, str], *, mce_cluster: str, infra_env: str, namespace: str,
+    legacy_mce: bool = False,
 ) -> VmRequest:
-    """The create-vm input a KubeVirt InfraEnv's labels and its MCE's name state — every problem at once."""
+    """The create-vm input a KubeVirt InfraEnv's labels and its MCE's name state — every problem at once.
+
+    `legacy_mce` lets an MCE named before the convention, `ocp4-mce-<site>[-prep]`
+    (shared/legacy_mce_names.py), say its site too; the caller sets it only behind
+    its patch (a run recorded before refused such an MCE, and must keep refusing it).
+    The label is still cross-checked against that site."""
     label_problems: list[str] = []
     flavor = _label(agent_labels, FLAVOR_LABEL, label_problems, flavor_problem)
     size = _label(agent_labels, SIZE_LABEL, label_problems, kubevirt_size_problem)
@@ -110,13 +122,13 @@ def derive(
     site = _label(agent_labels, SITE_LABEL, label_problems)
 
     mce_problem: str | None = None
-    lifecycle: str | None = None
     try:
         mce = parse_mce_cluster(mce_cluster)
     except MceNameError as err:
-        mce_problem = str(err)
-    else:
-        lifecycle = mce.lifecycle
+        mce = parse_legacy_mce_cluster(mce_cluster) if legacy_mce else None
+        if mce is None:
+            mce_problem = str(err)
+    if mce is not None:
         if site is not None and site != mce.site:
             label_problems.append(
                 f"{SITE_LABEL}={site!r} is not its MCE's site ({mce.site!r}, from {mce_cluster}): "
@@ -142,6 +154,6 @@ def derive(
             zone=zone,
             cpu=cpu,
             memory_gib=vm_memory_gib(cpu),
-            lifecycle=lifecycle,
+            lifecycle=KV_CLUSTER_LIFECYCLE,
         )
     )

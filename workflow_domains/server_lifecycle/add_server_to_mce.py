@@ -250,6 +250,7 @@ from temporalio.workflow import ActivityCancellationType, ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
     from shared.cluster_names import canonical_mce_cluster
+    from shared.legacy_mce_names import parse_legacy_mce_cluster
     from shared.infraenv_names import CREATED_BY_LABEL, KV_CLUSTER_LABEL, zone_problem
     from shared.bmc_address import (
         BMC_VENDORS,
@@ -595,6 +596,13 @@ _ROLLBACK_KEEPS_FINALIZER_PATCH = "add-server-rollback-keeps-finalizer"
 # marker for it. A run recorded before, on such an InfraEnv, draws from
 # server-scan as it did (and fails there: a VM has one NIC).
 _CREATES_VM_PATCH = "add-server-creates-vm"
+# Gates a VM on an MCE named BEFORE the convention, `ocp4-mce-<site>[-prep]`
+# (the operator, 2026-12-23; shared/legacy_mce_names.py): its site is read from
+# that shape. Asked LAZILY, only for a legacy-shaped name, so no other run records
+# a marker. A run recorded before refused such an MCE (MceNameNotConventionalError)
+# and replays that refusal: golden `vm-legacy-mce-refused-before-the-patch`.
+# Delete with the legacy MCEs.
+_LEGACY_MCE_VM_PATCH = "add-server-vm-legacy-mce"
 # Deleting the run's VM on its KV cluster: one attempt's budget. No bound on the
 # whole, a FAILED run's or a CANCELLED one's (the operator, 2026-11-30, "wait
 # forever"; the cancel rollback gave up after 10 min until then): an outage of
@@ -2264,8 +2272,12 @@ class AddServerToMceWorkflow:
                 "for a new VM. Nothing was allocated or created",
                 type=NamedServerOnKubevirtInfraEnvError.__name__,
             )
+        legacy_mce = parse_legacy_mce_cluster(mce_cluster) is not None and workflow.patched(
+            _LEGACY_MCE_VM_PATCH
+        )
         wanted = vm_install.derive(
-            agent_labels, mce_cluster=mce_cluster, infra_env=infra_env, namespace=namespace
+            agent_labels, mce_cluster=mce_cluster, infra_env=infra_env, namespace=namespace,
+            legacy_mce=legacy_mce,
         )
         if wanted.input is None:
             problems = [*wanted.label_problems, *([wanted.mce_problem] if wanted.mce_problem else [])]
@@ -2273,7 +2285,11 @@ class AddServerToMceWorkflow:
                 f"{where}, and no VM can be asked for: " + "; ".join(problems) + ". "
                 + (
                     "Fix its spec.agentLabels" if wanted.label_problems
-                    else "A VM's site and lifecycle are its MCE's, read from the MCE's name"
+                    else (
+                        "A VM's site is its MCE's, read from the MCE's name: "
+                        "`ocp4-<lifecycle>-mce-<site>-<id>`, or, for an MCE named before the "
+                        "convention, `ocp4-mce-<site>` / `ocp4-mce-<site>-prep`"
+                    )
                 )
                 + ". No VM was created",
                 type=(

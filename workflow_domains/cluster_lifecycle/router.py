@@ -24,7 +24,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from temporalio.client import Client
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from shared.cluster_names import HostedClusterNameError, MceNameError, hosted_cluster_stem, name_token
+from shared.cluster_names import (
+    HostedClusterNameError,
+    MceNameError,
+    canonical_mce_cluster,
+    hosted_cluster_stem,
+    name_token,
+)
 from shared.consts import PROVISION_CLUSTER_WORKFLOW_QUEUE
 from shared.models.cluster_lifecycle import ProvisionClusterInput, ProvisionClusterRunArgs
 from shared.workflow_ids import provision_cluster_workflow_id
@@ -49,7 +55,7 @@ owner:
   anaf: "unit-b"
   mador: "unit-c"
 
-mastertag: 4.22.8
+mastertag: 4.22.20
 
 nodepool:
 - infraEnvName: dell-r660-site4-128c-1024gb-5tb
@@ -60,7 +66,7 @@ nodepool:
   - name: nm-conf
   - name: worker-kubeletconfig-reserved
   - name: nic-ring-buffer
-  - name: workers-chrony-configuration
+  - name: worker-ntp-configuration
 """
 
 EXAMPLE_CLUSTER = "prep-e2e-site2-a"
@@ -131,7 +137,8 @@ async def start_provision_cluster(
         ...,
         min_length=1,
         description=(
-            "The MCE FOLDER the cluster goes in, exactly as named under day1's `sites/<site>/mces/` "
+            "The MCE FOLDER the cluster goes in, with or without its `ocp4-` prefix — `prep-mce-site2-a` "
+            "and `ocp4-prep-mce-site2-a` name the same folder under day1's `sites/<site>/mces/` "
             "(`ocp4-prep-mce-site2-a`, `ocp4-mce-site2`). The site is read from where the folder is."
         ),
         examples=[EXAMPLE_MCE],
@@ -161,7 +168,7 @@ async def start_provision_cluster(
     except HostedClusterNameError as err:
         raise _422(str(err)) from None
     try:
-        mce_folder = name_token(mce.strip(), "mce")
+        mce_folder = name_token(canonical_mce_cluster(mce), "mce")
     except MceNameError as err:
         raise _422(str(err)) from None
     text = parse_cluster_file(await request.body())

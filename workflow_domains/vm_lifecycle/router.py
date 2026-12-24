@@ -9,9 +9,12 @@ The request is the smallest thing that names the work — the MCE and the
 InfraEnv — and the edge derives what the run carries from their names (the
 platform naming convention): from the InfraEnv's, `<flavor>-kv<cpu>-<zone>`, the
 flavor, the VM's size and the zone; from the MCE's,
-`ocp4-<lifecycle>-mce-<site>-<id>`, the site and the lifecycle — an InfraEnv
-belongs to one MCE and carries no site of its own (CLAUDE.md §4: derived ONCE
-here, never on replay). A VM's name is drawn inside the run (by the worker in
+`ocp4-<lifecycle>-mce-<site>-<id>`, the site — an InfraEnv belongs to one MCE
+and carries no site of its own (CLAUDE.md §4: derived ONCE
+here, never on replay). An MCE named before the convention, `ocp4-mce-<site>`
+or `ocp4-mce-<site>-prep`, says its site too (shared/legacy_mce_names.py, until
+those MCEs are gone). The seeds are always prod, whatever the MCE's lifecycle
+(placement.KV_CLUSTER_LIFECYCLE). A VM's name is drawn inside the run (by the worker in
 the chosen KV cluster), so a run is a SLOT of its InfraEnv on its MCE
 (shared/workflow_ids.py), filled by workflow_domains/routers/slots.py exactly
 as add-server-to-mce's pool draws.
@@ -23,11 +26,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from temporalio.client import Client
 
-from shared.cluster_names import canonical_mce_cluster, parse_mce_cluster
+from shared.cluster_names import canonical_mce_cluster
 from shared.consts import CREATE_VM_WORKFLOW_QUEUE
 from shared.infraenv_names import VM_SERIAL_LENGTH, InfraEnvKind, parse_infraenv, vm_name
+from shared.legacy_mce_names import mce_site
 from shared.models.vm_lifecycle import CreateVmInput, CreateVmRunArgs
 from shared.workflow_ids import create_vm_slot_workflow_id
+from workflow_domains.vm_lifecycle.placement import KV_CLUSTER_LIFECYCLE
 from workflow_domains.routers.deps import get_temporal_client
 from workflow_domains.routers.models import SlotStart, StartWorkflowResponse
 from workflow_domains.routers.slots import count_statuses, fill_free_slots
@@ -60,8 +65,9 @@ class CreateVmRequest(BaseModel):
         description=(
             "The MCE whose InfraEnv the VM is for, with or without its `ocp4-` prefix — "
             "`prod-mce-five-a` and `ocp4-prod-mce-five-a` name the same cluster. Must be "
-            "named `ocp4-<lifecycle>-mce-<site>-<id>`: its site is the VM's, and its lifecycle picks "
-            "the seeds whose KV clusters may hold it."
+            "named `ocp4-<lifecycle>-mce-<site>-<id>` (or, for an MCE named before the convention, "
+            "`ocp4-mce-<site>` / `ocp4-mce-<site>-prep`): its site is the VM's. Whatever its lifecycle, "
+            "the VM goes on the PROD seeds' KV clusters (seeds and KV clusters are always prod)."
         ),
     )
     infra_env: str = Field(
@@ -94,7 +100,7 @@ class CreateVmRequest(BaseModel):
     @classmethod
     def _canonical_named_mce(cls, value: str) -> str:
         name = canonical_mce_cluster(value)
-        parse_mce_cluster(name)  # MceNameError is a ValueError: a 422 naming the shape
+        mce_site(name)  # MceNameError is a ValueError: a 422 naming both shapes
         return name
 
     @field_validator("infra_env")
@@ -120,19 +126,19 @@ class CreateVmRequest(BaseModel):
         where it fails the run."""
         parsed = parse_infraenv(self.infra_env)
         assert parsed.cpu is not None  # a KubeVirt InfraEnv always has its vCPUs
-        vm_name(parsed.flavor, parsed.cpu, parse_mce_cluster(self.mce_cluster).site, "0" * VM_SERIAL_LENGTH)
+        vm_name(parsed.flavor, parsed.cpu, mce_site(self.mce_cluster), "0" * VM_SERIAL_LENGTH)
         return self
 
     def run_input(self) -> CreateVmInput:
         """What ONE run carries: the request plus what the two names say — the flavor, zone and
-        size (the InfraEnv's), the site and lifecycle (the MCE's)."""
-        parsed, mce = parse_infraenv(self.infra_env), parse_mce_cluster(self.mce_cluster)
+        size (the InfraEnv's), the site (the MCE's), and the seeds' lifecycle — always prod."""
+        parsed = parse_infraenv(self.infra_env)
         assert parsed.cpu is not None and parsed.memory_gib is not None  # validated above
         assert parsed.zone is not None  # validated above: an unzoned KubeVirt InfraEnv is a 422
         return CreateVmInput(
             mce_cluster=self.mce_cluster, infra_env=self.infra_env, namespace=self.namespace,
-            flavor=parsed.flavor, site=mce.site, zone=parsed.zone,
-            cpu=parsed.cpu, memory_gib=parsed.memory_gib, lifecycle=mce.lifecycle,
+            flavor=parsed.flavor, site=mce_site(self.mce_cluster), zone=parsed.zone,
+            cpu=parsed.cpu, memory_gib=parsed.memory_gib, lifecycle=KV_CLUSTER_LIFECYCLE,
         )
 
 

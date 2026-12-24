@@ -64,7 +64,9 @@ shared/                      Contract layer — the API between brain and limbs
                                convention), vm_requests.py (a VM's size as the
                                scheduler counts it), upgrade_layout.py, day2_paths.py
                                (the day2 sig tree: a cluster's csi folder parsed, its
-                               nncp-pf path built)
+                               nncp-pf path built); legacy_mce_names.py is the ONE
+                               exception to "both sides": the pre-convention MCE shape,
+                               brain-only on purpose, deleted with those MCEs (§4)
   settings/<limb>.py         pydantic-settings BaseSettings (fail-fast typed config),
                                ONE module per worker + temporal.py; __init__ imports nothing
   logging_config.py          Shared worker logging setup
@@ -1135,7 +1137,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     `ocp4-prod-kv-five-az1-a`); `<id>` a letter given in creation order, flavors `mce`, `seed` and
     `kv` reserved. An InfraEnv is `<flavor>-mtl-<zone>` (bare metal) or `<flavor>-kv<cpu>-<zone>`
     (KubeVirt: `<cpu>` vCPUs), the zone `az<N>`, the flavor carrying its optional variant letter, and NO SITE: an
-    InfraEnv belongs to one MCE, so the run's SITE and LIFECYCLE come from the MCE's name. A VM is
+    InfraEnv belongs to one MCE, so the run's SITE comes from the MCE's name (its lifecycle does not
+    matter: seeds and KV clusters are always prod, 2026-12-19). A VM is
     `ocp-<flavor>-kv<cpu>-<site>-<serial>` (`ocp-c200-kv32-five-k7q2m9xd`; until 2026-11-25 the
     convention's `<its MAC, 12 hex>`, below — a divergence from the convention, still to be
     raised with its owner, not changed there): the zone is a label, never in the name. Its size LABEL is `redbull.io/size: kv<cpu>` (`kv32`), the
@@ -1160,10 +1163,17 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     never parses a name). VOCABULARY the operator insists on: "day1" names only the REPO; a seed
     cluster is a "seed", never an "mce"; a KubeVirt cluster is a "KV cluster"; in day1 the two
     kinds are `hc` and `kv`.
-  - **The zone's clusters are the FILES of its seeds' folders, of the MCE's LIFECYCLE**,
-    `sites/<site>/mces/ocp4-<lifecycle>-seed-<site>-<zone>-<id>/hostedClusters/` at day1 `main`
-    (a zone may have several seeds, `-a`, `-b`: their clusters are ordered together; a prod MCE's
-    VMs go on prod KV clusters only — the operator, 2026-11-22), read by the
+  - **The zone's clusters are the FILES of its PROD seeds' folders, whatever the MCE's lifecycle**,
+    `sites/<site>/mces/ocp4-prod-seed-<site>-<zone>-<id>/hostedClusters/` at day1 `main`
+    (a zone may have several seeds, `-a`, `-b`: their clusters are ordered together). SEEDS AND KV
+    CLUSTERS ARE ALWAYS PROD (the operator, 2026-12-19): a VM of a prep, test or dev MCE goes on the
+    prod KV clusters of its site and zone. This REVERSES 2026-11-22's "of the MCE's LIFECYCLE",
+    which sent a prep MCE's runs to `ocp4-prep-seed-<site>-<zone>-*` folders that do not exist
+    (`NoKvClusterError` on every one) — do not restore it. The value is ONE constant,
+    `workflow_domains/vm_lifecycle/placement.KV_CLUSTER_LIFECYCLE`, put in
+    `CreateVmInput.lifecycle` by create-vm's route and add-server-to-mce's KubeVirt branch
+    (`vm_install.derive`); the workflow and the limb did not change (a run recorded before still
+    sends its MCE's lifecycle), so no patch. The MCE's name must still parse, for its SITE. Read by the
     **cluster-lifecycle limb** (`list_kv_clusters`, §2: it holds the day1 token) through the `Day1`
     query library (`activities/day1_repo.py`: `Day1.kv_clusters(site, zone, lifecycle)`) on the
     snapshot of `main` cached by commit (§5), sorted by the name's `id` letter: OLDEST FIRST. The
@@ -1173,18 +1183,20 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     under a folder whose name parses as a seed's (`seed_of`) is `kv`; a file under any other folder
     there, an MCE's, is `hc` — never by name (day1 has `ocp4-test-kubevirt-site4` under an MCE, an
     ordinary `hc`) and never by `platform: kubevirt`. A file is USABLE only when day1 CONFIRMS it
-    for the zone: every NodePool labels its nodes `topology.kubernetes.io/zone` with the seed's zone,
-    the name is `ocp4-<lifecycle>-kv-<site>-<zone>-<id>` and its site, zone and lifecycle are the
-    seed folder's, and the seed is of this site (the convention's §4.b: the zone in the name, the
-    seed's and the NodePools' must agree) (`ClusterRecord.blocking` / `confirmed_zone`;
+    for the zone: the name is `ocp4-<lifecycle>-kv-<site>-<zone>-<id>` and its site, zone and
+    lifecycle are the seed folder's, and the seed is of this site (`ClusterRecord.blocking` /
+    `confirmed_zone`; the NodePools' `topology.kubernetes.io/zone` nodeLabels are NOT read — the
+    operator, 2026-12-20: the folder and the name already say the zone, nothing reads a KV Node's
+    zone label, and a KV cluster sits in one zone whole; the convention's §4.b still lists them as a
+    third source, a divergence to raise with its owner, do not re-add the check before it changes;
     `KvClusterEntry.zone` and `.id`; `create_vm.usable`). Any other file is a `day1-problem` row and
     NEVER read. **Judging day1's values is not create-vm's job**: a YAML
     warning (a key written twice in any value layer — `sites/configValues.yaml` puts it in every
     record) is in `problems` and blocks NOTHING; only `blocking` (the zone label, the name, the
-    site) takes a file out, because placement depends on those. The
+    site, the lifecycle) takes a file out, because placement depends on those. The
     list is read BEFORE the lock, so the locked part stays short, and carries the commit
-    (`day1_revision` in the result). The zone lock stays per (site, zone), whatever the lifecycle:
-    runs of two lifecycles choose among disjoint clusters, and only wait for each other.
+    (`day1_revision` in the result). The zone lock is per (site, zone): the runs of every MCE of
+    the site, whatever its lifecycle, choose among the same prod clusters, one at a time.
   - **ONE RUN AT A TIME CHOOSES AND CREATES IN A ZONE: the zone lock**
     (`workflow_domains/vm_lifecycle/kv_zone_lock.py`, `KvZoneLockWorkflow`, §5). The run takes its
     zone's lock, reads figures, chooses, has the VM created, and **releases as soon as the VM OBJECT
@@ -1386,7 +1398,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     `gitops/services/` entry, the two agent charts) → the brain → the cluster-lifecycle limb (the
     listing; `HEADROOM_BUFFER_PERCENT` has a default, so the chart need not ship first) → the
     chart sync → the vm-lifecycle image. Per zone its seed folder in day1; per KV cluster, at its
-    creation, its day1 file (NodePools labelling the zone) and, through day2, the
+    creation, its day1 file (under its zone's seed folder, named for the zone) and, through day2, the
     `vm-lifecycle-worker` chart (`kvCluster` = the day1 file name, the Temporal Route and CA, the
     storage class, the network; no MAC value since 2026-11-25). A cluster in day1
     without a running worker is skipped as `no-worker`. add-server-to-mce's KubeVirt branch
@@ -1434,8 +1446,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     What it found or confirmed: the memory the placement counts for a VM is 6.6 MiB OVER a real
     launcher pod's request, never under, and its CPU 5 m UNDER (the console-log sidecar asks
     for 5 m that `pod_cpu_millicores` does not count — reported, the operator's number); two
-    seeds of one zone are read in id order across both, and a prep MCE's VMs never reach a prod
-    cluster though both lifecycles wait on the one lock; a hundred runs at once end in 30 s
+    seeds of one zone are read in id order across both, and a prep MCE's VMs never reached a prod
+    cluster though both lifecycles waited on the one lock (the lifecycle filter of then, reversed
+    2026-12-19); a hundred runs at once end in 30 s
     with every cluster at or under its buffer. On real time: a lease used up by ten dead
     clusters is followed by a second, twenty-six take three (`KvZoneLeaseExpiredError` needs
     more than thirty no-worker clusters, more than one lifecycle of a zone can name with its
@@ -1468,14 +1481,30 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     zone from `redbull.io/flavor`, `redbull.io/size`, `topology.kubernetes.io/zone`, each judged
     by the rule the InfraEnv NAME parser applies to that part (`flavor_problem`,
     `kubevirt_size_problem`, `zone_problem` — `parse_infraenv` calls the same checks, one copy
-    of each rule); site and lifecycle from `parse_mce_cluster`, the `redbull.io/site` label
+    of each rule); the site from `parse_mce_cluster` (the seeds' lifecycle always prod), the `redbull.io/site` label
     required to equal it. A test pins that this equals what create-vm's own route derives from a
     conventional name. Every problem in ONE failure before any VM: `InfraEnvAgentLabelsError`,
     or `MceNameNotConventionalError` when it is the MCE's name (so the branch needs an MCE named
-    `ocp4-<lifecycle>-mce-<site>-<id>`, as create-vm's route does). This is the one place a
+    `ocp4-<lifecycle>-mce-<site>-<id>`, as create-vm's route does — or one of the MCEs named
+    BEFORE the convention, next sentence). This is the one place a
     name's parts are NOT carried from the API edge: the labels are known only in the run. Replay
     holds because the inputs are recorded (an activity result, the run's input); a change to
     what that module REFUSES is a `workflow.patched` change, a change to a derived value is not.
+    **THE LEGACY MCEs** (the operator, 2026-12-23): three MCEs predate the convention and are
+    going away, named `ocp4-mce-<site>` (prod) and `ocp4-mce-<site>-prep` (prep), `<site>` ONE
+    word. Until they are deleted they take VMs: `shared/legacy_mce_names.py` reads the site out
+    of that SHAPE — `parse_legacy_mce_cluster`, tried only when `parse_mce_cluster` (unchanged,
+    strict) refuses, and `mce_site`, both shapes, for create-vm's route. Only the shape is in
+    the repo, never a name: the real names carry real site names, written only where the MCEs
+    run. The `redbull.io/site` label is still checked against that site, and the lifecycle is
+    parsed for the record only (seeds are prod). A one-word site keeps a convention name missing
+    its lifecycle (`ocp4-mce-five-a`) refused, not read as site `five-a`. The module is
+    brain-only on purpose (not `cluster_names.py`, which seven images load). Gated
+    `add-server-vm-legacy-mce`, asked only for a legacy-shaped name; a run recorded before
+    refused one and replays that (golden `vm-legacy-mce-refused-before-the-patch`). DELETE the
+    module, the patch's branch and the route's fallback once those MCEs are gone; never widen
+    the shape. `MceNameNotConventionalError`'s docstring in `shared/exceptions.py` still names
+    only the convention (that file re-tags every image): correct it at its next real change.
   - **Gated `add-server-creates-vm`, asked LAZILY** — only for a KubeVirt-labelled InfraEnv, and
     only when the limb reports `agent_labels` (key presence) — so a bare-metal run records no
     marker for it and every older golden replays unchanged. A run recorded before, on such an
@@ -1923,12 +1952,19 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `docs/design/provision-cluster.md`). The caller hands over the COMPLETE hosted-cluster YAML a
   person wrote — the request BODY, `application/yaml`, verbatim; Swagger pre-fills the slim shape
   (`EXAMPLE_CLUSTER_FILE` in the router) — plus `cluster` (canonicalised to the file stem
-  `ocp4-<clusterName>`) and `mce` (the MCE FOLDER name, verbatim: `ocp4-mce-site2` and
-  `ocp4-mce-site4-prep` are real folders no convention parses; the folder is found by NAME among
-  `sites/*/mces/`, never derived). The run: (1) `inspect_cluster_target` at day1 `main` — the folder,
+  `ocp4-<clusterName>`) and `mce` (the MCE FOLDER name, its `ocp4-` added when missing
+  like `cluster`'s, otherwise verbatim: `ocp4-mce-site2` and `ocp4-mce-site4-prep` are real folders
+  no convention parses; the folder is found by NAME among
+  `sites/*/mces/`, never derived). THE DAY2 SIGS ARE THE WORKER'S CONFIG, `DAY2_SIGS` — the chart's
+  `config.day2Sigs`, a list, the same for every cluster — and nothing else (the operator,
+  2026-12-22: not the request, not the file; "replace": the file's own `day2.copy_to_sigs` is
+  refused, one in a value layer ignored; nothing records the list in day1, because a future
+  deprovision-cluster removes the cluster from EVERY sig; the chart's post-sync Job that read the
+  key was never built in the air-gap and is gone from this repo's docs — do not re-add the key as a
+  source). The run: (1) `inspect_cluster_target` at day1 `main` — the folder,
   no file of that name there yet, and the text judged against the merged value layers the way the
   chart renders them (REQUIRED `mastertag`, non-empty `nodepool`, `owner.{merkaz,anaf,mador}`;
-  FORBIDDEN `vlanId`, `dhcp_values`, `mcConfigMap`, `tuningConfigmap`, `AutomateAllocation`; `clusterName` only equal to
+  FORBIDDEN `vlanId`, `dhcp_values`, `mcConfigMap`, `tuningConfigmap`, `AutomateAllocation`, `day2.copy_to_sigs`; `clusterName` only equal to
   the derived one; config names DNS-1123 labels; `configs` OPTIONAL per pool — a KubeVirt pool has
   none) — EVERY reason in one `ClusterValuesRejectedError`; (2) allocate-segment as an AWAITED
   child (§5); (3) the text plus the allocation block (`vlanId`, `dhcp_values` with the type's
@@ -1938,8 +1974,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   whole; do not re-add either) pushed to `provision-cluster/<stem>`,
   created from `main` by the push, with NO `[skip ci]`; (4) the merge request, found or created;
   (5) a HUMAN wait for the merge, no deadline (§5); (6) only AFTER the merge, the folder
-  `sites/<site>/<env>/mces/<mce>/<stem>/.gitkeep` in every sig the layers list under
-  `day2.copy_to_sigs`, on that sig repo's default branch — day2 renders `mastertag` from day1 `main`,
+  `sites/<site>/<env>/mces/<mce>/<stem>/.gitkeep` in every sig of `DAY2_SIGS` — read by the
+  inspection and returned in its target, so a run records the list it used and a changed value
+  applies to runs inspected after it (a limb before 2026-12-22 returned the layers'
+  `day2.copy_to_sigs`; no workflow change, no patch) — on that sig repo's default branch — day2 renders `mastertag` from day1 `main`,
   so a folder created before the merge breaks the sig's whole render (APPLY-DAY2-COPY §4b); the
   env is `day2.env` else the cluster name's first field, cross-checked against the MCE folder's
   when it is `ocp4-<env>-mce-…`, one of the env folders day2 has (`prod`, `prep`, `test`, `dev`),
@@ -2888,7 +2926,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `TEMPORAL_NAMESPACE`, `SEGMENTS_MANAGER_URL`. `<domain>-config` (owned by that domain's
   chart) holds its own endpoints/policy — e.g. `cluster-lifecycle-config` = provision-cluster's keys
   (`DAY1_REPO_URL`, `DHCP_EXCLUSION_OCTET_RANGES`, `DAY2_SIG_REPO_URL_TEMPLATE`, `SHORTCUTS_API_URL`,
-  `SHORTCUT_OWNER`, `CLUSTER_CONSOLE_URL_TEMPLATE`, and create-vm's `HEADROOM_BUFFER_PERCENT` when it is
+  `SHORTCUT_OWNER`, `CLUSTER_CONSOLE_URL_TEMPLATE`, `DAY2_SIGS` (the sigs every cluster is registered in),
+  and create-vm's `HEADROOM_BUFFER_PERCENT` when it is
   to differ from its default; the credentials from the shared `redbull-git-token`
   Secret under its own key, `REDBULL_GIT_TOKEN` — the group token, day1 and the sigs alike — and
   `SHORTCUTS_API_TOKEN` from the out-of-band `shortcuts-api-token` Secret) and `segment-lifecycle-config` = release-segment's
@@ -2928,7 +2967,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   operator 2026-11-11; `DAY1_GIT_TOKEN` accepted as an alias, the air-gap name winning,
   `DHCP_EXCLUSION_OCTET_RANGES` with its validator — moved here from segment-lifecycle 2026-11-11 —
   `DAY2_SIG_REPO_URL_TEMPLATE`, which must name `{sig}` (one GitLab project per sig),
-  `DAY2_GIT_TOKEN`, the day1 token when empty, and the shortcut's `SHORTCUTS_API_URL`,
+  `DAY2_GIT_TOKEN`, the day1 token when empty, `DAY2_SIGS`, a JSON list of sig names checked at
+  start, optional (empty = no day2 registration), and the shortcut's `SHORTCUTS_API_URL`,
   `SHORTCUTS_API_TOKEN`, `SHORTCUT_OWNER` and `CLUSTER_CONSOLE_URL_TEMPLATE`, which must name
   `{cluster}` and nothing else). `ServerLifecycleActivitySettings` carries `DAY1_*` too, OPTIONAL
   there — update-nodepool's alone, §4 — and, OPTIONAL the same way, the KubeVirt branch's
@@ -3233,11 +3273,12 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   inside the run, so nothing at the edge can key it (§4). `infra_env` must parse as a KubeVirt
   InfraEnv of the convention, `<flavor>-kv<cpu>-<zone>` (zone `az<N>`, 1..256 vCPUs; a
   `-mtl-` InfraEnv, the draft's `<flavor>-kv<cpu>-<site>-<zone>` and the 2026-11-04
-  `…-zone-<zone>-<cpu>` form are refused), `mce_cluster` as `ocp4-<lifecycle>-mce-<site>-<id>` (its
-  site is the VM's, its lifecycle picks the seeds), and the VM name the cluster's worker will build —
+  `…-zone-<zone>-<cpu>` form are refused), `mce_cluster` as `ocp4-<lifecycle>-mce-<site>-<id>`, or
+  a legacy `ocp4-mce-<site>` / `ocp4-mce-<site>-prep` (§4, until those MCEs are gone) (its
+  site is the VM's; its lifecycle does not matter, the seeds are always prod), and the VM name the cluster's worker will build —
   the InfraEnv's flavor and size, the MCE's site — must fit a Kubernetes name with its `-root`
   DataVolume — each a 422 otherwise. The flavor, zone, cpu and memory (the InfraEnv's) and the site
-  and lifecycle (the MCE's) are derived here once and carried. `count` runs are ordinary parallel runs: each takes its zone's lock in
+  (the MCE's) are derived here once and carried, with the seeds' lifecycle, always `prod`. `count` runs are ordinary parallel runs: each takes its zone's lock in
   turn, so they no longer all land on one cluster.
   `POST /workflows/segment-lifecycle/initialize-segment` is ASYNC (202 + workflow id) and takes
   the full segment definition; poll `GET /workflows/runs/{workflow_id}` for progress/result. The

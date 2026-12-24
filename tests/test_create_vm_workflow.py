@@ -61,6 +61,7 @@ from tests.manual_time import ManualTime
 from workflow_domains.vm_lifecycle import create_vm, kv_zone_lock
 from workflow_domains.vm_lifecycle.create_vm import CreateVmWorkflow
 from workflow_domains.vm_lifecycle.kv_zone_lock import KvZoneLockWorkflow
+from workflow_domains.vm_lifecycle.placement import KV_CLUSTER_LIFECYCLE
 
 BYSTANDER_QUEUE = "test-create-vm-bystander"
 
@@ -97,12 +98,13 @@ A, B, C = "ocp4-prod-kv-five-az1-a", "ocp4-prod-kv-five-az1-b", "ocp4-prod-kv-fi
 
 
 def vm_input(infra_env: str = "c200-kv32-az1", *, mce: str = MCE, namespace: str = "inventory") -> CreateVmInput:
-    """What the edge builds: the flavor, size and zone from the InfraEnv, the site and lifecycle from the MCE."""
+    """What the edge builds: the flavor, size and zone from the InfraEnv, the site from the MCE, and
+    the seeds' lifecycle — always prod (placement.KV_CLUSTER_LIFECYCLE)."""
     flavor, size, zone = infra_env.split("-")
     cpu = int(size.removeprefix("kv"))
     parsed_mce = parse_mce_cluster(mce)
     return CreateVmInput(mce_cluster=mce, infra_env=infra_env, namespace=namespace, flavor=flavor, site=parsed_mce.site,
-                         zone=zone, cpu=cpu, memory_gib=vm_memory_gib(cpu), lifecycle=parsed_mce.lifecycle)
+                         zone=zone, cpu=cpu, memory_gib=vm_memory_gib(cpu), lifecycle=KV_CLUSTER_LIFECYCLE)
 
 
 def big(name: str) -> list[dict]:
@@ -623,10 +625,22 @@ class TestTheListFromDay1:
             assert cause(failed).type == Day1QueryInvalidError.__name__
             assert fleet.clusters[A].calls == []
 
-    async def test_a_prep_mce_never_sees_the_prod_seeds_clusters(self):
+    async def test_a_prep_mces_vm_goes_on_the_prod_seeds_clusters(self):
+        """Seeds and KV clusters are always prod (the operator, 2026-12-19, reversing 2026-11-22's
+        lifecycle filter, which looked for `ocp4-prep-seed-*` folders that do not exist)."""
         fleet = fleet_of(A)
         async with Harness(fleet) as h:
-            failed = await h.failure(await h.start(vm_input(mce="ocp4-prep-mce-five-a")))
+            result = await h.result(await h.start(vm_input(mce="ocp4-prep-mce-five-a")))
+            assert result.kv_cluster == A
+            assert fleet.clusters[A].vm_names == [result.vm_name]
+
+    async def test_a_run_recorded_with_the_mces_lifecycle_still_reads_those_seeds(self):
+        """A run started before 2026-12-19 carries its MCE's lifecycle and sends it: the workflow
+        did not change, only what the edge puts in the input."""
+        fleet = fleet_of(A)
+        async with Harness(fleet) as h:
+            recorded = vm_input(mce="ocp4-prep-mce-five-a").model_copy(update={"lifecycle": "prep"})
+            failed = await h.failure(await h.start(recorded))
             assert cause(failed).type == NoKvClusterError.__name__
             assert "ocp4-prep-seed-five-az1-*" in cause(failed).message
             assert fleet.clusters[A].calls == []

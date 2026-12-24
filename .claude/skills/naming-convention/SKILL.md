@@ -4,6 +4,7 @@ description: The platform naming convention for clusters (tenant, MCE, seed, KV)
 paths:
   - "shared/cluster_names.py"
   - "shared/infraenv_names.py"
+  - "shared/legacy_mce_names.py"
   - "shared/bmc_address.py"
   - "shared/upgrade_layout.py"
   - "activities/day1_repo.py"
@@ -79,6 +80,7 @@ which say what is not settled yet.
   | name / label | built or checked in |
   | --- | --- |
   | MCE name, its site | `shared/cluster_names.py` (`canonical_mce_cluster`, `site_of_mce_cluster`), every server-lifecycle and vm-lifecycle route |
+  | MCE named BEFORE the convention (`ocp4-mce-<site>[-prep]`) | `shared/legacy_mce_names.py` — the ONE second MCE regex, on purpose (the operator, 2026-12-23): brain-only so it re-tags no limb, read for the site by add-server-to-mce's KubeVirt branch (patch `add-server-vm-legacy-mce`) and create-vm's route. Do NOT fold it into `cluster_names.py`, never widen it, never commit a real legacy name; delete it with those MCEs |
   | seed / KV cluster, zone | `shared/cluster_names.py`, `activities/day1_repo.py` (which day1 folder is a seed, which file a KV cluster, the zone check), `activities/cluster_lifecycle/` (`list_kv_clusters`, `list_day1_clusters`), the vm-lifecycle worker's `KV_CLUSTER` setting |
   | InfraEnv | `shared/infraenv_names.py`, `workflow_domains/vm_lifecycle/router.py`, add-server-to-mce's pool draw (`pool_prefix_from_name`, only for a limb predating the InfraEnv's agentLabels and runs recorded before) |
   | VM name and labels | `shared/infraenv_names.py` (`vm_name`), `activities/vm_lifecycle/vm_spec.py` |

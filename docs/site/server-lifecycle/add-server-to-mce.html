@@ -754,7 +754,8 @@ spec:
               <tr><td class="k">flavor</td><td class="muted"><code>redbull.io/flavor</code></td><td class="muted">a letter, then letters and digits (<code>c200</code>)</td></tr>
               <tr><td class="k">vCPUs, memory</td><td class="muted"><code>redbull.io/size</code></td><td class="muted"><code>kv&lt;cpu&gt;</code>, even, 2..256; memory is <code>cpu &times; 7.5</code> GiB</td></tr>
               <tr><td class="k">zone</td><td class="muted"><code>topology.kubernetes.io/zone</code></td><td class="muted"><code>az&lt;N&gt;</code></td></tr>
-              <tr><td class="k">site, lifecycle</td><td class="muted">the MCE&rsquo;s name</td><td class="muted"><code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code>; <code>redbull.io/site</code> must equal that site</td></tr>
+              <tr><td class="k">site</td><td class="muted">the MCE&rsquo;s name</td><td class="muted"><code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code>, or, for an MCE named before the convention, <code>ocp4-mce-&lt;site&gt;</code> / <code>ocp4-mce-&lt;site&gt;-prep</code> (a one-word site); <code>redbull.io/site</code> must equal that site</td></tr>
+              <tr><td class="k">lifecycle</td><td class="muted">always <code>prod</code></td><td class="muted">seeds and KV clusters are always prod, whatever the MCE&rsquo;s lifecycle (since 2026-12-19)</td></tr>
             </tbody>
           </table>
         </div>

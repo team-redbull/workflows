@@ -38,6 +38,7 @@ from shared.infraenv_names import (
     vm_name_problem,
     zone_problem,
 )
+from shared.legacy_mce_names import parse_legacy_mce_cluster
 from shared.models.server_lifecycle import BmhResourceRequest, BondMember, KubevirtBmcConfigRequest
 from shared.settings.server_lifecycle import ServerLifecycleActivitySettings
 from shared.workflow_ids import create_vm_child_workflow_id, create_vm_slot_workflow_id
@@ -267,7 +268,13 @@ class TestWhatAVmInfraEnvAsksCreateVmFor:
 
     def test_a_site_of_several_words(self):
         asked = self._derive({**LABELS, "redbull.io/site": "bat-yam"}, "ocp4-prep-mce-bat-yam-b").input
-        assert (asked.site, asked.lifecycle) == ("bat-yam", "prep")
+        assert (asked.site, asked.lifecycle) == ("bat-yam", "prod")
+
+    @pytest.mark.parametrize("mce", ["ocp4-prep-mce-five-a", "ocp4-test-mce-five-a", "ocp4-dev-mce-five-a"])
+    def test_a_vm_of_any_mces_lifecycle_goes_on_the_prod_seeds(self, mce):
+        """Seeds and KV clusters are always prod (the operator, 2026-12-19): a prep MCE's VM
+        used to be looked for under `ocp4-prep-seed-*`, folders that do not exist."""
+        assert self._derive(LABELS, mce).input.lifecycle == "prod"
 
     def test_every_label_problem_at_once_and_nothing_raised(self):
         wanted = self._derive({"redbull.io/size": "kv7", "redbull.io/site": "haifa"})
@@ -280,6 +287,40 @@ class TestWhatAVmInfraEnvAsksCreateVmFor:
         wanted = self._derive(mce="ocp4-mce-bat-yam-01")
         assert wanted.input is None and wanted.label_problems == []
         assert "ocp4-<lifecycle>-mce-<site>-<id>" in wanted.mce_problem
+
+    @pytest.mark.parametrize(("mce", "lifecycle"), [("ocp4-mce-five", "prod"), ("ocp4-mce-five-prep", "prep")])
+    def test_a_legacy_mce_says_its_site_behind_the_patch(self, mce, lifecycle):
+        """An MCE named before the convention (the operator, 2026-12-23): its site from the
+        legacy shape, the label still checked against it, the seeds still prod."""
+        asked = vm_install.derive(LABELS, mce_cluster=mce, infra_env="any-name", namespace=NAMESPACE,
+                                  legacy_mce=True).input
+        assert asked is not None and (asked.site, asked.lifecycle, asked.mce_cluster) == ("five", "prod", mce)
+        assert parse_legacy_mce_cluster(mce).lifecycle == lifecycle  # recorded, picks nothing
+
+    def test_a_legacy_mces_site_is_still_checked_against_the_label(self):
+        wanted = vm_install.derive({**LABELS, "redbull.io/site": "six"}, mce_cluster="ocp4-mce-five",
+                                   infra_env="any-name", namespace=NAMESPACE, legacy_mce=True)
+        assert wanted.input is None and wanted.mce_problem is None
+        assert "is not its MCE's site ('five'" in wanted.label_problems[0]
+
+    def test_without_the_patch_a_legacy_mce_is_refused_as_before(self):
+        wanted = self._derive(mce="ocp4-mce-five-prep")
+        assert wanted.input is None and "ocp4-<lifecycle>-mce-<site>-<id>" in wanted.mce_problem
+
+    @pytest.mark.parametrize("mce", ["ocp4-mce-bat-yam-01", "ocp4-mce-five-a", "ocp4-mce-five-prod"])
+    def test_a_name_of_neither_shape_is_refused_with_the_patch_too(self, mce):
+        wanted = vm_install.derive(LABELS, mce_cluster=mce, infra_env="any-name", namespace=NAMESPACE,
+                                   legacy_mce=True)
+        assert wanted.input is None and wanted.mce_problem is not None
+
+    def test_a_legacy_mce_derives_what_create_vms_own_route_derives(self):
+        from workflow_domains.vm_lifecycle.router import CreateVmRequest
+
+        mce = "ocp4-mce-five-prep"
+        from_route = CreateVmRequest(infra_env=INFRA_ENV, mce_cluster=mce, namespace=NAMESPACE).run_input()
+        from_labels = vm_install.derive(LABELS, mce_cluster=mce, infra_env=INFRA_ENV, namespace=NAMESPACE,
+                                        legacy_mce=True).input
+        assert from_labels == from_route
 
     def test_a_vm_whose_name_would_not_fit(self):
         long_site = "a" * 50

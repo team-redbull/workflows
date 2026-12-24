@@ -45,8 +45,9 @@ Shape of the run:
                               CONTINUES AS NEW carrying its state, so history
                               stays bounded for as long as the review takes.
                               Closed without merging is a failure.
-  6. registering-day2       — only AFTER the merge: for each sig the value
-                              layers list under day2.copy_to_sigs, the folder
+  6. registering-day2       — only AFTER the merge: for each sig the limb's
+                              DAY2_SIGS lists (the inspection returns them;
+                              the chart's config.day2Sigs), the folder
                               sites/<site>/<env>/mces/<mce>/<cluster>/ in that
                               sig's repo, on its default branch (already there
                               is success). After the merge because day2 renders

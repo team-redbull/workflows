@@ -12,7 +12,32 @@ from typing import Annotated
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+import re
+
 from shared.models.segment_lifecycle import SegmentType
+
+# A day2 sig repo's name: ONE GitLab project under the sigs subgroup, filled into
+# DAY2_SIG_REPO_URL_TEMPLATE's `{sig}`. Here, in this worker's own module, because only
+# this worker reads sigs (a rule in a module every image loads would re-version them all):
+# DAY2_SIGS is checked with it at start, and the inspection checks again
+# (activities/cluster_lifecycle/cluster_values.py).
+_DAY2_SIG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+DAY2_SIG_PATTERN = _DAY2_SIG.pattern
+
+
+def day2_sig_problems(sigs: list) -> list[str]:
+    """Every reason the list is not a set of day2 sig repo names: a name outside
+    DAY2_SIG_PATTERN, or one named twice. [] = usable as is, in its order."""
+    problems: list[str] = []
+    seen: set[str] = set()
+    for sig in sigs:
+        if not isinstance(sig, str) or not _DAY2_SIG.fullmatch(sig):
+            problems.append(f"day2 sig {sig!r} is not a sig repo name ({DAY2_SIG_PATTERN})")
+        elif sig in seen:
+            problems.append(f"day2 sig {sig!r} is named twice")
+        else:
+            seen.add(sig)
+    return problems
 
 
 class ClusterLifecycleActivitySettings(BaseSettings):
@@ -83,6 +108,14 @@ class ClusterLifecycleActivitySettings(BaseSettings):
     # 2026-11-14: a sig is always its own project.)
     day2_sig_repo_url_template: str
     day2_git_token: str = ""
+    # WHICH sig projects every provisioned cluster gets its folder in: a JSON list of
+    # sig names, e.g. ["redbull", "data-eng"] — the chart's `config.day2Sigs`. The
+    # ONLY source of them (the operator, 2026-12-22: the cluster file's
+    # `day2.copy_to_sigs` is refused). Read at each run's inspection and recorded
+    # in its history, so a changed list applies to runs started after it. Empty
+    # (the default, so the image may ship before the chart renders it) = no day2
+    # registration.
+    day2_sigs: list[str] = []
 
     # --- the console shortcut (go-link), provision-cluster's last step ----------
     # The shortcuts service: its base URL (`<url>/check/<name>`, `<url>/create`)
@@ -244,6 +277,16 @@ class ClusterLifecycleActivitySettings(BaseSettings):
                     "distributable octet (.1-.253) — nothing left to distribute"
                 )
         return policy
+
+    @field_validator("day2_sigs")
+    @classmethod
+    def _day2_sigs(cls, sigs: list[str]) -> list[str]:
+        """Each a sig repo name, named once: a typo fails at worker start, not as a
+        refused push to a project that does not exist, retried past a merged cluster."""
+        problems = day2_sig_problems(sigs)
+        if problems:
+            raise ValueError("day2_sigs: " + "; ".join(problems))
+        return sigs
 
     @field_validator("day2_sig_repo_url_template")
     @classmethod

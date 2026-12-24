@@ -97,13 +97,14 @@
             size by its vCPUs only. No site: an InfraEnv belongs to one MCE, and so to its site.
             A <code>-mtl-</code> InfraEnv is bare metal and is refused: it takes servers, not VMs.</li>
           <li><b>MCE</b> <code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code> &rarr; the <b>site</b>
-            (a VM boots on its own site&rsquo;s inventory network) and the <b>lifecycle</b>
-            (<code>ocp4-prod-mce-five-a</code> &rarr; site <code>five</code>, lifecycle <code>prod</code>).</li>
-          <li><b>(lifecycle, site, zone)</b> &rarr; the zone&rsquo;s <b>seeds</b> of that lifecycle,
-            <code>ocp4-&lt;lifecycle&gt;-seed-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code> (a zone may have
+            (a VM boots on its own site&rsquo;s inventory network): <code>ocp4-prep-mce-five-a</code> &rarr;
+            site <code>five</code>. Its lifecycle does not matter.</li>
+          <li><b>(site, zone)</b> &rarr; the zone&rsquo;s <b>prod seeds</b>,
+            <code>ocp4-prod-seed-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code> (a zone may have
             several), whose day1 folders list the zone&rsquo;s KV clusters,
-            <code>ocp4-&lt;lifecycle&gt;-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code>. A prod MCE&rsquo;s VMs go
-            on prod KV clusters only. The <code>id</code> letter is given in creation order, so sorting by
+            <code>ocp4-prod-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code>. <b>Seeds and KV clusters are always
+            prod</b>: a VM of a prep, test or dev MCE goes on the prod KV clusters too (since 2026-12-19;
+            before, a prep MCE looked for <code>ocp4-prep-seed-*</code> folders that do not exist). The <code>id</code> letter is given in creation order, so sorting by
             it is <b>oldest first</b>.</li>
           <li><b>VM</b> <code>ocp-&lt;flavor&gt;-kv&lt;cpu&gt;-&lt;site&gt;-&lt;serial&gt;</code>
             (<code>ocp-c200-kv32-five-k7q2m9xd</code>): 8 random lowercase letters and digits, also the VM&rsquo;s
@@ -155,8 +156,8 @@
             <span class="phase">phase <b>listing-kv-clusters</b></span>
           </div>
           <p>The zone&rsquo;s KV clusters are the files of its seeds&rsquo; day1 folders at <code>main</code>,
-          the seeds of the MCE&rsquo;s lifecycle:
-          <code>sites/&lt;site&gt;/mces/ocp4-&lt;lifecycle&gt;-seed-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;/hostedClusters/</code>. The
+          the prod seeds, whatever the MCE&rsquo;s lifecycle:
+          <code>sites/&lt;site&gt;/mces/ocp4-prod-seed-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;/hostedClusters/</code>. The
           <b>cluster-lifecycle worker</b> on the hub reads it (it holds the day1 token; the worker inside a
           KV cluster holds none) and answers the clusters <b>oldest first</b>, the commit they were read at,
           and the <b>placement buffer</b> the run must use. It happens <em>before</em> the lock, so the
@@ -164,10 +165,10 @@
           <div class="calls">
             <div class="call sm"><span class="verb">git</span><span class="path">ls-remote main every time &middot; a clone only when main moved (the snapshot cached by commit) &middot; DAY1_REPO_URL, read only</span></div>
           </div>
-          <p class="note">A file is <b>usable</b> only when day1 confirms it for this zone: every one of its
-          NodePools labels its nodes <code>topology.kubernetes.io/zone</code> with the seed&rsquo;s zone, and
-          its name is <code>ocp4-&lt;lifecycle&gt;-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code> with the
-          seed&rsquo;s site, zone and lifecycle. Any other file
+          <p class="note">A file is <b>usable</b> only when day1 confirms it for this zone: its name is
+          <code>ocp4-&lt;lifecycle&gt;-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code> with the
+          seed&rsquo;s site, zone and lifecycle. Its NodePools&rsquo; <code>topology.kubernetes.io/zone</code>
+          nodeLabels are not read: the seed folder and the name already say the zone. Any other file
           is a <code>day1-problem</code> row in the table and is <b>never read</b>. Only the files under
           the seed folders are KV clusters: the seeds sit beside the MCEs in <code>mces/</code>, and a file
           under any other folder there (an MCE&rsquo;s) is not one, even one whose name mentions kubevirt.
@@ -496,7 +497,7 @@
       <table>
         <thead><tr><th>reason</th><th>meaning</th></tr></thead>
         <tbody>
-          <tr><td class="k">day1-problem</td><td class="muted">day1 lists the file with a problem (its NodePools name another zone, or none; a name outside the convention). Never read at all.</td></tr>
+          <tr><td class="k">day1-problem</td><td class="muted">day1 lists the file with a problem (a name outside the convention, or one of another site, zone or lifecycle than its seed folder). Never read at all.</td></tr>
           <tr><td class="k">no-worker</td><td class="muted">Nothing polled the cluster&rsquo;s queue within 30 seconds: its worker is not deployed, is down, or is deployed under another name.</td></tr>
           <tr><td class="k">unreachable</td><td class="muted">The worker answered but could not read its cluster in time, answered for another cluster, or gave no figures within 2 minutes.</td></tr>
           <tr><td class="k">no-nodes</td><td class="muted">The cluster has no usable node.</td></tr>
@@ -608,7 +609,7 @@
       <table>
         <thead><tr><th>error</th><th>when</th></tr></thead>
         <tbody>
-          <tr><td class="k">NoKvClusterError</td><td class="muted"><b>listing-kv-clusters</b>: the zone&rsquo;s seed folders of the MCE&rsquo;s lifecycle list no usable KV cluster. The message names the folder, the day1 commit and every file listed with a problem. Also a site or zone the convention does not know, for a run started around the API. Nothing was read from or written to any cluster.</td></tr>
+          <tr><td class="k">NoKvClusterError</td><td class="muted"><b>listing-kv-clusters</b>: the zone&rsquo;s prod seed folders list no usable KV cluster. The message names the folder, the day1 commit and every file listed with a problem. Also a site or zone the convention does not know, for a run started around the API. Nothing was read from or written to any cluster.</td></tr>
           <tr><td class="k">Day1QueryInvalidError</td><td class="muted"><b>listing-kv-clusters</b>: a run that carries no lifecycle &mdash; one started before the lifecycle filter (2026-11-22). Refused rather than guessed: a prod MCE&rsquo;s VM must not land on a test KV cluster. Start it again. Nothing was created.</td></tr>
           <tr><td class="k">KvZoneLockTimeoutError</td><td class="muted"><b>awaiting-zone-lock</b>: the lock was not granted within 30 minutes. The run left the line first. Nothing was created.</td></tr>
           <tr><td class="k">NoKvClusterFitsError</td><td class="muted"><b>choosing-kv-cluster</b>: no cluster takes the VM under the buffer. The message names the VM&rsquo;s size in request terms, the buffer, and the clusters grouped by reason. Nothing was created.</td></tr>
@@ -737,8 +738,9 @@
           <p>Two fields are required: the MCE and the InfraEnv. <code>namespace</code> defaults to
           <code>inventory</code>; <code>count</code> asks for several VMs. <code>mce_cluster</code> is
           accepted with or without its <code>ocp4-</code> prefix and must be named
-          <code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code> (its site and lifecycle are the
-          VM&rsquo;s); <code>infra_env</code> must be a KubeVirt InfraEnv of the convention,
+          <code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code> &mdash; or, for an MCE named
+          before the convention, <code>ocp4-mce-&lt;site&gt;</code> / <code>ocp4-mce-&lt;site&gt;-prep</code>, a one-word site &mdash; (its site is the
+          VM&rsquo;s; whatever its lifecycle, the VM goes on a prod KV cluster); <code>infra_env</code> must be a KubeVirt InfraEnv of the convention,
           <code>&lt;flavor&gt;-kv&lt;cpu&gt;-&lt;zone&gt;</code>.</p>
           <pre><span class="c">// request — one VM</span>
 {
@@ -854,7 +856,7 @@
       <table>
         <thead><tr><th>Field</th><th>Type</th><th>Rules</th><th>What it&rsquo;s for</th></tr></thead>
         <tbody>
-          <tr><td class="k">mce_cluster</td><td class="k">str</td><td class="muted">required; <code>ocp4-</code> added if missing; must be <code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code></td><td class="muted">Which MCE the InfraEnv belongs to; its site is the VM&rsquo;s and its lifecycle picks the seeds. It goes on the VM as <code>redbull.io/mce</code> and in the workflow id.</td></tr>
+          <tr><td class="k">mce_cluster</td><td class="k">str</td><td class="muted">required; <code>ocp4-</code> added if missing; must be <code>ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;</code>, or a legacy <code>ocp4-mce-&lt;site&gt;</code> / <code>ocp4-mce-&lt;site&gt;-prep</code></td><td class="muted">Which MCE the InfraEnv belongs to; its site is the VM&rsquo;s; its lifecycle does not matter, the seeds are always prod. It goes on the VM as <code>redbull.io/mce</code> and in the workflow id.</td></tr>
           <tr><td class="k">infra_env</td><td class="k">str</td><td class="muted">required; <code>&lt;flavor&gt;-kv&lt;cpu&gt;-&lt;zone&gt;</code>, 2&ndash;256 vCPU and even, zone <code>az&lt;N&gt;</code>; <code>-mtl-</code> refused</td><td class="muted">Gives the <b>flavor</b>, the VM&rsquo;s size (memory = cpu &times; 7.5 GiB) and the <b>zone</b>; never the site (the MCE&rsquo;s).</td></tr>
           <tr><td class="k">namespace</td><td class="k">str</td><td class="muted">non-empty, default <code>inventory</code></td><td class="muted">The VM&rsquo;s namespace on the KV cluster &mdash; the InfraEnv&rsquo;s namespace on the MCE, verbatim. Must exist there as a kubevirt-redfish chassis namespace.</td></tr>
           <tr><td class="k">count</td><td class="k">int | null</td><td class="muted">1&ndash;20</td><td class="muted">That many runs, one per free slot, with a per-run report. Without it one run and <code>{workflow_id, run_id}</code>.</td></tr>
@@ -968,9 +970,9 @@
     the hub per cluster.</p>
     <ol>
       <li><b>Its day1 file</b>, in its zone&rsquo;s seed folder
-        (<code>sites/&lt;site&gt;/mces/ocp4-&lt;lifecycle&gt;-seed-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;/hostedClusters/</code>), named
-        <code>ocp4-&lt;lifecycle&gt;-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code>, every NodePool labelling its nodes
-        <code>topology.kubernetes.io/zone</code> with that zone.</li>
+        (<code>sites/&lt;site&gt;/mces/ocp4-prod-seed-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;/hostedClusters/</code>), named
+        <code>ocp4-prod-kv-&lt;site&gt;-&lt;zone&gt;-&lt;id&gt;</code> (seeds and KV clusters are always prod). Its NodePools&rsquo; zone
+        nodeLabels are not read by create-vm.</li>
       <li><b>The <code>vm-lifecycle-worker</code> chart</b> on the cluster, through day2: <code>kvCluster</code>
         = the day1 file name, the Temporal host and CA, the storage class, the network. No MAC value:
         the MAC comes from the cluster&rsquo;s KubeMacPool.</li>

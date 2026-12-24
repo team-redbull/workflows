@@ -69,17 +69,24 @@ A sig repo registers a cluster by the folder
 `sites/<site>/<env>/mces/<mce>/<cluster>/` (gitops-day2-prod ARCHITECTURE.md
 R6). day2's render of that sig reads the cluster's `mastertag` from day1 `main`
 (the `ocp-versions/<v>/` layers), so a folder whose cluster is not on `main`
-yet breaks the sig's WHOLE render (APPLY-DAY2-COPY §4b, seen live). The chart
-Job this replaces avoided it by running post-sync; the workflow gets the same
-guarantee by observing the merge: `registering-day2` runs only after
+yet breaks the sig's WHOLE render (APPLY-DAY2-COPY §4b, seen live). The
+workflow avoids it by observing the merge: `registering-day2` runs only after
 `get_merge_request_state` read `merged`.
+
+Which sigs is the cluster-lifecycle worker's `DAY2_SIGS` (its chart's
+`config.day2Sigs`, a list), the same for every cluster and the only source
+since 2026-12-22 (the operator): a `day2.copy_to_sigs` key in the cluster file
+is refused, and one in a value layer above it is ignored. The inspection reads
+it, so a run records the list it used and a changed value applies to runs
+inspected after it. Nothing records the list in day1 — a future deprovision-cluster
+removes the cluster's folder from EVERY sig, whatever it was registered in.
 
 The environment folder is `day2.env` from the merged value layers, else the
 cluster name's first field (`ocp4-prod-iac-site2-a` → `prod`), cross-checked
 against the MCE folder's when it is `ocp4-<env>-mce-…`; one of `prod`, `prep`,
-`test`, `dev`; derived only when `day2.copy_to_sigs` lists a sig. The push goes to the
+`test`, `dev`; derived only when `DAY2_SIGS` lists a sig. The push goes to the
 sig repo's default branch (read from `ls-remote --symref`), bypassing the sig's
-merge-request lint by design, as `add-cluster-to-day2.sh` did; a folder already
+merge-request lint by design; a folder already
 there is success.
 
 One GitLab project per sig, `DAY2_SIG_REPO_URL_TEMPLATE =

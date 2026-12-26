@@ -348,8 +348,10 @@
           <li>A drive in a state that is neither <code>Ready</code> nor <code>NonRAID</code></li>
         </ul>
         <p style="font-size:var(--fs-14);color:var(--ink-2)">Each is a <code>StorageLayoutUnsupportedError</code>
-        naming what it found, raised <em>before</em> anything is staged. Delete it by hand if it really is
-        unused.</p>
+        naming what it found, raised at <code>checking-storage</code> &mdash; before the run writes
+        anything at all: no password change, no hostname, no OME device, no template. The same plan runs
+        again at <code>configuring-storage</code>, after the template, and only that one stages. Delete
+        it by hand if it really is unused.</p>
       </div>
     </div>
 
@@ -571,6 +573,7 @@
           <tr><td class="k">reading-identity</td><td class="muted">Service tag, model, iDRAC firmware</td><td class="muted">seconds</td></tr>
           <tr><td class="k">checking-server-scan</td><td class="muted">Refusing a machine a cluster already uses</td><td class="muted">seconds</td></tr>
           <tr><td class="k">auditing-template</td><td class="muted">Refusing a template that carries iDRAC network settings, storage or user accounts</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">checking-storage</td><td class="muted">Refusing storage that cannot be configured without deleting something, read-only, before the first write</td><td class="muted">seconds</td></tr>
           <tr><td class="k">clearing-os-hostname</td><td class="muted">Blanking the factory OS hostname so OME shows the address</td><td class="muted">seconds</td></tr>
           <tr><td class="k">enforcing-root-password</td><td class="muted">Setting root's password over Redfish, before OME sees the machine</td><td class="muted">20 min</td></tr>
           <tr><td class="k">discovering-in-ome</td><td class="muted">OME discovery job (skipped if already known)</td><td class="muted">30 min</td></tr>

@@ -754,17 +754,27 @@ bulk). An explicit `site` wins. The only manual step left is the iDRAC IP.
    firmware; must be a Dell PowerEdge; and server-scan must not list that service
    tag as claimed by a cluster (`ServerAlreadyInstalledError`) — everything after
    this reboots the machine, and a mistyped IP must not take a node down.
-3. **discovering-in-ome** — skipped when OME already has the service tag.
-4. **deploying-template** — `DELL_TEMPLATES[model][iDRAC firmware]`. The template
-   creates the profile and **enforces root's password**; it must touch root
-   (user 2) only, never the OME account on the iDRAC. A device already carrying a
-   profile from another template is `ProfileConflictError`, never overwritten.
-5. **verifying-root-password** — root must accept the target password now; if the
-   machine came in on a factory one, OME is re-discovered with the new one.
-6. **configuring-storage / applying-storage / verifying-storage** — RAID 1 over
-   the BOSS's two drives, every PERC drive Non-RAID, staged together and applied
-   by ONE reboot, then read back. It **never deletes**: an existing volume or a
-   drive in use is `StorageLayoutUnsupportedError`.
+3. **auditing-template**, **checking-storage** — both read-only, both before the
+   run writes anything. The template for `DELL_TEMPLATES[model][iDRAC firmware]`
+   must carry no iDRAC network settings, no storage and no `Users.*`
+   (`TemplateUnsafeError`); the storage must be reachable without deleting
+   anything — an existing volume or a drive in use is
+   `StorageLayoutUnsupportedError`, and the machine is left exactly as found.
+4. **clearing-os-hostname**, **enforcing-root-password** — the factory OS
+   hostname is blanked, and root (user 2 only, never the OME account on the
+   iDRAC) is set to the target password over Redfish BEFORE OME sees the machine,
+   so OME is discovered once, with the password root keeps.
+5. **discovering-in-ome** (skipped when OME already has the service tag), then
+   **deploying-template** — the template creates the profile. A device already
+   carrying a profile from another template is `ProfileConflictError`, never
+   overwritten. **verifying-root-password** proves the deployment moved nothing.
+6. **verifying-config** — the template's BIOS attributes are read back; drift is
+   staged over Redfish, never by redeploying. A display name that is not ONE
+   BIOS attribute (repeated per device, or in the template) and a write-only
+   attribute are counted as unverified and never written.
+   **configuring-storage / applying-storage / verifying-storage** — RAID 1 over
+   the BOSS's two drives, every PERC drive Non-RAID, staged together with any
+   BIOS fix and applied by ONE reboot, then read back. It **never deletes**.
 7. **naming-server / verifying-name** — the naming service renames the OME
    profile; the name is read back and must be the platform naming convention's
    `ocp-<flavor>-mtl-<site>-<service tag>` — lowercase, at most 32 characters,

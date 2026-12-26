@@ -533,8 +533,10 @@ async def test_a_drive_with_a_foreign_config_is_never_wiped(world: World):
 
     assert error.type == "StorageLayoutUnsupportedError"
     assert "Foreign" in error.message
-    # Nothing staged, nothing rebooted, no volume created.
+    # Nothing staged, nothing rebooted, no volume created — and, refused at
+    # checking-storage, no template deployed and no OME device made either.
     assert world.idrac.jobs == {} and world.idrac.resets == []
     assert world.idrac.volumes[sim.BOSS] == []
+    assert world.ome.deploy_calls == 0 and world.ome.discovery_posts == []
     # The drive is exactly as it was found.
     assert perc.status == "Foreign"

@@ -20,6 +20,9 @@ Shape of the run:
      auditing-template    — the template must carry no iDRAC network settings,
                             no storage and no user accounts. Checked before the
                             run writes ANYTHING (template_policy.py).
+     checking-storage     — and the storage must be reachable without deleting
+                            anything (storage_plan.py), read-only, so a machine
+                            that is not new stops here, untouched.
      clearing-os-hostname — blank the factory OS hostname (`Miniwinpc`), or
                             OME shows it instead of the machine's address.
      enforcing-root-password — root goes onto the target password HERE, over
@@ -346,6 +349,23 @@ class ProvisionDellServerWorkflow:
                 f"Template {template.template_name!r} carries {len(hazards)} attribute(s) this "
                 f"workflow refuses to deploy — {describe_hazards(hazards)}",
                 TemplateUnsafeError,
+            )
+
+        # Step 2b3 — the storage must be reachable without destroying anything,
+        # checked BEFORE the run writes anything, like the template. The same
+        # plan runs again at configuring-storage (and that is what stages it);
+        # this read only refuses early. Without it, a machine that is not new —
+        # a PERC virtual disk, a BOSS volume that is not the mirror — was found
+        # only after the template had rewritten its BIOS and rebooted it, and
+        # the run stopped there with the machine half-provisioned. Four real
+        # R660s (2026-12-26) each carried a PERC RAID 5: every one would have.
+        self._phase("checking-storage")
+        preflight = plan_storage(await self._run(read_storage_layout, initial))
+        if preflight.problems:
+            raise _fail(
+                "Storage cannot be configured without destroying something: "
+                + "; ".join(preflight.problems),
+                StorageLayoutUnsupportedError,
             )
 
         # Step 2c — blank the factory OS hostname. AFTER the in-use guard above,

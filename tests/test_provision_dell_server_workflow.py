@@ -139,6 +139,8 @@ class Fake:
     template_job: int | None = 900
     template_error: Exception | None = None
     target_login: bool = True
+    # The storage before and after the one reboot: reading it changes nothing,
+    # only the reset that applies the staged jobs moves to the next layout.
     layouts: list[StorageLayout] = field(default_factory=lambda: [_controllers(False), _controllers(True)])
     storage_job_final: str = "Completed"
     # One job staged for the reset, another that never stops running: the reset
@@ -200,7 +202,7 @@ class Fake:
         @activity.defn(name="read_storage_layout")
         async def layout(ref: IdracRef) -> StorageLayout:
             fake.calls.append(f"layout:{ref.credential}")
-            return fake.layouts.pop(0) if len(fake.layouts) > 1 else fake.layouts[0]
+            return fake.layouts[0]
 
         @activity.defn(name="stage_storage_config")
         async def stage(request: StorageConfigRequest) -> list[str]:
@@ -212,6 +214,8 @@ class Fake:
         async def apply(ref: IdracJobsRef) -> RebootResult:
             fake.calls.append("reboot")
             fake.staged_reboot_jobs.extend(ref.job_ids)
+            if len(fake.layouts) > 1:
+                fake.layouts.pop(0)
             return RebootResult(rebooted=True, reset_type="ForceRestart")
 
         jobs_polls = {"n": 0}
@@ -349,7 +353,10 @@ async def test_happy_path_from_factory_password_to_a_configured_machine():
     # password change and the hostname blanking, which both write to it.
     assert fake.calls.index("guard") < fake.calls.index("set-password:from-1")
     assert fake.calls.index("guard") < fake.calls.index("clear-hostname")
-    # Storage ran as root on the TARGET password, after the template.
+    # Storage was CHECKED read-only before the first write, on the credential
+    # the machine arrived with; it was configured as root on the TARGET
+    # password, after the template.
+    assert fake.calls.index("layout:1") < fake.calls.index("clear-hostname")
     assert fake.calls.index("deploy") < fake.calls.index("layout:0")
     assert fake.calls.count("reboot") == 1
     assert fake.staged[0].boss_controller == BOSS and len(fake.staged[0].non_raid_drives) == 3
@@ -463,6 +470,24 @@ async def test_storage_that_would_destroy_data_is_refused_before_staging():
     error = await _failure(fake)
     assert error.type == StorageLayoutUnsupportedError.__name__
     assert "stage" not in fake.calls
+
+
+async def test_storage_that_cannot_be_reached_stops_the_run_before_any_write():
+    """A machine that is not new — a PERC virtual disk, as four real R660s
+    carried — used to be found at configuring-storage, after the template had
+    rewritten its BIOS and rebooted it. It is now refused at checking-storage,
+    read-only, before the password, the hostname, OME or the template."""
+    perc_volume = _controllers(False)
+    perc_volume.controllers[1].volumes.append(
+        IdracVolume(odata_id=f"/r/Storage/{PERC}/Volumes/Disk.Virtual.239", raid_type="RAID5")
+    )
+    fake = Fake(layouts=[perc_volume])
+    error = await _failure(fake)
+    assert error.type == StorageLayoutUnsupportedError.__name__
+    assert "already holds volume" in error.message
+    writes = {"set-password:from-1", "clear-hostname", "discover:0", "deploy", "stage", "stage-bios", "reboot"}
+    assert not writes & set(fake.calls)
+    assert fake.calls[-1] == "layout:1"
 
 
 async def test_a_failed_storage_job_fails_the_run():

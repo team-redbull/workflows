@@ -317,7 +317,11 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     to the profile. A machine being provisioned has no OS, so anything there is stale.
   - **Storage: RAID 1 on the BOSS pair, every PERC drive Non-RAID, NEVER a delete.** Policy in
     `storage_plan.py`; staged `OnReset` so ONE reboot applies all; after the template, so the
-    layout checked is final. An existing volume or in-use drive fails the run.
+    layout checked is final. An existing volume or in-use drive fails the run — at
+    `checking-storage`, a read-only plan BEFORE the first write (like `auditing-template`), not
+    at `configuring-storage` after the template had already rewritten the BIOS and rebooted the
+    machine (added 2026-12-26: four real R660s each carried a PERC RAID 5, and every one would
+    have been left half-provisioned).
   - **The naming service is the author of the name**; `server_namer.py` is the opening for its
     real contract. The run checks the name read back from the OME PROFILE (what server-scan
     reads) against the platform naming convention (the `naming-convention` skill fetches it):

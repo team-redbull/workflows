@@ -598,7 +598,7 @@
       <table>
         <thead><tr><th>Key</th><th>Lives in</th><th>Effect</th></tr></thead>
         <tbody>
-          <tr><td class="k">OME_URL</td><td class="muted">server-provisioning-config</td><td class="muted">The OpenManage Enterprise appliance. <code>https://</code> only; the worker refuses to start otherwise. No default &mdash; a wrong one is another site's fleet being rebooted.</td></tr>
+          <tr><td class="k">OME_URL</td><td class="muted">server-provisioning-config</td><td class="muted">The OpenManage Enterprise appliance. <code>https://</code> only; the worker refuses to start otherwise. No default &mdash; a wrong one is another site's fleet being rebooted. The appliance itself must sit on a network the iDRACs route to: template capture and deployment make each iDRAC copy its configuration profile to and from a share on the appliance, and an OME reachable only through NAT fails them with <code>SYS045</code>.</td></tr>
           <tr><td class="k">DELL_TEMPLATES</td><td class="muted">server-provisioning-config</td><td class="muted">Redfish model &rarr; iDRAC firmware &rarr; template name. Per firmware because a template only fits the firmware it was captured from. <b>The templates must carry no storage components.</b></td></tr>
           <tr><td class="k">SERVER_NAMER_URL</td><td class="muted">server-provisioning-config</td><td class="muted">The naming service's rename endpoint.</td></tr>
           <tr><td class="k">SERVER_SCAN_URL</td><td class="muted">server-provisioning-config</td><td class="muted">server-scan's API including <code>/api/v1</code>. Read-only here.</td></tr>

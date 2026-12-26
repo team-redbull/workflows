@@ -295,15 +295,73 @@ drift from any source, and is the same read → plan → converge shape
    is left to evidence: once `verifying-config` has reported what real R660
    batches differ by, allowing one template per model is a one-line change.
 
+## Checked on real hardware, 2026-12-26
+
+Four R660s (iDRAC9 7.30.65.51, BIOS 2.11.4) and OME **4.8.0** — so
+KB 000384312 (4.5.x) does not apply. Two templates were made in OME by
+importing SCP content built from one machine's live BIOS (every writable,
+readable attribute: 500) — a BIOS-only one, and one that also carried planted
+iDRAC network, `Users.2` and RAID-reset attributes.
+
+- **The audit holds on real display names.** The BIOS-only template (493
+  attributes as OME reports them) raised **no** hazard. The other raised all
+  seven planted ones — `iDRAC,IPv4 Information` / "IPv4 1 IPv4 DHCP Enable",
+  `iDRAC,IPv4 Static Information` / "IPv4Static 1 Gateway", `iDRAC,NIC
+  Information` / "NIC 1 Enable VLAN", `iDRAC,iDRAC Users` / "Users 2 User Admin
+  User Name" and "… Enable", `RAID,Controller` / "Controller Reset
+  Configuration" and "Foreign Configuration" — and let `iDRAC,RAC Web Server`
+  and `System,Server Power` through.
+- **OME drops `IPv4Static.1#Address` on import**: it is target-specific, so it
+  never reaches a template at all. OME also marks the BIOS "Password Status"
+  `IsIgnored` by itself, and flags password attributes `IsSecure`.
+- **Views:** `Templates({id})/AttributeDetails` is the one that works (as
+  `ome.py` uses). `Views` lists 1 TemplateSpecific, 2 SystemSpecific,
+  3 TargetSpecific, 4 NetworkSpecific, 5, 7, 8; `AttributeViewDetails` answers
+  for 1 and 4, 400 for 2 and 3. **No view carries the SCP / Redfish attribute
+  name** — only an internal `AttributeId`, `AttributeEditInfoId`, the display
+  name and a group path that does not follow the BIOS menus (PXE "Interface"
+  sits under "Connection 1 Settings").
+- **Display names are NOT unique**, in the template (42 names repeated over
+  314 attributes) or the registry (about fifty writable names, up to 26
+  attributes each). Comparing by "first entry wins" reported drift on the
+  template's own source machine and would have PATCHed another device's
+  setting; such names are now unverified and never written (`compare_bios`).
+- **The comparison finds real drift.** Against the other three machines the
+  template from the fourth showed exactly what differs between them:
+  Virtualization Technology, Logical Processor, SR-IOV Global Enable, System
+  Profile, Serial Communication and the boot order.
+- **A per-machine identity rides along.** "NVMe-oF Host Id" (`NvmeofHostId`,
+  derived from the system UUID) differs on every machine, and a template
+  carrying the reference machine's value would give every target the same
+  NVMe-oF host identity — and `verifying-config` would "remediate" it on each.
+  Whether OME's own capture includes it was not seen (the export below could not
+  run); worth deciding whether the audit should refuse identity attributes
+  (`NvmeofHostId`, `NvmeofHostCustomNqn`, iSCSI initiator names) the way it
+  refuses the iDRAC address.
+
+**OME must have an address the iDRACs can reach.** Capturing a template from a
+device makes the iDRAC export its SCP and COPY IT TO A SHARE ON THE APPLIANCE,
+at the address OME reports as "Appliance address in use" (deployment imports
+the same way). On an appliance reachable only through NAT — here an OME VM on a
+pod network, address 10.0.2.2 — the export fails in seconds with **SYS045**
+"Unable to copy the Server Configuration Profile to the network share". On
+iDRAC 7.30.65.51 the iDRAC then rebooted itself about four minutes later
+(**RAC0182**, "reason: watchdog"; it came back on its static address, the host
+was unaffected). So template deployment, and this workflow, need OME on a
+network the iDRACs route to — a pod-network-only OME cannot provision.
+
 ## Still unverified: check these on the first real R660
 
-- The attribute ids OME reports under
+- ~~The attribute ids OME reports under
   `TemplateService/Templates({id})/Views({view})/AttributeViewDetails`, and
-  whether the live template carries anything in the three forbidden groups.
-  Worth checking **before** the audit ships, so day one is not a wall of
-  `TemplateUnsafeError`.
-- Which OME view id holds the deployment attributes on this appliance.
+  whether the live template carries anything in the three forbidden groups.~~
+  **Settled 2026-12-26** (above): no false positive on 493 real BIOS attributes.
+  Whether the DC team's own golden template carries a forbidden group is still
+  theirs to see.
+- ~~Which OME view id holds the deployment attributes on this appliance.~~
+  **Settled:** `AttributeDetails`; no view carries the Redfish name.
 - Whether BIOS attributes on an R660 accept a PATCH to
   `Systems/System.Embedded.1/Bios/Settings` with the values this workflow
   remediates, and that one config job applies them all.
-- Whether the OME appliance is 4.5.x (KB 000384312 applies) or 4.6.0+.
+- ~~Whether the OME appliance is 4.5.x (KB 000384312 applies) or 4.6.0+.~~ The
+  lab appliance was 4.8.0; the production one is still to be read.

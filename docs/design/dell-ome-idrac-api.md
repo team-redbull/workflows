@@ -127,6 +127,19 @@ documentation — only its API documentation.
 
 ## Still unverified: check these on the first real server
 
+**Read-only check on real hardware, 2026-12-26:** four PowerEdge R660 (iDRAC9
+7.30.65.51, BIOS 2.11.4, BOSS-N1 + PERC H755 Front) and an OME 4.8.0 appliance
+with the Advanced+ licence on every device. Only GETs and OME-side template
+imports — no password change, no hostname write, no discovery, no deploy, no
+staging, no reset. What it settled is struck through below; the template side
+is in [`dell-scp-template-r660.md`](dell-scp-template-r660.md#checked-on-real-hardware-2026-12-26).
+Confirmed as written: the probe (one GET, no failed login), `read_identity`,
+`Managers/iDRAC.Embedded.1/Accounts/2` answering with `UserName: root`,
+`ProtocolToDeviceType` giving SERVER = 1000, the device found by
+`DeviceServiceTag`, the template found by `Name`, and `plan_storage` reading the
+BOSS mirror as converged, the PERC by its `RAID.SL.3-1` id and leaving a
+CPU-attached NVMe alone.
+
 - ~~**The template must not carry RAID/storage components.**~~ **Settled
   2026-09-30** — this suspicion was right, for two independent reasons, and the
   run now refuses such a template outright rather than trusting an operator to
@@ -146,12 +159,18 @@ documentation — only its API documentation.
   (`ProfileName eq '<x>'`) work. A 501 was a generic `OmeError`, so the deploy
   step retried it forever. The limb now reads every page and matches `TargetId`
   itself, and a 501 is `OmeRequestRejectedError`.
-- A PERC whose drives are NVMe behind the controller (H965i) versus
-  CPU-attached NVMe: the simulator models both, the hardware decides which the
-  R660s have.
+- ~~A PERC whose drives are NVMe behind the controller (H965i) versus
+  CPU-attached NVMe.~~ **Seen 2026-12-26:** these R660s have a SAS PERC H755
+  Front, and one has a CPU-attached NVMe drive under a `CPU.1` storage member
+  (`RawDevice` volume, no RaidStatus) — neither BOSS nor PERC, left alone as
+  intended. An H965i is still unseen.
 - `ForceRestart` on a machine with no OS. Dell's helpers prefer `GracefulRestart`
   first; a new server has nothing to honour it.
-- **`ServerOS.1.HostName` is the right attribute name.** It follows Dell's
+- **`ServerOS.1.HostName` is the right attribute name.** *Half settled
+  2026-12-26: the attribute exists* under
+  `Managers/iDRAC.Embedded.1/Oem/Dell/DellAttributes/System.Embedded.1` on iDRAC
+  7.30.65.51 (empty on all four machines, so `clear_os_hostname` was a no-op and
+  the PATCH stays untested). It follows Dell's
   `<Group>.<Index>.<Name>` convention (as `Users.2.Password` and `IPv4.1.Address`
   do) and matches racadm's `System.ServerOS.HostName`, but no Dell sample writes
   this specific one. If the PATCH is refused, the fallback is the standard

@@ -692,7 +692,18 @@ def services_app(ome: OmeSim, scan: ScanSim, site_names: dict[str, str] | None =
 
     @app.get("/api/DiscoveryConfigService/DiscoveryConfigGroups")
     async def groups():
-        return {"value": ome.groups}
+        # OME 4.8.0 lists groups WITHOUT DiscoveryConfigTaskParam: the job id is
+        # only in the POST answer, and DiscoveryConfigService/Jobs names it.
+        return {"value": [{k: v for k, v in g.items() if k != "DiscoveryConfigTaskParam"} for g in ome.groups]}
+
+    @app.get("/api/DiscoveryConfigService/Jobs")
+    async def discovery_jobs():
+        return {
+            "value": [
+                {"JobId": g["DiscoveryConfigTaskParam"][0]["TaskId"], "JobName": g["DiscoveryConfigGroupName"]}
+                for g in ome.groups
+            ]
+        }
 
     @app.post("/api/DiscoveryConfigService/DiscoveryConfigGroups")
     async def discover(request: Request):

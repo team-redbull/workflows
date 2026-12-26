@@ -577,6 +577,29 @@ class TestOme:
         assert job == 77 and create.call_count == 0
 
     @respx.mock
+    async def test_discovery_finds_its_job_by_name_when_the_group_listing_omits_it(self):
+        # OME 4.8.0 lists groups without DiscoveryConfigTaskParam; a retry after a
+        # lost POST answer must find the job, not create a second group.
+        _login()
+        respx.get(f"{API}/DiscoveryConfigService/DiscoveryConfigGroups").mock(
+            return_value=httpx.Response(200, json={"value": [
+                {"DiscoveryConfigGroupId": 3, "DiscoveryConfigGroupName": "provision-ABC1234-discover-abcd"},
+            ]})
+        )
+        respx.get(f"{API}/DiscoveryConfigService/Jobs").mock(
+            return_value=httpx.Response(200, json={"value": [
+                {"JobId": 76, "JobName": "another-group"},
+                {"JobId": 79, "JobName": "provision-ABC1234-discover-abcd", "JobStatusId": 2050},
+            ]})
+        )
+        create = respx.post(f"{API}/DiscoveryConfigService/DiscoveryConfigGroups").mock(
+            return_value=httpx.Response(500)
+        )
+        async with ome.session(OME, "u", "p") as client:
+            job = await ome.start_discovery(client, "provision-ABC1234-discover-abcd", IP, "root", "pw")
+        assert job == 79 and create.call_count == 0
+
+    @respx.mock
     async def test_discovery_sends_the_idrac_and_its_root_credential(self):
         _login()
         respx.get(f"{API}/DiscoveryConfigService/DiscoveryConfigGroups").mock(

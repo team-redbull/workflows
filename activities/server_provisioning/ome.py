@@ -10,6 +10,7 @@ The OME surface used here (OME 3.x/4.x REST API):
   GET  /api/DeviceService/Devices?$filter=DeviceServiceTag eq '<tag>'
   GET  /api/DiscoveryConfigService/ProtocolToDeviceType       SERVER's DeviceTypeId
   GET  /api/DiscoveryConfigService/DiscoveryConfigGroups?$top=9999   (find by name)
+  GET  /api/DiscoveryConfigService/Jobs                       a group's job, by JobName
   POST /api/DiscoveryConfigService/DiscoveryConfigGroups      (RunNow discovery)
   GET  /api/JobService/Jobs(<id>)                             LastRunStatus
   GET  /api/TemplateService/Templates?$filter=Name eq '<name>'
@@ -162,6 +163,21 @@ def _task_id(group: dict[str, Any]) -> int | None:
     return None
 
 
+async def _discovery_job_by_name(client: httpx.AsyncClient, group_name: str) -> int | None:
+    """The job of the discovery group called `group_name`, from OME's discovery jobs.
+
+    OME 4.8.0 lists DiscoveryConfigGroups WITHOUT `DiscoveryConfigTaskParam` —
+    the job id is only in the POST answer — so an existing group no longer
+    carries its job. `DiscoveryConfigService/Jobs` names each job after its
+    group (`JobName`). A `$filter=JobName eq` on JobService answers 501 there,
+    so the list is read and matched here. Checked on a real appliance 2026-12-26.
+    """
+    for job in await _get_all(client, "/DiscoveryConfigService/Jobs"):
+        if job.get("JobName") == group_name and job.get("JobId") is not None:
+            return int(job["JobId"])
+    return None
+
+
 async def _server_device_type(client: httpx.AsyncClient) -> int:
     """SERVER's DeviceTypeId, as this appliance numbers it."""
     for item in await _get_all(client, "/DiscoveryConfigService/ProtocolToDeviceType"):
@@ -209,7 +225,7 @@ async def start_discovery(
     groups = await _get_all(client, "/DiscoveryConfigService/DiscoveryConfigGroups?$top=9999")
     for group in groups:
         if group.get("DiscoveryConfigGroupName") == group_name:
-            task_id = _task_id(group)
+            task_id = _task_id(group) or await _discovery_job_by_name(client, group_name)
             if task_id is not None:
                 return task_id
 

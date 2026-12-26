@@ -14,7 +14,7 @@ The OME surface used here (OME 3.x/4.x REST API):
   GET  /api/JobService/Jobs(<id>)                             LastRunStatus
   GET  /api/TemplateService/Templates?$filter=Name eq '<name>'
   POST /api/TemplateService/Actions/TemplateService.Deploy    -> the job id, bare
-  GET  /api/ProfileService/Profiles?$filter=TargetId eq <id>
+  GET  /api/ProfileService/Profiles                           every page, no $filter
 
 EVERY SHAPE HERE WAS CHECKED AGAINST DELL'S OWN CLIENT CODE — the
 `dellemc.openmanage` Ansible collection 9.12.3 (`plugins/module_utils/ome.py`,
@@ -72,7 +72,10 @@ _JOB_FINISHED = {
     2103,  # Canceled
 }
 _SERVER_DEVICE_TYPE_NAME = "SERVER"
-_REJECTED_STATUSES = {400, 404, 409, 422}
+# 501 is OME saying it does not implement the request at all — OME 4.8.0 answers
+# it to `$filter=TargetId eq <n>` on Profiles. Retrying cannot change that, and
+# under the workflow's unbounded retry policy a retryable 501 hangs the run.
+_REJECTED_STATUSES = {400, 404, 409, 422, 501}
 
 
 def _odata_literal(value: str) -> str:
@@ -315,8 +318,15 @@ def _profile(raw: dict[str, Any]) -> OmeProfile:
 
 
 async def device_profile(client: httpx.AsyncClient, device_id: int) -> OmeProfile:
-    """The profile ASSIGNED to this device (ProfileState > 0), compared exactly on TargetId."""
-    profiles = await _get_all(client, f"/ProfileService/Profiles?$filter=TargetId eq {device_id}")
+    """The profile ASSIGNED to this device (ProfileState > 0), compared exactly on TargetId.
+
+    Every page is read and the match made HERE, with no server-side filter:
+    OME 4.8.0 answers `$filter=TargetId eq <n>` — and every other numeric filter
+    on Profiles — with 501 Not Implemented (checked on a real appliance,
+    2026-12-26), while string filters such as `ProfileName eq '<x>'` work. The
+    exact comparison below was already the authority; the filter only narrowed.
+    """
+    profiles = await _get_all(client, "/ProfileService/Profiles")
     assigned = [p for p in profiles if p.get("TargetId") == device_id and (p.get("ProfileState") or 0) > 0]
     return _profile(assigned[0]) if assigned else OmeProfile(found=False)
 

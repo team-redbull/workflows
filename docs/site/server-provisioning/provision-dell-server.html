@@ -504,7 +504,7 @@
           <li><code>IdracCredentialsMissingError</code> &mdash; the configured list changed under the run</li>
           <li><code>IdracRequestRejectedError</code> &mdash; the iDRAC refused the request itself</li>
           <li><code>OmeAuthError</code> &mdash; bad <code>OME_USERNAME</code>/<code>OME_PASSWORD</code></li>
-          <li><code>OmeRequestRejectedError</code> &mdash; OME refused the request itself</li>
+          <li><code>OmeRequestRejectedError</code> &mdash; OME refused the request itself (400, 404, 409, 422), or does not implement it (501)</li>
           <li><code>TemplateNotConfiguredError</code> &mdash; no <code>DELL_TEMPLATES</code> entry for this (model, firmware)</li>
           <li><code>TemplateNotFoundError</code> &mdash; OME holds no template by that name, or several</li>
           <li><code>ProfileConflictError</code> &mdash; the device carries a profile from another template</li>

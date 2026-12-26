@@ -776,8 +776,17 @@ def services_app(ome: OmeSim, scan: ScanSim, site_names: dict[str, str] | None =
 
     @app.get("/api/ProfileService/Profiles")
     async def profiles(request: Request):
-        target = _filter_value(request, "TargetId")
-        return {"value": [p for p in ome.profiles if target is None or str(p["TargetId"]) == target]}
+        # OME 4.8.0 implements no NUMERIC $filter on Profiles: TargetId and
+        # TemplateId answer 501, string fields (ProfileName) work. Seen on a real
+        # appliance 2026-12-26; a client that filters on TargetId never gets past it.
+        if any(_filter_value(request, f) is not None for f in ("TargetId", "TemplateId")):
+            return _error(
+                501,
+                "Unable to complete the request because the resource URI does not exist or is not implemented.",
+                "CGEN1006",
+            )
+        name = _filter_value(request, "ProfileName")
+        return {"value": [p for p in ome.profiles if name is None or p.get("ProfileName") == name]}
 
     @app.post("/namer/rename")
     async def rename(request: Request):

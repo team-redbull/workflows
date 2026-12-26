@@ -140,9 +140,12 @@ documentation — only its API documentation.
   fragility of KB 000326070.
 - Which `ProfileState` a deployed profile really reaches in this OME version,
   and whether the naming service renames with the same `PUT` as above.
-- Whether this OME version answers the `$filter=TargetId eq <n>` on
-  Profiles. The code re-filters client-side, so ignoring the filter is safe but
-  slower.
+- ~~Whether this OME version answers the `$filter=TargetId eq <n>` on
+  Profiles.~~ **Settled 2026-12-26, on a real OME 4.8.0: it does not.** It
+  answers **501 Not Implemented**, to `TemplateId eq <n>` as well; string filters
+  (`ProfileName eq '<x>'`) work. A 501 was a generic `OmeError`, so the deploy
+  step retried it forever. The limb now reads every page and matches `TargetId`
+  itself, and a 501 is `OmeRequestRejectedError`.
 - A PERC whose drives are NVMe behind the controller (H965i) versus
   CPU-attached NVMe: the simulator models both, the hardware decides which the
   R660s have.

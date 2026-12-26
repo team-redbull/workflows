@@ -641,6 +641,34 @@ class TestOme:
                 await ome.deploy_template(client, 3, "ocp-r660", 2)
 
     @respx.mock
+    async def test_the_profile_is_found_without_a_server_side_filter(self):
+        # OME 4.8.0 answers `$filter=TargetId eq <n>` with 501, so the limb reads
+        # every page and matches TargetId itself.
+        _login()
+        route = respx.get(url__startswith=f"{API}/ProfileService/Profiles").mock(
+            return_value=httpx.Response(200, json={"value": [
+                {"Id": 8, "TargetId": 1, "ProfileName": "other", "ProfileState": 4},
+                {"Id": 9, "TargetId": 2, "ProfileName": "mine", "TemplateId": 3, "ProfileState": 4},
+            ]})
+        )
+        async with ome.session(OME, "u", "p") as client:
+            profile = await ome.device_profile(client, 2)
+        assert profile.found and profile.profile_name == "mine"
+        assert "$filter" not in str(route.calls.last.request.url)
+
+    @respx.mock
+    async def test_a_request_ome_does_not_implement_is_permanent(self):
+        # A 501 cannot change on retry; retried, it would hang the run forever.
+        _login()
+        respx.get(url__startswith=f"{API}/ProfileService/Profiles").mock(
+            return_value=httpx.Response(501, json={"error": {"@Message.ExtendedInfo": [
+                {"Message": "not implemented", "MessageId": "CGEN1006"}]}})
+        )
+        async with ome.session(OME, "u", "p") as client:
+            with pytest.raises(OmeRequestRejectedError, match="501"):
+                await ome.device_profile(client, 2)
+
+    @respx.mock
     async def test_deploy_returns_the_job_ome_answers_with(self):
         _login()
         respx.get(url__startswith=f"{API}/ProfileService/Profiles").mock(

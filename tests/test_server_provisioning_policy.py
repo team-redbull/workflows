@@ -23,8 +23,12 @@ from workflow_domains.server_provisioning.template_policy import (
     STORAGE,
     USERS,
     audit_template,
+    bios_intent,
     describe_drift,
     describe_hazards,
+    describe_unverified,
+    repeated_bios_names,
+    unverifiable,
 )
 from workflow_domains.server_provisioning.server_name import (
     MAX_NAME_LENGTH,
@@ -277,6 +281,40 @@ class TestTemplateAudit:
         assert "iDRAC,IPv4 Information,Address" in described
         assert "reachable only at the rack" in described
 
+
+class TestBiosIntent:
+    """What verifying-config may compare: only a name that says ONE value."""
+
+    @staticmethod
+    def _attr(group: str, name: str, value: str) -> TemplateAttribute:
+        return TemplateAttribute(attribute_id=1, name=name, group=group, value=value)
+
+    def test_a_name_the_template_repeats_is_left_out_and_reported(self):
+        # A real R660 template repeats 42 names over 314 attributes; keyed by
+        # name they collapsed to the last device's value.
+        attrs = [
+            self._attr("BIOS,Connection 1 Settings", "Interface", "NIC.Integrated.1-1-1"),
+            self._attr("BIOS,Connection 2 Settings", "Interface", "NIC.Embedded.1-1-1"),
+            self._attr("BIOS,System Profile Settings", "System Profile", "PerfOptimized"),
+        ]
+        assert repeated_bios_names(attrs) == ["Interface"]
+        assert bios_intent(attrs) == {"System Profile": "PerfOptimized"}
+
+    def test_ambiguous_write_only_and_unknown_attributes_are_all_unverified(self):
+        compared = [
+            BiosComparison(display_name="Interface", intended="x", ambiguous=True),
+            BiosComparison(display_name="Setup Password", attribute_name="SetupPassword",
+                           intended="******", write_only=True),
+            BiosComparison(display_name="Some New Knob", intended="On"),
+            BiosComparison(display_name="System Profile", attribute_name="SysProfile",
+                           intended="PerfOptimized", actual="Custom"),
+        ]
+        assert [c.display_name for c in unverifiable(compared)] == [
+            "Interface", "Setup Password", "Some New Knob"
+        ]
+        assert not any(c.drifted for c in compared[:3]) and compared[3].drifted
+        text = describe_unverified(unverifiable(compared))
+        assert "several BIOS attributes share" in text and "write-only" in text and "registry" in text
 
 class TestDriftReporting:
     def test_a_long_drift_list_is_capped_so_the_failure_stays_readable(self):

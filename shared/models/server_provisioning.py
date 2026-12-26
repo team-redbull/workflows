@@ -192,11 +192,22 @@ class RebootResult(BaseModel):
 class BiosComparison(BaseModel):
     """One BIOS attribute the template meant to set, against what the machine has.
 
-    `attribute_name` is None when the machine's BIOS attribute registry has no
-    entry with that display name — reported rather than dropped, because
-    silence would read as "verified" when it means "not checked". That happens
-    when a template built for one firmware names an attribute another firmware
-    does not have, which is the exact case Dell warns about.
+    `attribute_name` is None when the display name does not lead to exactly ONE
+    registry entry — reported rather than dropped, because silence would read
+    as "verified" when it means "not checked":
+
+      * no entry: a template built for one firmware names an attribute another
+        firmware does not have, which is the exact case Dell warns about;
+      * several (`ambiguous`): the BIOS repeats the name per device. An R660 on
+        BIOS 2.11.4 has about fifty writable display names shared by two to
+        twenty-six attributes each (PXE/HTTP/iSCSI/NVMe-oF device settings, and
+        System/Setup Password with their Old* twins), and nothing OME reports
+        says which one a template meant. Picking one compared — and remediated —
+        the wrong attribute.
+
+    `write_only` attributes (BIOS passwords, CHAP secrets) read back as null,
+    so they can never match and are never verified: treated as drift, the
+    remediation would write the template's value into a password.
     """
 
     display_name: str
@@ -204,10 +215,17 @@ class BiosComparison(BaseModel):
     intended: str | None = None
     actual: str | None = None
     read_only: bool = False
+    write_only: bool = False
+    ambiguous: bool = False
 
     @property
     def verifiable(self) -> bool:
-        return bool(self.attribute_name) and not self.read_only and self.intended is not None
+        return (
+            bool(self.attribute_name)
+            and not self.read_only
+            and not self.write_only
+            and self.intended is not None
+        )
 
     @property
     def drifted(self) -> bool:

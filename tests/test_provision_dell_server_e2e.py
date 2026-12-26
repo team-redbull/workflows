@@ -375,6 +375,54 @@ async def test_a_setting_the_deployment_silently_skipped_is_fixed(world: World):
     assert world.ome.deploy_calls == 1
 
 
+async def test_device_repeated_names_and_passwords_are_never_compared_or_patched(world: World):
+    """What a real R660 template carries (seen 2026-12-26): "Interface" once per
+    PXE device, "System Password" shared with the hidden OldSysPassword, and
+    write-only passwords that read back as null. None names one readable value,
+    so none is compared — and none is ever PATCHed. Before this, the first
+    registry entry won: the source machine of a template showed drift on
+    another device's setting, and the remediation would have written it."""
+    world.idrac.bios_registry += [
+        {"AttributeName": "PxeDev1Interface", "DisplayName": "Interface", "ReadOnly": False,
+         "Type": "Enumeration", "Value": []},
+        {"AttributeName": "PxeDev2Interface", "DisplayName": "Interface", "ReadOnly": False,
+         "Type": "Enumeration", "Value": []},
+        {"AttributeName": "SysPassword", "DisplayName": "System Password", "ReadOnly": False,
+         "WriteOnly": True, "Type": "Password", "Value": []},
+        {"AttributeName": "OldSysPassword", "DisplayName": "System Password", "ReadOnly": False,
+         "WriteOnly": True, "Hidden": True, "Type": "Password", "Value": []},
+        {"AttributeName": "SetupPassword", "DisplayName": "Setup Password", "ReadOnly": False,
+         "WriteOnly": True, "Type": "Password", "Value": []},
+    ]
+    world.idrac.bios.update({"PxeDev1Interface": "NIC.Embedded.1-1-1", "PxeDev2Interface": "NIC.Embedded.1-1-1"})
+    world.ome.template_attribute_groups.append(
+        {
+            "DisplayName": "BIOS",
+            "SubAttributeGroups": [
+                {"DisplayName": "Connection 1 Settings", "SubAttributeGroups": [], "Attributes": [
+                    {"AttributeId": 373, "DisplayName": "Interface", "Value": "NIC.Integrated.1-1-1",
+                     "IsIgnored": False}]},
+                {"DisplayName": "Connection 2 Settings", "SubAttributeGroups": [], "Attributes": [
+                    {"AttributeId": 380, "DisplayName": "Interface", "Value": "NIC.Integrated.1-2-1",
+                     "IsIgnored": False}]},
+                {"DisplayName": "System Security", "SubAttributeGroups": [], "Attributes": [
+                    {"AttributeId": 950, "DisplayName": "System Password", "Value": "******",
+                     "IsIgnored": False},
+                    {"AttributeId": 951, "DisplayName": "Setup Password", "Value": "******",
+                     "IsIgnored": False}]},
+            ],
+        }
+    )
+    result = await _run()
+
+    # Interface: repeated in the template. System Password: shared in the
+    # registry. Setup Password: write-only. All three reported, none compared.
+    assert result.bios_attributes_unverified == 3
+    assert result.bios_attributes_remediated == 0
+    patched = {name for body in world.idrac.bios_patches for name in body}
+    assert not patched & {"PxeDev1Interface", "PxeDev2Interface", "SysPassword", "OldSysPassword", "SetupPassword"}
+    assert world.idrac.bios["PxeDev1Interface"] == "NIC.Embedded.1-1-1"
+
 async def test_an_attribute_this_firmware_lacks_is_reported_not_failed(world: World):
     """A template built for another firmware level names attributes the target
     does not have. Dell's documented consequence, and a coverage gap to report

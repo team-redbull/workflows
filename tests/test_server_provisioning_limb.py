@@ -304,6 +304,34 @@ class TestBiosComparison:
         assert compared.read_only and not compared.drifted
 
 
+    @respx.mock
+    async def test_a_display_name_several_attributes_share_is_never_compared(self):
+        """An R660 repeats "Interface" once per PXE device (and ~50 other names).
+        Taking the first entry compared — and would have remediated — the wrong
+        device's setting, even against the template's own source machine."""
+        respx.get(REGISTRY).mock(return_value=httpx.Response(200, json={"RegistryEntries": {"Attributes": [
+            {"AttributeName": "PxeDev1Interface", "DisplayName": "Interface", "ReadOnly": False},
+            {"AttributeName": "PxeDev2Interface", "DisplayName": "Interface", "ReadOnly": False},
+        ]}}))
+        respx.get(BIOS).mock(return_value=httpx.Response(200, json={"Attributes": {
+            "PxeDev1Interface": "NIC.Embedded.1-1-1", "PxeDev2Interface": "NIC.Integrated.1-1-1"}}))
+        [compared] = await idrac.compare_bios(IP, "root", "pw", {"Interface": "NIC.Integrated.1-1-1"})
+        assert compared.ambiguous and compared.attribute_name is None
+        assert not compared.verifiable and not compared.drifted
+
+    @respx.mock
+    async def test_a_write_only_attribute_is_never_drift(self):
+        """BIOS passwords read back as null: compared, they would drift forever
+        and the remediation would write the template's value into a password."""
+        respx.get(REGISTRY).mock(return_value=httpx.Response(200, json={"RegistryEntries": {"Attributes": [
+            {"AttributeName": "SetupPassword", "DisplayName": "Setup Password", "ReadOnly": False,
+             "WriteOnly": True, "Type": "Password"},
+        ]}}))
+        respx.get(BIOS).mock(return_value=httpx.Response(200, json={"Attributes": {"SetupPassword": None}}))
+        [compared] = await idrac.compare_bios(IP, "root", "pw", {"Setup Password": "******"})
+        assert compared.write_only and compared.attribute_name == "SetupPassword"
+        assert not compared.verifiable and not compared.drifted
+
 class TestStageBios:
     @respx.mock
     async def test_one_patch_stages_the_values_and_creates_the_job(self):

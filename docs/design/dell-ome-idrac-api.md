@@ -156,9 +156,18 @@ documentation — only its API documentation.
   do) and matches racadm's `System.ServerOS.HostName`, but no Dell sample writes
   this specific one. If the PATCH is refused, the fallback is the standard
   `PATCH Systems/System.Embedded.1 {"HostName": ""}`.
-- **Which BIOS display names an R660's registry actually carries**, and whether
-  any two share one — the registry is flat, so a duplicate display name cannot
-  be disambiguated and the first wins (`compare_bios`).
+- ~~**Which BIOS display names an R660's registry actually carries**, and whether
+  any two share one.~~ **Settled 2026-12-26 on a real R660 (BIOS 2.11.4): many
+  do.** 915 registry attributes, about fifty writable display names shared by two
+  to twenty-six attributes (PXE/HTTP/iSCSI/NVMe-oF device settings; "System
+  Password"/"Setup Password" beside their hidden `Old*` twins). "First wins"
+  reported drift on a template's own source machine (`HttpDev1DhcpEnDis` for
+  another device's "DHCP") and would have PATCHed it. OME gives no bridge: its
+  `AttributeDetails` group paths do not follow the BIOS menus and no view
+  carries the Redfish name. So a shared name is now reported, never compared or
+  remediated, and so is a name the template repeats (42 names over 314
+  attributes in a real R660 template) and a `WriteOnly` attribute (passwords
+  read back as null).
 - **Proxy:** httpx ignores CIDR entries in `NO_PROXY`. If the worker pod ever gets
   an `HTTPS_PROXY`, iDRAC traffic would go through the proxy unless the iDRAC
   addresses are listed in a form httpx matches.

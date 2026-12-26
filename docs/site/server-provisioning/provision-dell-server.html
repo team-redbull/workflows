@@ -474,9 +474,12 @@
               "boss_raid1_created": true, "non_raid_drives_converted": 4,
               "os_hostname_cleared": true, "bios_attributes_checked": 37,
               "bios_attributes_remediated": 1, "bios_attributes_unverified": 0 } }</pre>
-          <p class="note"><code>bios_attributes_unverified</code> counts attributes the template names
-          that this machine&rsquo;s BIOS registry does not have &mdash; the honest coverage gap, and what
-          says whether one template can serve several firmware levels.
+          <p class="note"><code>bios_attributes_unverified</code> counts the template&rsquo;s BIOS attributes
+          the run could not check, and therefore never fixes: a name this machine&rsquo;s BIOS registry does
+          not have (what says whether one template can serve several firmware levels), a name several BIOS
+          attributes share or the template itself repeats (an R660 repeats &ldquo;Interface&rdquo;,
+          &ldquo;VLAN ID&rdquo; and others once per PXE device, and OME does not say which one is meant),
+          and a write-only attribute such as a BIOS password, which always reads back empty.
           <code>initial_credential</code> names the credential by <em>position</em>
           (<code>target</code>, <code>factory-1</code>), never by value &mdash; it tells you whether the
           machine arrived factory-fresh without telling you the password.</p>

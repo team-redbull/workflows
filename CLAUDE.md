@@ -304,7 +304,14 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     accepts, which is what makes an attribute both checkable and fixable, and the iDRAC's own
     attributes have no such published bridge. An attribute the registry does not know is
     REPORTED (`bios_attributes_unverified`), never silently passed — that count is the evidence
-    for whether one template can serve several firmware levels.
+    for whether one template can serve several firmware levels. **A display name is a bridge only
+    when it names ONE attribute:** a name several registry attributes share (about fifty on an
+    R660: one "Interface" per PXE device, "System Password" beside `OldSysPassword`), a name the
+    template repeats, and a `WriteOnly` attribute (reads back null) are reported the same way and
+    NEVER compared or remediated. "First entry wins" showed drift on a template's own source
+    machine and would have PATCHed another device's setting (real R660 + OME 4.8, 2026-12-26).
+    Do not re-add a guess: OME's group paths do not follow the BIOS menus and no OME view carries
+    the Redfish name.
   - **The factory OS hostname is blanked** (`Miniwinpc`), unconditionally, after the in-use guard
     and before OME discovery: while one is set OME shows it instead of the machine's address next
     to the profile. A machine being provisioned has no OS, so anything there is stale.

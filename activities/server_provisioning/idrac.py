@@ -244,16 +244,20 @@ async def read_identity(idrac_ip: str, username: str, password: str) -> IdracIde
     )
 
 
-def _registry_by_display(registry: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """DisplayName -> registry entry, for the attributes a template can name."""
+def _registry_by_display(registry: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """DisplayName -> EVERY registry entry carrying it.
+
+    All of them, not the first: a display name the BIOS repeats is not one
+    attribute, and the caller must be able to see that.
+    """
     entries = (registry.get("RegistryEntries") or {}).get("Attributes") or []
-    by_display: dict[str, dict[str, Any]] = {}
+    by_display: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         display = str(entry.get("DisplayName") or "").strip()
-        if display and display not in by_display:
-            by_display[display] = entry
+        if display:
+            by_display.setdefault(display, []).append(entry)
     return by_display
 
 
@@ -287,13 +291,21 @@ async def compare_bios(
     `attribute_name=None` rather than dropped — silence would read as "verified"
     when it means "not checked".
 
-    A LIMIT worth knowing: the registry is flat, so two attributes sharing a
-    display name cannot be told apart and the first wins. Dell's own client
-    disambiguates by the GROUP PATH when it reads a template
-    (`recurse_subattr_list` joins the group DisplayNames), but the BIOS registry
-    carries no such path, so there is nothing here to join on. Dell's BIOS
-    display names are unique in practice; if that ever stops being true, the
-    symptom is one attribute verified in place of another.
+    A DISPLAY NAME SEVERAL ATTRIBUTES SHARE IS REPORTED, NEVER RESOLVED. An R660
+    on BIOS 2.11.4 has 915 registry attributes and about fifty writable display
+    names carried by two to twenty-six of them — "Interface", "Protocol",
+    "VLAN ID" once per PXE device, "DHCP" per HTTP device and iSCSI connection,
+    "System Password" beside the hidden `OldSysPassword`. This used to take the
+    first entry, and against a template captured from the very machine it was
+    compared with, that reported `HttpDev1DhcpEnDis` as drift (the template's
+    "DHCP" was another device's) and would have PATCHed it. Nothing OME reports
+    can tell them apart: `AttributeDetails` carries an internal AttributeId, the
+    display name and a group path that does not follow the BIOS menus (OME 4.8
+    files PXE "Interface" under "Connection 1 Settings"), and no view carries
+    the Redfish name. Checked on real hardware 2026-12-26.
+
+    A WRITE-ONLY attribute (the registry's `WriteOnly`: BIOS passwords, CHAP
+    secrets) reads back as null, so it is flagged and never compared.
     """
     async with _client(idrac_ip, username, password) as client:
         registry = await _get(client, BIOS_REGISTRY)
@@ -302,10 +314,13 @@ async def compare_bios(
 
     compared: list[BiosComparison] = []
     for display, value in intended.items():
-        entry = by_display.get(display)
-        if entry is None:
-            compared.append(BiosComparison(display_name=display, intended=value))
+        entries = by_display.get(display) or []
+        if len(entries) != 1:
+            compared.append(
+                BiosComparison(display_name=display, intended=value, ambiguous=len(entries) > 1)
+            )
             continue
+        entry = entries[0]
         name = str(entry.get("AttributeName") or "")
         actual = current.get(name)
         compared.append(
@@ -315,6 +330,7 @@ async def compare_bios(
                 intended=_value_name(entry, value),
                 actual=None if actual is None else str(actual),
                 read_only=bool(entry.get("ReadOnly")),
+                write_only=bool(entry.get("WriteOnly")),
             )
         )
     return compared

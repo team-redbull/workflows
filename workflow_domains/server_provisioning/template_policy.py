@@ -172,17 +172,33 @@ def audit_template(attributes: list[TemplateAttribute]) -> list[Hazard]:
 # reported as unverified rather than guessed at.
 
 
+def _deployed_bios(attributes: list[TemplateAttribute]) -> list[TemplateAttribute]:
+    return [a for a in attributes if not a.is_ignored and _BIOS_GROUP in a.group.lower()]
+
+
+def repeated_bios_names(attributes: list[TemplateAttribute]) -> list[str]:
+    """BIOS display names the template itself carries more than once.
+
+    A real R660 template repeats 42 of them over 314 attributes — one "VLAN ID"
+    per PXE device, and so on. Keyed by display name they collapse to whichever
+    came last, so none of them names ONE value to check: they are left out of
+    `bios_intent` and counted as unverified, never compared.
+    """
+    seen: dict[str, int] = {}
+    for attribute in _deployed_bios(attributes):
+        seen[attribute.name] = seen.get(attribute.name, 0) + 1
+    return sorted(name for name, count in seen.items() if count > 1)
+
+
 def bios_intent(attributes: list[TemplateAttribute]) -> dict[str, str | None]:
     """The BIOS attributes a template would deploy, keyed by display name.
 
     Ignored attributes are skipped — OME does not deploy them, so the machine
-    is under no obligation to match them.
+    is under no obligation to match them. So is every name the template repeats
+    (`repeated_bios_names`): it does not say which value is meant.
     """
-    return {
-        attribute.name: attribute.value
-        for attribute in attributes
-        if not attribute.is_ignored and _BIOS_GROUP in attribute.group.lower()
-    }
+    repeated = set(repeated_bios_names(attributes))
+    return {a.name: a.value for a in _deployed_bios(attributes) if a.name not in repeated}
 
 
 def bios_drift(compared: list[BiosComparison]) -> list[BiosComparison]:
@@ -193,15 +209,30 @@ def bios_drift(compared: list[BiosComparison]) -> list[BiosComparison]:
 def unverifiable(compared: list[BiosComparison]) -> list[BiosComparison]:
     """Attributes that could not be checked at all — the honest coverage gap.
 
-    Almost always a template naming something this firmware does not have, which
-    is exactly what Dell warns of when a template and a target differ in
-    version. Reported, never silently passed.
+    Three causes, all reported and none silently passed: a name this firmware's
+    registry does not have (Dell's warning about a template and a target that
+    differ in version), a name several registry attributes share, and a
+    write-only attribute that reads back as null.
     """
     return [
         attribute
         for attribute in compared
-        if not attribute.read_only and attribute.intended is not None and not attribute.attribute_name
+        if not attribute.read_only
+        and attribute.intended is not None
+        and (not attribute.attribute_name or attribute.write_only)
     ]
+
+
+def _why_unverified(attribute: BiosComparison) -> str:
+    if attribute.ambiguous:
+        return "several BIOS attributes share this name"
+    if attribute.write_only:
+        return "write-only, reads back empty"
+    return "not in this BIOS's registry"
+
+
+def describe_unverified(compared: list[BiosComparison]) -> str:
+    return _listed([f"{a.display_name} ({_why_unverified(a)})" for a in compared])
 
 
 # A template deployed onto a firmware that does not match it can fail dozens of

@@ -180,6 +180,8 @@ with workflow.unsafe.imports_passed_through():
         bios_intent,
         describe_drift,
         describe_hazards,
+        describe_unverified,
+        repeated_bios_names,
         unverifiable,
     )
     from workflow_domains.server_provisioning.server_name import (
@@ -628,7 +630,11 @@ class ProvisionDellServerWorkflow:
         """
         self._phase("verifying-config")
         intended = bios_intent(attributes)
+        # Names the template carries more than once say no single value, so
+        # they are never compared — counted with the unverified, not dropped.
+        repeated = repeated_bios_names(attributes)
         if not intended:
+            self._bios_unverified = len(repeated)
             return None
         verification = await self._run(
             verify_bios_configuration, BiosVerifyRequest(idrac=target, intended=intended)
@@ -638,20 +644,23 @@ class ProvisionDellServerWorkflow:
         self._progress.bios_attributes_checked = len(verification.compared)
         self._progress.bios_attributes_drifted = len(drifted)
         self._bios_checked = len(verification.compared)
-        self._bios_unverified = len(unchecked)
+        self._bios_unverified = len(unchecked) + len(repeated)
         if remediating:
             self._bios_remediated = len(drifted)
 
-        if unchecked:
-            # Not a failure: this is a template naming an attribute the target's
-            # firmware does not have, which is Dell's documented consequence of
-            # a version difference. Loud in the log, and counted in the result,
+        if unchecked or repeated:
+            # Not a failure: a name the target's firmware does not have (Dell's
+            # documented consequence of a version difference), one the BIOS
+            # repeats per device, or a write-only password. None of them can be
+            # checked, and none is EVER remediated — remediating a guess writes
+            # the wrong attribute. Loud in the log, and counted in the result,
             # because it is the evidence for whether a golden template is safe.
             workflow.logger.warning(
-                "%d template BIOS attribute(s) are not in %s's registry and were not verified: %s",
-                len(unchecked),
+                "%d template BIOS attribute(s) were not verified on %s: %s%s",
+                len(unchecked) + len(repeated),
                 target.idrac_ip,
-                ", ".join(a.display_name for a in unchecked),
+                describe_unverified(unchecked),
+                f"; repeated in the template itself: {', '.join(repeated)}" if repeated else "",
             )
         if not drifted:
             return None

@@ -179,6 +179,9 @@ class IdracSim:
         default_factory=lambda: {"SysProfile": "PerfPerWattOptimizedOs", "BootMode": "Uefi"}
     )
     bios_pending: dict[str, str] = field(default_factory=dict)
+    # Every attribute set PATCHed to Bios/Settings, in order — what a test asserts
+    # was (and, above all, was NOT) remediated.
+    bios_patches: list[dict[str, Any]] = field(default_factory=list)
     bios_registry: list[dict[str, Any]] = field(
         default_factory=lambda: [
             {
@@ -343,10 +346,18 @@ class OmeSim:
         be unable to apply attribute changes because the older iDRAC version may
         not support all attributes". Nothing about the job status shows it.
         """
-        by_display = {e["DisplayName"]: e for e in idrac.bios_registry}
+        by_display: dict[str, list[dict[str, Any]]] = {}
+        for e in idrac.bios_registry:
+            by_display.setdefault(e["DisplayName"], []).append(e)
         for display, value in self.template_bios_intent().items():
-            entry = by_display.get(display)
-            if entry is None or entry.get("ReadOnly") or display in self.template_apply_failures:
+            entries = by_display.get(display) or []
+            # A real import names the attribute itself; this simulated template,
+            # like OME's report, has only the display name, so a name several
+            # registry attributes share cannot be applied to the right one.
+            if len(entries) != 1 or display in self.template_apply_failures:
+                continue
+            entry = entries[0]
+            if entry.get("ReadOnly"):
                 continue
             resolved = next(
                 (v["ValueName"] for v in entry.get("Value") or [] if v["ValueDisplayName"] == value),
@@ -491,7 +502,13 @@ def idrac_app(sim: IdracSim) -> FastAPI:
 
     @app.get(f"{SYSTEM}/Bios")
     async def bios():
-        return {"Id": "BIOS.Setup.1-1", "Attributes": dict(sim.bios)}
+        # A WriteOnly attribute (BIOS passwords, CHAP secrets) reads back as
+        # null on a real iDRAC, whatever it was set to.
+        write_only = {e["AttributeName"] for e in sim.bios_registry if e.get("WriteOnly")}
+        return {
+            "Id": "BIOS.Setup.1-1",
+            "Attributes": {k: None if k in write_only else v for k, v in sim.bios.items()},
+        }
 
     @app.get(f"{SYSTEM}/Bios/BiosRegistry")
     async def bios_registry():
@@ -505,6 +522,7 @@ def idrac_app(sim: IdracSim) -> FastAPI:
         body = await request.json()
         if (body.get("@Redfish.SettingsApplyTime") or {}).get("ApplyTime") != "OnReset":
             return _error(400, "SettingsApplyTime OnReset is required to create a config job")
+        sim.bios_patches.append(dict(body.get("Attributes") or {}))
         sim.bios_pending.update(body.get("Attributes") or {})
 
         def apply_pending() -> None:

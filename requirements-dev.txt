@@ -12,6 +12,7 @@
 -r activities/cluster_lifecycle/requirements.txt
 pytest>=8,<10
 pytest-asyncio>=1,<2
+pytest-xdist>=3,<4
 respx>=0.22,<1
 # The dead-code gates of CI's `test` job (pyproject.toml). Pinned exactly: a new
 # version can find new things with no change here.

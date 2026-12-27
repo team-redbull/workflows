@@ -253,7 +253,7 @@ def loaded_files(root: Path, entrypoints: tuple[str, ...]) -> set[str]:
 # --- the decision -------------------------------------------------------------------------
 
 
-def _readable_module(root: Path, path: str) -> bool:
+def is_readable_module(root: Path, path: str) -> bool:
     if not path.endswith(".py") or not (root / path).is_file():
         return False
     try:
@@ -302,7 +302,7 @@ def affected_images(changed: list[str], images: list[Image], root: Path = REPO_R
                 continue                  # another image's Dockerfile / requirements.txt
             if not image.entrypoints:
                 add(image, f"{path} (copied into the image)")
-            elif not _readable_module(root, path):
+            elif not is_readable_module(root, path):
                 add(image, f"{path} (not a Python module readable at HEAD: a data file, a deletion or a rename — built wide)")
             elif path in image.loaded:
                 add(image, f"{path} (loaded)")

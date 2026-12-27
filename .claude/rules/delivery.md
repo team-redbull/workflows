@@ -17,7 +17,8 @@ Checker ids in brackets.
   `workflow_domains.main_worker_init`, also serving the API), one per limb
   (`activities/<limb>/Dockerfile`, CMD `activities.<limb>.worker_init`), and the docs
   site (`docs/Dockerfile`). [DL001]
-- **`build.yml`**: the `test` job runs the whole suite on every push and every image job
+- **`build.yml`**: the `test` job runs the whole suite on `main` and, on a branch, the tests
+  the change can reach (`scripts/affected_tests.py`, everything when unsure); every image job
   needs it, so a red test builds nothing and bumps nothing. Before the suite it runs the
   dead-code gates (CLAUDE.md §9): `ruff check .` (F401, F841), `vulture` and
   `scripts/check_image_dependencies.py` (deptry per image), pinned in

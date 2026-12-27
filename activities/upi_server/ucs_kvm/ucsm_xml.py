@@ -22,9 +22,9 @@ import math
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import httpx
 
@@ -241,6 +241,23 @@ async def _set_admin_power(session: UcsmSession, server_dn: str, value: str) -> 
     )
 
 
+async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
+    """Await `work` whatever cancels arrive meanwhile; a cancel is raised once it is done.
+
+    Not `asyncio.shield`: that returns at the cancel, and the caller would close
+    the session `work` is still using.
+    """
+    task, cancelled = asyncio.ensure_future(work), False
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            cancelled = True
+    task.result()
+    if cancelled:
+        raise asyncio.CancelledError
+
+
 async def hard_power_cycle(
     session: UcsmSession,
     server_dn: str,
@@ -330,8 +347,8 @@ async def hard_power_cycle(
                 await sleep(5)
         finally:
             # Whatever ended the wait — an error, the run's cancel — the server is
-            # asked back on. Shielded: a second cancel does not cut the request.
-            await asyncio.shield(back_on())
+            # asked back on, and this session stays open until it was.
+            await _to_the_end(back_on())
     deadline = answered() + _ON_WITHIN
     unit = await read()
     while not (unit.oper_power == "on" and not unit.fsm_descr) and answered() < deadline:

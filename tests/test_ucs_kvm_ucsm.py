@@ -274,6 +274,34 @@ async def test_a_cancel_after_admin_down_still_powers_the_server_on(ucsm):
     assert ucsm.power_writes == [ucsm_xml.POWER_HARD_RESET, ucsm_xml.POWER_OFF, ucsm_xml.POWER_ON]
 
 
+async def test_a_cancel_while_the_power_on_waits_out_an_outage_still_powers_the_server_on(ucsm):
+    ucsm.ignores_reset = True
+    clock = Clock()
+    outage = True
+    waiting, over = asyncio.Event(), asyncio.Event()
+
+    def off_then_silent(request: httpx.Request) -> bool:
+        return outage and ucsm.power_writes[-1:] == [ucsm_xml.POWER_OFF] and b"admin-up" in request.content
+
+    _silent_while(ucsm, off_then_silent)
+
+    async def sleep(seconds: float) -> None:
+        await clock.sleep(seconds)
+        if ucsm.power_writes[-1:] == [ucsm_xml.POWER_OFF] and ucsm.power == "off":
+            waiting.set()
+            await over.wait()
+
+    cycle = asyncio.create_task(_cycle(clock, sleep=sleep))
+    await asyncio.wait_for(waiting.wait(), 10)
+    cycle.cancel()  # the run's eject, while admin-up is being asked again
+    await asyncio.sleep(0.01)
+    outage = False
+    over.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(cycle, 10)
+    assert ucsm.power_writes[-1] == ucsm_xml.POWER_ON
+
+
 async def test_an_admin_up_that_fails_says_the_server_may_be_off(ucsm):
     ucsm.ignores_reset = True
     clock = Clock()

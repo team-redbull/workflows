@@ -150,15 +150,15 @@ def test_the_edge_refuses_what_the_run_would():
     with pytest.raises(ValueError, match="only for kind `mce`"):
         CreateUpiClusterRequest(cluster="ocp4-x", site="tlv", kind="standalone", mce_values="a: 1")
     disk = "/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0"
-    run = AddServerToUpiRequest(cluster="ocp4-x", server_name="OCP-R760-1", root_device=disk).run_input()
+    run = AddServerToUpiRequest(cluster="ocp4-x", server_names=["OCP-R760-1"], root_device=disk).run_input("OCP-R760-1")
     assert (run.server_name, run.root_device) == ("OCP-R760-1", disk)
     with pytest.raises(ValueError):
-        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1", root_device=disk, bond_mode="balance-rr")
+        AddServerToUpiRequest(cluster="ocp4-x", server_names=["s1"], root_device=disk, bond_mode="balance-rr")
     # root_device is required, with no default (2026-12-27), and must be a /dev/ path.
     with pytest.raises(ValueError):
-        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1")
+        AddServerToUpiRequest(cluster="ocp4-x", server_names=["s1"])
     with pytest.raises(ValueError):
-        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1", root_device="sda")
+        AddServerToUpiRequest(cluster="ocp4-x", server_names=["s1"], root_device="sda")
 
 
 def test_an_mce_is_named_by_the_convention_for_its_own_site():

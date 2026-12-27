@@ -368,7 +368,7 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, n
     @activity.defn
     async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
         calls.setdefault("iso", []).append((request.hostname, request.vlan_id, [m.mac for m in request.members]))
-        return NodeIso(file_name=f"{request.hostname}.iso", url=f"http://isos/{request.hostname}.iso",
+        return NodeIso(url=f"http://isos/{request.hostname}.iso",
                        config_sha256="x", size_bytes=1, built=True)
 
     @activity.defn

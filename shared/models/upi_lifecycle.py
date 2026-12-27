@@ -381,7 +381,6 @@ class NodeIsoRequest(BaseModel):
 class NodeIso(BaseModel):
     """The ISO the BMC fetches: `url` under the worker's ISO_BASE_URL."""
 
-    file_name: str
     url: str
     config_sha256: str
     size_bytes: int

@@ -240,7 +240,7 @@ async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
             heartbeat=lambda: activity.heartbeat(request.hostname),
         )
     name = node_image.iso_name(request.hostname)
-    return NodeIso(file_name=name, url=f"{_settings.iso_base_url.rstrip('/')}/{name}", config_sha256=sha,
+    return NodeIso(url=f"{_settings.iso_base_url.rstrip('/')}/{name}", config_sha256=sha,
                    size_bytes=iso.stat().st_size, built=built)
 
 

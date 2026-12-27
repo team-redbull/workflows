@@ -1087,13 +1087,20 @@ POST /workflows/upi-lifecycle/create-upi-cluster
 {"cluster": "ocp4-prod-mce-tlv-a", "site": "tlv", "kind": "mce", "install_config": {}, "mce_values": null}
 ```
 
-The segments (allocate-segment children: MCE + INVENTORY for an MCE, UPI for a
-`standalone` cluster), team-redbull/bootstrap-installer as two Jobs on the hub
+An MCE must be named `ocp4-<lifecycle>-mce-<site>-<id>` for its `site`; `install_config`
+takes node sizing, IP offsets and cluster networking only (the vCenter, the tools and the
+APIs are the site profile's).
+
+What day1 would refuse is checked first. Then the segments (allocate-segment children:
+MCE + INVENTORY for an MCE, UPI for a `standalone` cluster),
+team-redbull/bootstrap-installer as two Jobs on the hub
 (`prepare`: configs, ignition, `*.apps` DNS; `install`: terraform apply and its CSR
 loop), a wait until every node is Ready and ClusterVersion Available, the hub Argo CD
 cluster Secret `cluster-<cluster>` (destination name = the cluster's), and — for an
 MCE — `sites/<site>/mces/<cluster>/` on `create-upi-cluster/<cluster>`, its merge
-request and the wait for a person to merge it. See the
+request and the wait for a person to merge it. A re-run after the install finished
+installs nothing and resumes at the readiness wait; one after a failed install is
+refused until a person destroys it. See the
 [docs page](docs/site/upi-lifecycle/create-upi-cluster.html).
 
 ### `add-server-to-upi` — one bare-metal server into a UPI cluster as a Node
@@ -1398,7 +1405,7 @@ would hide which segments actually got a workflow.
 | `VM_STORAGE_CLASS_NAME` | `vm-lifecycle-config` | the root disk's storage class; must bind Immediately and allow RWX + Filesystem |
 | `INSTALLER_IMAGE` | `upi-provisioning-config` | bootstrap-installer's image (`main`, vSphere) the create-upi-cluster Jobs run |
 | `NAMESPACE` | downward API (upi-provisioning-worker) | where the Jobs, work volumes and kubeconfig Secrets live |
-| `INSTALLER_SECRET_NAME`, `INSTALLER_SITES_CONFIGMAP`, `INSTALLER_SERVICE_ACCOUNT` | `upi-provisioning-config` | the Jobs' install Secret (pull secret, trust bundle, SSH key, vSphere password), site profiles and identity |
+| `INSTALLER_SECRET_NAME`, `INSTALLER_SITES_CONFIGMAP`, `INSTALLER_SERVICE_ACCOUNT` | `upi-provisioning-config` | the Jobs' install Secret (pull secret, SSH key, vSphere password, optional trust bundle), site profiles and identity |
 | `VM_NETWORK_TEMPLATE`, `ARGOCD_NAMESPACE`, `WORK_VOLUME_SIZE`, `WORK_STORAGE_CLASS`, `INSTALLER_ACTIVE_DEADLINE_SECONDS`, `INSTALLER_CSR_TIMEOUT_MINUTES` | `upi-provisioning-config` | the port group from the segment, Argo CD's namespace, the work volume, the Jobs' bounds |
 | `UPI_CLUSTER` | `upi-server-config` (in each UPI cluster) | the cluster this worker runs in, EXACTLY as create-upi-cluster was given it — it names the queue |
 | `ISO_BASE_URL`, `ISO_DIR` | `upi-server-config` | where the BMCs fetch the node ISOs (the chart's Route), and where the worker writes them |

@@ -2113,7 +2113,20 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `upi-<cluster>-kubeconfig`), `install` = `--skip-ignition --skip-dns --skip-argocd` (terraform apply,
   its "yes" prompt answered by the script, and its CSR loop). The work volume `upi-<cluster>-work`
   holds terraform's state and is NEVER deleted; a `prepare` refuses one whose state lists resources
-  (destroy first). bootstrap-installer's CSR loop exits 0 on timeout, so READINESS is the limb's
+  (destroy first), and only past that check deletes the last attempt's openshift-install state (24 h
+  certificates). A re-run of an INSTALLED cluster resumes at readiness (2026-12-27, a review: until
+  then `prepare` refused it, so any failure after the install stranded a working cluster): proof is
+  the label `redbull.io/upi-installed=true`, which the install Job puts on the kubeconfig Secret when
+  bootstrap-installer finished, AND the cluster's API answering — never the kubeconfig alone, the
+  bootstrap node serves the API of an install that then failed. A cancelled run leaves its Job
+  running, so the next run of the cluster waits for it. What day1 would refuse (`check_mce_folder`)
+  is asked before anything is allocated. bootstrap-installer reads its pull secret, SSH key and trust
+  bundle at FIXED paths under `/app/config` (no key names others): one `subPath` mount each, the
+  bundle only when the Secret has it (a missing subPath is mounted as an empty directory).
+  `install_config` is an ALLOWLIST (`INSTALL_CONFIG_KEYS`: sizing, offsets, networking): the cluster
+  YAML wins over the site profile, so `vcenter` or a `*_url` there would send the site's vCenter
+  password anywhere, and `base_domain` reaches a shell in terraform; do not widen it to such a key.
+  bootstrap-installer's CSR loop exits 0 on timeout, so READINESS is the limb's
   (`await_upi_cluster_ready`: every recorded IP a Ready Node, ClusterVersion Available with a
   version). Argo CD registration is the LIMB's, not bootstrap-installer's (`oc --server --token`
   from a hub pod cannot verify the hub's TLS): `cluster-<cluster>` with `name: <cluster>` — the

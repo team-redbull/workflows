@@ -135,15 +135,28 @@ async def create_job(namespace: str, manifest: dict[str, Any]) -> dict[str, Any]
     return _plain(await _call(f"the create of Job {name}", create))
 
 
-async def job_log_tail(namespace: str, job: str, lines: int) -> str:
-    """The last `lines` lines of the Job's newest pod's log ('' when none can be read)."""
+async def list_jobs(namespace: str, label_selector: str) -> list[dict[str, Any]]:
+    batch = k8s_client.BatchV1Api(_client())
+    found = await _call(f"a list of the Jobs with {label_selector}", lambda: batch.list_namespaced_job(
+        namespace, label_selector=label_selector, _request_timeout=REQUEST_TIMEOUT))
+    return [_plain(job) for job in found.items or []]
+
+
+async def job_pods(namespace: str, job: str) -> list[dict[str, Any]]:
+    """The Job's pods, the newest last."""
     core = k8s_client.CoreV1Api(_client())
     pods = await _call(f"a list of Job {job}'s pods", lambda: core.list_namespaced_pod(
         namespace, label_selector=f"job-name={job}", _request_timeout=REQUEST_TIMEOUT))
-    items = sorted(pods.items or [], key=lambda p: p.metadata.creation_timestamp or 0)
-    if not items:
+    return sorted((_plain(p) for p in pods.items or []), key=lambda p: p["metadata"].get("creationTimestamp") or "")
+
+
+async def job_log_tail(namespace: str, job: str, lines: int) -> str:
+    """The last `lines` lines of the Job's newest pod's log ('' when none can be read)."""
+    core = k8s_client.CoreV1Api(_client())
+    pods = await job_pods(namespace, job)
+    if not pods:
         return ""
-    name = items[-1].metadata.name
+    name = pods[-1]["metadata"]["name"]
     try:
         log = await _call(f"the log of pod {name}", lambda: core.read_namespaced_pod_log(
             name, namespace, tail_lines=lines, _request_timeout=REQUEST_TIMEOUT), absent=True)
@@ -160,6 +173,12 @@ async def read_secret(namespace: str, name: str) -> dict[str, str] | None:
     if found is None:
         return None
     return {k: base64.b64decode(v).decode("utf-8", "replace") for k, v in (found.data or {}).items()}
+
+
+async def secret_keys(namespace: str, name: str) -> set[str]:
+    """The names of the Secret's non-empty keys — none when it is absent. No value is decoded or returned."""
+    found = await read_secret_object(namespace, name)
+    return {key for key, value in ((found or {}).get("data") or {}).items() if value}
 
 
 async def read_secret_object(namespace: str, name: str) -> dict[str, Any] | None:

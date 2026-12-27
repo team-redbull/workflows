@@ -15,7 +15,7 @@ installer:
   serviceAccount: upi-provisioning-installer
   # An EXISTING Secret (nothing secret in Git) with: pull-secret.json (it must
   # include the registry nodes are later added from — the runbook's Artifactory),
-  # additional-trust-bundle.pem, ssh.pub, vsphere-password.
+  # ssh.pub, vsphere-password, and only for a private CA additional-trust-bundle.pem.
   secretName: upi-provisioning-install
   # bootstrap-installer site profiles, one per site, rendered into the ConfigMap
   # the Jobs mount as config/sites/. Each is config/sites/<site>.yaml's content:
@@ -23,6 +23,7 @@ installer:
   # vsphere_cluster, vsphere_datastore_cluster, vsphere_dvs_name, vsphere_folder,
   # vm_template, base_domain, search_domain, dns_servers, and this environment's
   # image_mirrors, wildcard_dns_api_url and tool paths (they override defaults.yaml).
+  # Only here: a request's install_config sets node sizing, IP offsets and networking.
   sites: {}
   activeDeadlineSeconds: 14400
   csrTimeoutMinutes: 90

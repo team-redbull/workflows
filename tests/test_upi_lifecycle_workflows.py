@@ -30,9 +30,16 @@ from shared.consts import (
     UPI_PROVISIONING_ACTIVITY_QUEUE,
     upi_server_activity_queue,
 )
-from shared.exceptions import InstallerJobFailedError, IsoNotReadError, NodeJoinTimeoutError, ServerReservedError
+from shared.exceptions import (
+    Day1SiteNotFoundError,
+    InstallerJobFailedError,
+    IsoNotReadError,
+    NodeJoinTimeoutError,
+    ServerReservedError,
+)
 from shared.models.cluster_lifecycle import MergeRequestRef, MergeRequestRequest, MergeRequestState
 from shared.models.segment_lifecycle import (
+    AllocateSegmentResult,
     ClusterAllocationLookup,
     ClusterAllocationLookupRequest,
     SegmentAllocation,
@@ -49,11 +56,16 @@ from shared.models.upi_lifecycle import (
     ClusterReadyRequest,
     CreateUpiClusterInput,
     CreateUpiClusterRunArgs,
+    CreateUpiClusterState,
     FinishedUpiNode,
     FinishUpiNodeRequest,
+    InstalledCluster,
+    InstalledClusterRequest,
+    InstallerStep,
     InstallerStepRequest,
     InstallerStepResult,
     IsoPrepRequest,
+    MceFolderCheckRequest,
     MceFolderPublishRequest,
     MceFolderRef,
     NodeIso,
@@ -61,6 +73,7 @@ from shared.models.upi_lifecycle import (
     NodeJoined,
     NodeJoinRequest,
     PreparedIso,
+    SegmentAllocations,
     UcsKvmBootOutcome,
     UcsKvmBootRequest,
     UcsKvmTarget,
@@ -148,7 +161,19 @@ def _segment_mocks(calls: dict):
     return [get_valid_sites, allocate_segment, get_segment]
 
 
-def _create_mocks(calls: dict, *, install_error: Exception | None = None):
+def _create_mocks(calls: dict, *, install_error: Exception | None = None, installed: bool = False,
+                  day1_error: Exception | None = None, merge_states: tuple[str, ...] = ("open", "merged")):
+    @activity.defn
+    async def check_mce_folder(request: MceFolderCheckRequest) -> None:
+        calls.setdefault("check", []).append((request.site, request.mce, request.branch, "allocate" in calls))
+        if day1_error is not None:
+            raise day1_error
+
+    @activity.defn
+    async def find_installed_upi_cluster(request: InstalledClusterRequest) -> InstalledCluster:
+        calls.setdefault("find", []).append(request.segment)
+        return InstalledCluster(installed=installed)
+
     @activity.defn
     async def run_installer_step(request: InstallerStepRequest) -> InstallerStepResult:
         calls.setdefault("steps", []).append((request.step.value, request.segment, request.vlan_id, request.run_token))
@@ -176,25 +201,29 @@ def _create_mocks(calls: dict, *, install_error: Exception | None = None):
     @activity.defn
     async def ensure_merge_request(request: MergeRequestRequest) -> MergeRequestRef:
         calls.setdefault("mr", []).append(request.branch)
+        calls["mr_description"] = request.description
         return MergeRequestRef(url=MR_URL, identifier="7", created=True)
 
     @activity.defn
     async def get_merge_request_state(merge_request: MergeRequestRef) -> MergeRequestState:
         polls = calls.setdefault("polls", [])
         polls.append(1)
-        return MergeRequestState(state="merged" if len(polls) >= 2 else "open", merged_sha="abc123")
+        return MergeRequestState(state=merge_states[min(len(polls), len(merge_states)) - 1], merged_sha="abc123")
 
     return {
-        UPI_PROVISIONING_ACTIVITY_QUEUE: [run_installer_step, await_upi_cluster_ready, register_upi_cluster_in_argocd],
-        CLUSTER_LIFECYCLE_ACTIVITY_QUEUE: [publish_mce_folder, ensure_merge_request, get_merge_request_state],
+        UPI_PROVISIONING_ACTIVITY_QUEUE: [find_installed_upi_cluster, run_installer_step, await_upi_cluster_ready,
+                                          register_upi_cluster_in_argocd],
+        CLUSTER_LIFECYCLE_ACTIVITY_QUEUE: [check_mce_folder, publish_mce_folder, ensure_merge_request,
+                                           get_merge_request_state],
         SEGMENT_LIFECYCLE_ACTIVITY_QUEUE: _segment_mocks(calls),
     }
 
 
-async def _create(client: Client, kind: UpiClusterKind = UpiClusterKind.MCE):
+async def _create(client: Client, kind: UpiClusterKind = UpiClusterKind.MCE, *,
+                  state: CreateUpiClusterState | None = None, **fields):
     handle = await client.start_workflow(
         CreateUpiClusterWorkflow.run,
-        CreateUpiClusterRunArgs(input=CreateUpiClusterInput(cluster=CLUSTER, site=SITE, kind=kind)),
+        CreateUpiClusterRunArgs(input=CreateUpiClusterInput(cluster=CLUSTER, site=SITE, kind=kind, **fields), state=state),
         id=f"test-{uuid.uuid4()}",
         task_queue=CREATE_UPI_CLUSTER_WORKFLOW_QUEUE,
     )
@@ -205,13 +234,14 @@ async def test_an_mce_is_built_registered_and_added_to_day1_after_the_merge():
     calls: dict = {}
     async with _Harness(_create_mocks(calls)) as client:
         result = await _create(client)
-    assert calls["allocate"] == ["MCE", "INVENTORY"]
+    assert calls["check"] == [(SITE, CLUSTER, f"create-upi-cluster/{CLUSTER}", False)], "day1 is asked first"
+    assert calls["allocate"] == ["MCE", "INVENTORY"] and calls["find"] == ["10.1.5.0/24"]
     assert [s[:3] for s in calls["steps"]] == [("prepare", "10.1.5.0/24", 105), ("install", "10.1.5.0/24", 105)]
     assert len({s[3] for s in calls["steps"]}) == 1, "both Jobs carry the run's one token"
     assert calls["folder"] == [(SITE, CLUSTER, "4.20.8", f"create-upi-cluster/{CLUSTER}")]
     assert len(calls["polls"]) == 2
     assert result.inventory_vlan_id == 106 and result.merge_request_url == MR_URL and result.merged_sha == "abc123"
-    assert result.argo_secret == f"cluster-{CLUSTER}" and result.version == "4.20.8"
+    assert result.argo_secret == f"cluster-{CLUSTER}" and result.version == "4.20.8" and not result.already_installed
 
 
 async def test_a_standalone_cluster_takes_a_upi_segment_and_no_day1_step():
@@ -219,7 +249,7 @@ async def test_a_standalone_cluster_takes_a_upi_segment_and_no_day1_step():
     async with _Harness(_create_mocks(calls)) as client:
         result = await _create(client, UpiClusterKind.STANDALONE)
     assert calls["allocate"] == ["UPI"]
-    assert "folder" not in calls and "mr" not in calls
+    assert "check" not in calls and "folder" not in calls and "mr" not in calls
     assert result.vlan_id == 107 and result.inventory_segment is None and result.mce_folder is None
 
 
@@ -231,6 +261,63 @@ async def test_a_failed_installer_job_fails_the_run_after_one_attempt():
     assert _error(exc_info.value).type == "InstallerJobFailedError"
     assert [s[0] for s in calls["steps"]] == ["prepare", "install"]
     assert "ready" not in calls and "argo" not in calls
+
+
+async def test_a_rerun_of_an_installed_cluster_resumes_at_readiness():
+    """Whatever failed after the install: `prepare` would refuse the volume, so neither Job is run."""
+    calls: dict = {}
+    async with _Harness(_create_mocks(calls, installed=True)) as client:
+        result = await _create(client)
+    assert "steps" not in calls
+    assert calls["ready"] == [CLUSTER] and calls["argo"] == ["mce"] and calls["mr"] == [f"create-upi-cluster/{CLUSTER}"]
+    assert result.already_installed and result.segment == "10.1.5.0/24" and result.merged_sha == "abc123"
+
+
+async def test_what_day1_would_refuse_fails_the_run_before_anything_is_allocated():
+    calls: dict = {}
+    async with _Harness(_create_mocks(calls, day1_error=Day1SiteNotFoundError("no sites/tlv/"))) as client:
+        with pytest.raises(WorkflowFailureError) as exc_info:
+            await _create(client)
+    assert _error(exc_info.value).type == "Day1SiteNotFoundError"
+    assert len(calls["check"]) == 1 and "allocate" not in calls and "steps" not in calls
+
+
+async def test_who_asked_is_in_the_merge_request_and_the_result():
+    calls: dict = {}
+    async with _Harness(_create_mocks(calls, installed=True)) as client:
+        result = await _create(client, requested_by="noa\n`@all`")
+    assert "- requested by `noa @all`\n" in calls["mr_description"]
+    assert result.requested_by == "noa\n`@all`"
+
+
+async def test_a_closed_merge_request_fails_the_run_and_a_rerun_opens_another():
+    calls: dict = {}
+    async with _Harness(_create_mocks(calls, installed=True, merge_states=("closed", "merged"))) as client:
+        with pytest.raises(WorkflowFailureError) as exc_info:
+            await _create(client)
+        assert _error(exc_info.value).type == "MergeRequestClosedError"
+        assert (await _create(client)).merged_sha == "abc123"
+    assert len(calls["mr"]) == 2 and "steps" not in calls
+
+
+async def test_a_state_carried_from_before_the_installed_check_goes_on_from_where_it_was():
+    """continue-as-new state without `already_installed`: the Jobs it lists are done, nothing is asked again."""
+    def allocation(kind: str) -> AllocateSegmentResult:
+        segment, vlan = SEGMENTS[kind]
+        return AllocateSegmentResult(cluster=CLUSTER, site=SITE, type=kind, vlan_id=vlan, segment=segment,
+                                     epg_name=f"EPG_{vlan}")
+
+    state = CreateUpiClusterState(
+        run_token="abcd1234", segments=SegmentAllocations(node=allocation("MCE"), inventory=allocation("INVENTORY")),
+        prepared=InstallerStepResult(step=InstallerStep.PREPARE, job_name="p"),
+        installed=InstallerStepResult(step=InstallerStep.INSTALL, job_name="i"),
+    )
+    old = CreateUpiClusterState.model_validate(state.model_dump(exclude={"already_installed"}))
+    calls: dict = {}
+    async with _Harness(_create_mocks(calls)) as client:
+        result = await _create(client, state=old)
+    assert not {"check", "allocate", "find", "steps"} & set(calls)
+    assert calls["ready"] == [CLUSTER] and result.merged_sha == "abc123"
 
 
 # --- add-server-to-upi ---------------------------------------------------------------------

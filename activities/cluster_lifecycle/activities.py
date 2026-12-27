@@ -75,7 +75,7 @@ from shared.models.segment_lifecycle import (
     NncpValuesPublication,
     NncpValuesRequest,
 )
-from shared.models.upi_lifecycle import MceFolderPublishRequest, MceFolderRef
+from shared.models.upi_lifecycle import MceFolderCheckRequest, MceFolderPublishRequest, MceFolderRef
 from shared.models.vm_lifecycle import KvClusterList, KvClusterListRequest
 from shared.settings.cluster_lifecycle import ClusterLifecycleActivitySettings
 
@@ -286,6 +286,12 @@ async def remove_nncp_folders(request: NncpRemovalRequest) -> NncpRemoval:
 
 
 # --- shared with the upi-lifecycle domain -------------------------------------------------
+
+
+@activity.defn
+async def check_mce_folder(request: MceFolderCheckRequest) -> None:
+    await mce_folder.check(repo_url=_settings.day1_repo_url, token=_settings.redbull_git_token, request=request)
+    activity.logger.info("day1 can take %s at site %s", request.mce, request.site)
 
 
 @activity.defn

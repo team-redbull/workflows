@@ -11,20 +11,22 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from temporalio.client import Client
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from shared.cluster_names import name_token, upi_cluster_name
+from shared.cluster_names import name_token, parse_mce_cluster, upi_cluster_name
 from shared.consts import ADD_SERVER_TO_UPI_WORKFLOW_QUEUE, CREATE_UPI_CLUSTER_WORKFLOW_QUEUE
 from shared.models.upi_lifecycle import (
+    VM_NETWORK_PATTERN,
     AddServerToUpiInput,
     AddServerToUpiRunArgs,
     CreateUpiClusterInput,
     CreateUpiClusterRunArgs,
     UpiClusterKind,
-    run_owned_install_keys,
+    refused_install_config,
 )
 from shared.workflow_ids import add_server_to_upi_workflow_id, create_upi_cluster_workflow_id
 from workflow_domains.routers.deps import get_temporal_client
@@ -45,21 +47,26 @@ class CreateUpiClusterRequest(BaseModel):
 
     cluster: str = Field(
         min_length=1, description="The cluster's name (≤27 lowercase letters, digits, inner hyphens): its Segments "
-        "Manager cluster, Argo CD cluster and — for an MCE — day1 folder. Follow the naming convention: an MCE is "
-        "`ocp4-<lifecycle>-mce-<site>-<id>`.", examples=["ocp4-prod-mce-tlv-a"],
+        "Manager cluster, Argo CD cluster and — for an MCE — day1 folder. An MCE must be named "
+        "`ocp4-<lifecycle>-mce-<site>-<id>`, its site being `site` (≤27 leaves a site 11 characters with `prod`).",
+        examples=["ocp4-prod-mce-tlv-a"],
     )
     site: str = Field(min_length=1, description="The site: a Segments Manager site, a bootstrap-installer site "
                       "profile and (for an MCE) a day1 `sites/<site>/` folder.", examples=["tlv"])
     kind: UpiClusterKind = Field(default=UpiClusterKind.MCE, description="`mce` (MCE + INVENTORY segments, the "
                                  "day1 MCE folder) or `standalone` (a UPI segment, no day1 folder).")
-    vm_network: str | None = Field(default=None, description="The vSphere port group; default VM_NETWORK_TEMPLATE "
-                                   "of the upi-provisioning worker filled from the allocated segment.")
-    install_config: dict[str, Any] = Field(default_factory=dict, description="Extra bootstrap-installer keys on "
-                                           "top of its defaults and the site profile: sizing, `compute_ip_offsets`, "
-                                           "`image_mirrors`… Never the run's own keys (segment, names, secrets, argocd_*).")
+    vm_network: str | None = Field(default=None, pattern=VM_NETWORK_PATTERN, description="The vSphere port group; "
+                                   "default VM_NETWORK_TEMPLATE of the upi-provisioning worker filled from the "
+                                   "allocated segment.")
+    install_config: dict[str, Any] = Field(default_factory=dict, description="bootstrap-installer keys on top of "
+                                           "its defaults and the site profile: node sizing (`compute_num_cpus`…, "
+                                           "`vm_template`), `*_ip_offsets`, `cluster_network_*`, `service_network_cidr`, "
+                                           "`dns_servers`, `image_mirrors`. Any other key is refused.")
     mce_values: str | None = Field(default=None, max_length=MAX_MCE_VALUES_CHARS, description="(kind mce) The "
-                                   "text of the MCE's day1 `values.yaml`; empty = the site's and global layers alone.")
-    requested_by: str | None = Field(default=None, max_length=128)
+                                   "text of the MCE's day1 `values.yaml`, one YAML mapping; empty = the site's and "
+                                   "global layers alone.")
+    requested_by: str | None = Field(default=None, max_length=128, description="Who asked: written in the day1 "
+                                     "merge request and the result.")
 
     @field_validator("cluster")
     @classmethod
@@ -74,14 +81,31 @@ class CreateUpiClusterRequest(BaseModel):
     @field_validator("install_config")
     @classmethod
     def _install_config(cls, value: dict[str, Any]) -> dict[str, Any]:
-        owned = run_owned_install_keys(value)
-        if owned:
-            raise ValueError(f"install_config sets keys the run owns: {', '.join(owned)}")
+        refused = refused_install_config(value)
+        if refused:
+            raise ValueError(f"install_config may not set: {', '.join(refused)}")
+        return value
+
+    @field_validator("mce_values")
+    @classmethod
+    def _mce_values(cls, value: str | None) -> str | None:
+        """ONE YAML mapping, or nothing (the limb's mce_folder.check_values_text)."""
+        try:
+            loaded = yaml.safe_load(value or "")
+        except yaml.YAMLError as err:
+            raise ValueError(f"mce_values is not YAML: {str(err)[:300]}") from None
+        if loaded is not None and not isinstance(loaded, dict):
+            raise ValueError(f"mce_values must be one YAML mapping, not {type(loaded).__name__}")
         return value
 
     @model_validator(mode="after")
-    def _mce_values_only_for_mce(self) -> CreateUpiClusterRequest:
-        if self.mce_values is not None and self.kind != UpiClusterKind.MCE:
+    def _an_mce_is_named_for_its_site(self) -> CreateUpiClusterRequest:
+        """Everything that meets an MCE later reads its site and environment from its name."""
+        if self.kind == UpiClusterKind.MCE:
+            named = parse_mce_cluster(self.cluster).site  # MceNameError is a ValueError: a 422
+            if named != self.site:
+                raise ValueError(f"cluster {self.cluster!r} names site {named!r}, not {self.site!r}")
+        elif self.mce_values is not None:
             raise ValueError("mce_values is the day1 MCE folder's values.yaml: only for kind `mce`")
         return self
 
@@ -164,7 +188,8 @@ async def start_create_upi_cluster(
     the cluster serves, registers it in the hub's Argo CD and — for an MCE —
     opens the merge request adding it to day1's MCEs and WAITS for a person to
     merge it. Every failure is a FAILED run on GET /workflows/runs/{workflow_id};
-    a second request for the same cluster while its run goes is a 409.
+    a second request for the same cluster while its run goes is a 409. Sent again
+    after a failure past the install, it installs nothing and goes on from there.
 
     This API has no auth of its own (CLAUDE.md §9): this route creates VMs.
     """

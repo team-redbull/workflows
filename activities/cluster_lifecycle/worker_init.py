@@ -25,6 +25,7 @@ from datetime import timedelta
 from temporalio.worker import Worker
 
 from activities.cluster_lifecycle.activities import (
+    check_mce_folder,
     ensure_cluster_shortcut,
     ensure_merge_request,
     get_merge_request_state,
@@ -68,6 +69,7 @@ async def main() -> None:
             list_day1_clusters,
             list_kv_clusters,
             # Shared with upi-lifecycle: a new MCE's day1 folder.
+            check_mce_folder,
             publish_mce_folder,
             # allocate-pflex-segment (segment-lifecycle domain): the block and
             # redbull sigs, read and written with this limb's day2 token.

@@ -28,6 +28,7 @@ from typing import Any
 from shared.bmc_address import (
     bmc_secret_name,
     build_bmc_address,
+    is_legacy_bmc_secret_name,
     k8s_resource_name,
     nmstate_config_name,
 )
@@ -106,7 +107,7 @@ def _installed_by(request: BmhResourceRequest) -> dict[str, str]:
 def build_bmc_secret(request: BmhResourceRequest, username: str, password: str) -> dict[str, Any]:
     """The BMC credentials Secret the BareMetalHost references by name."""
     metadata: dict[str, Any] = {
-        "name": bmc_secret_name(request.bmc_vendor, request.server_name),
+        "name": bmc_secret_name(request.server_name),
         "namespace": request.namespace,
     }
     if request.installed_by:
@@ -161,9 +162,7 @@ def build_baremetal_host(request: BmhResourceRequest) -> dict[str, Any]:
             "bootMode": "UEFI",
             "bmc": {
                 "address": build_bmc_address(request.bmc_vendor, request.bmc),
-                "credentialsName": bmc_secret_name(
-                    request.bmc_vendor, request.server_name
-                ),
+                "credentialsName": bmc_secret_name(request.server_name),
                 "disableCertificateVerification": True,
             },
         },
@@ -296,6 +295,10 @@ def _diff(
     return f"{field}: want {desired!r}, found {existing!r}"
 
 
+def _host_name(resource: dict[str, Any]) -> str:
+    return (resource.get("metadata") or {}).get("name") or ""
+
+
 def _infraenv_label(resource: dict[str, Any]) -> Any:
     return ((resource.get("metadata") or {}).get("labels") or {}).get(_INFRAENV_LABEL)
 
@@ -314,7 +317,13 @@ def baremetal_host_differences(
     d_bmc, e_bmc = d_spec.get("bmc") or {}, e_spec.get("bmc") or {}
     checks = [
         _diff("spec.bmc.address", d_bmc.get("address"), e_bmc.get("address")),
-        _diff(
+        # A host an earlier run made under bmhgen's `{vendor}-cred-{server}` IS this
+        # server's: its Secret is named by the host and is not renamed (2026-12-28).
+        None
+        if is_legacy_bmc_secret_name(
+            e_bmc.get("credentialsName"), _host_name(existing)
+        )
+        else _diff(
             "spec.bmc.credentialsName",
             d_bmc.get("credentialsName"),
             e_bmc.get("credentialsName"),

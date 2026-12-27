@@ -595,7 +595,7 @@ def make_mock_activities(
     async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
         calls["create_bmc_secret"].append(request)
         calls["order"].append("create_bmc_secret")
-        return _created("Secret", f"dell-cred-{request.server_name}")
+        return _created("Secret", request.server_name.lower())
 
     def _limb_refuses_bad_macs(request: BmhResourceRequest) -> None:
         # bmh_resources._validate_macs: before the object is built, so nothing written.

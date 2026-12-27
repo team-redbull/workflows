@@ -309,7 +309,7 @@ class TestBmcAddress:
     def test_secret_name_matches_the_operator_byte_for_byte(self) -> None:
         # A cluster already holding resources the Kopf operator created must be
         # converged by this workflow, not duplicated by it.
-        assert bmc_secret_name("HP", "server01") == "hp-cred-server01"
+        assert bmc_secret_name("server01") == "server01"
 
     def test_an_ipv6_host_is_bracketed_exactly_once(self) -> None:
         # A URL authority needs an IPv6 literal bracketed, but server-scan may

@@ -63,7 +63,7 @@ def _by_name(interfaces: list[dict]) -> dict[str, dict]:
 class TestBmcSecret:
     def test_credentials_are_base64_encoded_under_the_operators_name(self) -> None:
         secret = build_bmc_secret(_request(), "root", "calvin")
-        assert secret["metadata"]["name"] == f"dell-cred-{SERVER_K8S}"
+        assert secret["metadata"]["name"] == SERVER_K8S
         assert secret["metadata"]["namespace"] == NAMESPACE
         assert base64.b64decode(secret["data"]["username"]).decode() == "root"
         assert base64.b64decode(secret["data"]["password"]).decode() == "calvin"
@@ -77,7 +77,7 @@ class TestBareMetalHost:
     def test_is_labelled_for_the_infraenv_and_references_its_secret(self) -> None:
         bmh = build_baremetal_host(_request())
         assert bmh["metadata"]["labels"][INFRAENV_LABEL] == INFRA_ENV
-        assert bmh["spec"]["bmc"]["credentialsName"] == f"dell-cred-{SERVER_K8S}"
+        assert bmh["spec"]["bmc"]["credentialsName"] == SERVER_K8S
         assert (
             bmh["metadata"]["annotations"]["bmac.agent-install.openshift.io/hostname"]
             == SERVER_K8S
@@ -236,6 +236,21 @@ class TestExistingResourceComparison:
         # Reported RAW, so an operator sees what is actually on the cluster.
         assert "AA:BB:CC:DD:EE:FF" in difference
 
+    def test_a_secret_under_the_legacy_vendor_name_is_not_a_difference(self) -> None:
+        """A host an earlier run made keeps `{vendor}-cred-{server}`: it converges, not conflicts."""
+        desired = build_baremetal_host(_request())
+        for vendor in ("dell", "hp", "cisco", "intersight", "kubevirt"):
+            existing = build_baremetal_host(_request())
+            existing["spec"]["bmc"]["credentialsName"] = f"{vendor}-cred-{SERVER_K8S}"
+            assert baremetal_host_differences(desired, existing) == [], vendor
+
+    def test_any_other_secret_name_is_still_a_difference(self) -> None:
+        desired = build_baremetal_host(_request())
+        existing = build_baremetal_host(_request())
+        existing["spec"]["bmc"]["credentialsName"] = "dell-cred-some-other-server"
+        (difference,) = baremetal_host_differences(desired, existing)
+        assert "spec.bmc.credentialsName" in difference
+
     def test_a_different_bmc_address_is_a_difference(self) -> None:
         desired = build_baremetal_host(_request())
         existing = build_baremetal_host(
@@ -338,7 +353,7 @@ class TestKubernetesNameCasing:
     def test_every_resource_name_is_lowercased(self) -> None:
         request = _request(server_name=self.UPPER, bmc_vendor="HP")
         assert build_bmc_secret(request, "u", "p")["metadata"]["name"] == (
-            "hp-cred-ocp-hp-gen11-nyc-64c-128gb-hp0001592"
+            "ocp-hp-gen11-nyc-64c-128gb-hp0001592"
         )
         assert build_baremetal_host(request)["metadata"]["name"] == (
             "ocp-hp-gen11-nyc-64c-128gb-hp0001592"
@@ -358,7 +373,7 @@ class TestKubernetesNameCasing:
         # The transform is the identity for anything bmhgen could have been
         # given, so its resources are still converged on, not duplicated.
         assert k8s_resource_name("server01") == "server01"
-        assert bmc_secret_name("HP", "server01") == "hp-cred-server01"
+        assert bmc_secret_name("server01") == "server01"
 
     def test_a_name_lowercasing_cannot_rescue_is_refused(self) -> None:
         # Not rewritten into something installable — a server installed under a

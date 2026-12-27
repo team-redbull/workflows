@@ -496,7 +496,7 @@ async def check_bmc_credentials(request: BmhResourceRequest) -> BmcCredentialsCh
 
 @activity.defn
 async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
-    """Create the BMC credentials Secret (`{vendor}-cred-{server}`).
+    """Create the BMC credentials Secret, named after the server (lowercased).
 
     The credentials come from this worker's own configuration, per vendor —
     or, for a STANDALONE server, per SERVER (check_bmc_credentials) —
@@ -506,6 +506,10 @@ async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
     contents are NOT compared, deliberately: the only way to compare a Secret is
     to read a credential back out of the cluster, and since nothing here would
     rewrite it there is nothing a comparison could act on.
+
+    A Secret an earlier run made under bmhgen's `{vendor}-cred-{server}` name
+    (written until 2026-12-28) is the server's too: success, nothing written, so a
+    re-run never leaves two.
 
     Raises BmcCredentialsMissingError when no username/password is configured
     for the server's vendor (or, STANDALONE, for the server) — deterministic,

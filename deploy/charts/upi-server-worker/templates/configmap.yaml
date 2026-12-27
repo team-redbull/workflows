@@ -15,6 +15,7 @@ data:
   ISO_DIR: /isos
   ISO_BASE_URL: {{ include "usw.isoBaseUrl" . | quote }}
   NODE_IMAGE_INSECURE: {{ .Values.nodeImage.insecure | quote }}
+  NODE_IMAGE_MAX_PARALLEL_BUILDS: {{ .Values.nodeImage.maxParallelBuilds | quote }}
   {{- if .Values.ucs.enabled }}
   UCSC_HOST: {{ .Values.ucs.centralHost | quote }}
   KVM_BROWSER_CDP_URL: {{ printf "http://127.0.0.1:%v" .Values.ucs.browser.debuggingPort | quote }}

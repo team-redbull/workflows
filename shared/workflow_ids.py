@@ -407,6 +407,18 @@ def add_server_to_upi_workflow_id(cluster: str, server_name: str) -> str:
     return f"add-server-to-upi-{cluster}_{server_name.lower()}"
 
 
+def add_server_to_upi_slot_workflow_id(cluster: str, pool: str, slot: int) -> str:
+    """`add-server-to-upi-<cluster>_<pool>_<slot>`: one of the PARALLEL draws from a pool.
+
+    add-server-to-mce's slots (add_server_to_mce_slot_workflow_id says why): the
+    server is not known when the run starts, so the id is the cluster, the pool
+    (`<flavor>-mtl[-<zone>]`, the InfraEnv-style name of what is drawn) and a slot
+    `_1`..`_100`; `count: N` fills N free slots, a finished run's slot is free
+    again. server-scan's install lock, not the id, keeps two draws off one server.
+    """
+    return f"add-server-to-upi-{cluster}_{pool}_{slot}"
+
+
 def boot_from_iso_workflow_id(server_name: str) -> str:
     """`boot-from-iso-<server>`: one boot from an ISO per server at a time, whatever the media.
 

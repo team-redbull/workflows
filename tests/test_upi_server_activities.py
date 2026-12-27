@@ -21,13 +21,16 @@ from temporalio.testing import ActivityEnvironment
 
 from activities.upi_server import activities, node_api, node_image
 from shared.exceptions import ServerNotAvailableError, UpiNodeAccessError, UpiNodeApiError
-from shared.models.server_lifecycle import AcquiredServer, BmcEndpoint
-from shared.models.upi_lifecycle import AllocateUpiServerRequest, UpiServerLockRequest
+from shared.models.server_lifecycle import AcquiredServer, BmcEndpoint, BondMember
+from shared.models.upi_lifecycle import AllocateUpiServerRequest, NodeIsoRequest, UpiServerLockRequest
 from workflow_domains.upi_lifecycle.add_server_to_upi import AddServerToUpiWorkflow
 
 SCAN = "http://server-scan.test/api/v1"
 SERVER = AcquiredServer(id="srv_1", name="ocp-r760-tlv-abc", vendor="dell", bmc_vendor="DELL",
                         bmc=BmcEndpoint(host="10.9.9.9"), health_overall="HEALTHY", interfaces=[])
+MEMBERS = [BondMember(logical_name="nic1", mac="aa:00:00:00:00:01", port_key="a"),
+           BondMember(logical_name="nic2", mac="aa:00:00:00:00:02", port_key="b")]
+
 ALLOCATE = AllocateUpiServerRequest(server_name=SERVER.name, cluster="ocp4-x", workflow_id="run-a", ttl_seconds=600)
 OWN_LOCK = {"holder": activities.LOCK_HOLDER, "workflow_id": "run-a", "mce_cluster": "ocp4-x",
             "expires_at": (datetime.now(UTC) + timedelta(hours=3)).isoformat()}
@@ -41,6 +44,24 @@ async def test_the_release_gives_back_only_this_runs_lock():
         server=SERVER, cluster="ocp4-x", workflow_id="run-a", ttl_seconds=600))
 
     assert json.loads(route.calls[0].request.content) == {"holder": activities.LOCK_HOLDER, "workflow_id": "run-a"}
+
+
+@pytest.mark.parametrize(("asked", "sent"), [
+    ({"pattern": "^ocp-c203-mtl-tlv-", "zone": "az1"}, {"pattern": "^ocp-c203-mtl-tlv-", "zone": "az1"}),
+    ({"pattern": "^ocp-c203-mtl-tlv-"}, {"pattern": "^ocp-c203-mtl-tlv-"}),   # any zone: the key is not sent
+    ({"server_name": "ocp-c203-mtl-tlv-x"}, {"name": "ocp-c203-mtl-tlv-x"}),
+])
+@respx.mock
+async def test_the_allocation_names_a_server_or_a_pool(asked, sent):
+    route = respx.post(f"{SCAN}/servers/available").mock(return_value=Response(200, json={"items": [{
+        "id": "srv_1", "name": SERVER.name, "vendor": "cisco", "bmc_vendor": "CISCO", "bmc": {"host": "10.9.9.9"},
+        "health_overall": "HEALTHY", "interfaces": []}]}))
+
+    await ActivityEnvironment().run(activities.allocate_upi_server, AllocateUpiServerRequest(
+        cluster="ocp4-x", workflow_id="run-a", ttl_seconds=600, **asked))
+
+    body = json.loads(route.calls[0].request.content)
+    assert {k: body[k] for k in ("name", "pattern", "zone") if k in body} == sent
 
 
 def _refused_but_on_record(**detail) -> respx.Route:
@@ -80,6 +101,36 @@ async def test_any_other_refusal_stays_a_refusal(detail):
     with pytest.raises(ServerNotAvailableError):
         await ActivityEnvironment().run(activities.allocate_upi_server, ALLOCATE)
     assert not reserve.called
+
+
+async def test_builds_over_the_cap_wait_their_turn(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(activities._settings, "iso_dir", str(tmp_path))
+    monkeypatch.setattr(activities._settings, "iso_base_url", "http://isos")
+    monkeypatch.setattr(activities._settings, "node_image_max_parallel_builds", 2)
+    monkeypatch.setattr(activities, "_BUILD_SLOTS", None)
+    running = most = 0
+
+    async def build(*, store: Path, hostname: str, **_kwargs) -> Path:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.02)
+        running -= 1
+        if hostname == "w0":
+            raise RuntimeError("a failed build gives its slot back too")
+        iso = store / f"{hostname}.iso"
+        iso.write_bytes(b"iso")
+        return iso
+
+    monkeypatch.setattr(node_image, "build", build)
+    results = await asyncio.wait_for(asyncio.gather(*(
+        ActivityEnvironment().run(activities.build_node_iso, NodeIsoRequest(
+            hostname=f"w{i}", root_device="/dev/nvme0n1", members=MEMBERS, bond_mode="802.3ad", vlan_id=105))
+        for i in range(6)), return_exceptions=True), timeout=10)
+
+    assert most == 2
+    assert isinstance(results[0], RuntimeError) and [r.url for r in results[1:]] == [
+        f"http://isos/w{i}.iso" for i in range(1, 6)]
 
 
 async def test_a_cancelled_build_kills_oc(tmp_path: Path):

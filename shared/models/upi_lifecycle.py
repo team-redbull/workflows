@@ -320,13 +320,18 @@ class AddServerToUpiInput(BaseModel):
     """One server into one UPI cluster as a Node. Decoded from history: new fields default to None.
 
     `cluster` is the UPI cluster's name — the suffix of the per-cluster queue its
-    upi-server worker polls. The Node's name is the server's, lowercased.
+    upi-server worker polls. The server is NAMED (`server_name`) or DRAWN from a
+    pool (`flavor`, and optionally `zone`; 2026-12-27): server-scan hands out a
+    free `ocp-<flavor>-mtl-<site>-…` server, the site being the cluster's
+    segment's. The Node's name is the server's, lowercased.
     `hostname` and `node_labels` are not on the API since 2026-12-27: only a run
     started before carries them.
     """
 
     cluster: str = Field(min_length=1)
-    server_name: str = Field(min_length=1)
+    server_name: str | None = None
+    flavor: str | None = None
+    zone: str | None = None
     hostname: str | None = None
     root_device: str | None = None
     bond_mode: str = "802.3ad"
@@ -340,9 +345,16 @@ class AddServerToUpiRunArgs(BaseModel):
 
 
 class AllocateUpiServerRequest(BaseModel):
-    """server-scan's `POST /servers/available` for a NAMED server, locked for the run."""
+    """server-scan's `POST /servers/available`, locked for the run: a NAMED server, or a pool draw.
 
-    server_name: str = Field(min_length=1)
+    Exactly one of `server_name` / `pattern` (server-scan's own contract); `zone`
+    narrows a draw. An upi-server worker from before the pool draw cannot decode a
+    draw (`server_name` was required): the activity is retried until it is upgraded.
+    """
+
+    server_name: str | None = None
+    pattern: str | None = None
+    zone: str | None = None
     cluster: str = Field(min_length=1)
     workflow_id: str = Field(min_length=1)
     ttl_seconds: int = Field(ge=300, le=86_400)

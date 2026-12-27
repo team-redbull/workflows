@@ -323,9 +323,9 @@ async def test_a_state_carried_from_before_the_installed_check_goes_on_from_wher
 # --- add-server-to-upi ---------------------------------------------------------------------
 
 
-def _server(vendor: str = "DELL") -> AcquiredServer:
+def _server(vendor: str = "DELL", name: str = "ocp-r760-tlv-abc") -> AcquiredServer:
     return AcquiredServer(
-        id="srv_1", name="ocp-r760-tlv-abc", vendor=vendor.lower(), bmc_vendor=vendor,
+        id="srv_1", name=name, vendor=vendor.lower(), bmc_vendor=vendor,
         bmc=BmcEndpoint(host="10.9.9.9"), health_overall="HEALTHY",
         interfaces=[
             ServerInterface(name="NIC.1", mac="aa:00:00:00:00:01", location="1/1/1", link_state=LinkState.UP),
@@ -334,7 +334,8 @@ def _server(vendor: str = "DELL") -> AcquiredServer:
     )
 
 
-def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, node_ready: bool = False,
+def _add_mocks(calls: dict, *, vendor: str = "DELL", server_name: str = "ocp-r760-tlv-abc",
+               dhcp: bool | None = True, node_ready: bool = False,
                lock_error: Exception | None = None, join_error: Exception | None = None,
                session_error: Exception | None = None):
     booted = asyncio.Event()  # the join waits for the boot, as a real Node does
@@ -349,7 +350,8 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, n
     @activity.defn
     async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServer:
         calls.setdefault("allocate", []).append(request.server_name)
-        return _server(vendor)
+        calls.setdefault("draw", []).append((request.pattern, request.zone))
+        return _server(vendor, server_name)
 
     @activity.defn
     async def release_upi_server(request: UpiServerLockRequest) -> None:
@@ -437,11 +439,11 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, n
     }
 
 
-async def _add(client: Client):
+async def _add(client: Client, run_input: AddServerToUpiInput | None = None):
     handle = await client.start_workflow(
         AddServerToUpiWorkflow.run,
-        AddServerToUpiRunArgs(input=AddServerToUpiInput(cluster=CLUSTER, server_name="OCP-R760-TLV-ABC",
-                                                        node_labels={"node-role.kubernetes.io/storage": ""})),
+        AddServerToUpiRunArgs(input=run_input or AddServerToUpiInput(
+            cluster=CLUSTER, server_name="OCP-R760-TLV-ABC", node_labels={"node-role.kubernetes.io/storage": ""})),
         id=f"test-{uuid.uuid4()}",
         task_queue=ADD_SERVER_TO_UPI_WORKFLOW_QUEUE,
     )
@@ -465,6 +467,37 @@ async def test_a_server_joins_with_a_bond_on_the_clusters_vlan():
     assert result.boot_media == "redfish" and result.boot_from_iso == "boot-from-iso-ocp-r760-tlv-abc"
     assert result.boot.media == "redfish" and result.boot.ended == "released" and result.boot.ejected
     assert calls["eject"] == ["srv_1"] and calls["finish_after"] == [["eject"]] and "kvm_session" not in calls
+
+
+_POOL_RUN = AddServerToUpiInput(cluster=CLUSTER, flavor="c203", zone="az1", root_device="/dev/nvme0n1")
+
+
+async def test_a_pool_run_draws_by_flavor_site_and_zone_and_names_the_node_after_the_server():
+    calls: dict = {}
+    async with _Harness(_add_mocks(calls, server_name="ocp-c203-mtl-tlv-FCH2145V1AB")) as client:
+        result = await _add(client, _POOL_RUN)
+    # The site is the cluster's segment's; the trailing `-` keeps `tlv` from drawing `tlv2`.
+    assert calls["allocate"] == [None] and calls["draw"] == [("^ocp-c203-mtl-tlv-", "az1")]
+    assert calls["iso"][0][0] == "ocp-c203-mtl-tlv-fch2145v1ab"
+    assert (result.server_name, result.hostname) == ("ocp-c203-mtl-tlv-FCH2145V1AB", "ocp-c203-mtl-tlv-fch2145v1ab")
+
+
+async def test_a_drawn_server_whose_name_cannot_be_a_nodes_is_given_back():
+    calls: dict = {}
+    async with _Harness(_add_mocks(calls, server_name="ocp-c203-mtl-tlv-a_b")) as client:
+        with pytest.raises(WorkflowFailureError) as failure:
+            await _add(client, _POOL_RUN)
+    assert _error(failure.value).type == "InvalidServerNameError"
+    assert calls["release"] == ["srv_1"] and "iso" not in calls
+
+
+async def test_a_drawn_server_that_is_already_a_node_is_not_wiped():
+    calls: dict = {}
+    async with _Harness(_add_mocks(calls, server_name="ocp-c203-mtl-tlv-a1", node_ready=True)) as client:
+        with pytest.raises(WorkflowFailureError) as failure:
+            await _add(client, _POOL_RUN)
+    assert _error(failure.value).type == "ServerNotAvailableError"
+    assert calls["extend"] == [86_400] and not {"release", "iso", "boot"} & set(calls)
 
 
 async def test_a_ucs_server_boots_over_its_kvm_and_the_iso_is_unmapped_once_its_node_is_ready():

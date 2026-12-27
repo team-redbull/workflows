@@ -3135,7 +3135,11 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `gitops/charts/<same name>/` BY CI (`sync-upgrade-charts`, `scripts/sync_platform_charts.sh`,
   the operator's request 2026-11-02): on every `main` push that changes them, the whole chart,
   keeping the image tag and chart version the build jobs wrote there, rendered, committed and
-  pushed before the image jobs run. Edit them HERE only; a hand edit there is overwritten. The
+  pushed before the image jobs run. Edit them HERE only; a hand edit there is overwritten. Since
+  2026-12-27 the sync also copies upi-server-worker (per UPI cluster) and upi-provisioning-worker
+  (a hub limb with no redbull-platform chart of its own): their image builds write the tag into
+  `gitops/charts/<image>/values.yaml` there like every image's, and failed on #34's merge
+  because no chart was there yet. The
   script keeps a destination's image only when the image sits where the chart keeps it
   (`.image.repository`): redbull-platform's old hub `vm-lifecycle-worker` had it under
   `activityWorker.image`, and yq's `null` for the missing field would have been written back as

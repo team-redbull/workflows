@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Copy the charts of the limbs that run OUTSIDE the hub (cluster-upgrade's two per-MCE
-# limbs, vm-lifecycle's per-KV-cluster one) from deploy/charts/ into a redbull-platform
+# limbs, vm-lifecycle's per-KV-cluster one, upi-lifecycle's per-UPI-cluster upi-server) and
+# upi-lifecycle's hub limb, upi-provisioning (redbull-platform has no chart of its own for
+# it), from deploy/charts/ into a redbull-platform
 # checkout (gitops/charts/<chart>/), so nobody keeps the two copies equal by hand.
 #
 # Each chart is copied whole (a template removed here is removed there), then the four
@@ -25,7 +27,7 @@ set -euo pipefail
 
 # server-lifecycle-worker is NOT here: redbull-platform's chart of that name is its
 # own, reshaped chart, not a copy.
-CHARTS=(cluster-upgrade-worker upgrade-agent-worker vm-lifecycle-worker)
+CHARTS=(cluster-upgrade-worker upgrade-agent-worker vm-lifecycle-worker upi-provisioning-worker upi-server-worker)
 
 platform="${1:?usage: $0 <redbull-platform checkout>}"
 here="$(cd "$(dirname "$0")/.." && pwd)"

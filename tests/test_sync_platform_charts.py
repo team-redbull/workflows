@@ -1,6 +1,6 @@
 """scripts/sync_platform_charts.sh: redbull-platform's copies of the charts of the limbs that
 run outside the hub (cluster-upgrade's per-MCE ones, vm-lifecycle's per-KV-cluster one,
-upi-server's per-UPI-cluster one) and of upi-provisioning's hub limb follow
+upi-server's per-UPI-cluster one) and of upi-cluster-worker, the hub limb, follow
 deploy/charts/, and keep the image tag and chart version CI's bump wrote.
 
 Needs mikefarah yq v4, as the script does: GitHub's runners have it, so CI's `test` job
@@ -17,7 +17,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "sync_platform_charts.sh"
-CHARTS = ("cluster-upgrade-worker", "upgrade-agent-worker", "vm-lifecycle-worker", "upi-provisioning-worker", "upi-server-worker")
+CHARTS = ("cluster-upgrade-worker", "upgrade-agent-worker", "vm-lifecycle-worker", "upi-cluster-worker", "upi-server-worker")
 
 
 def _has_mikefarah_yq() -> bool:

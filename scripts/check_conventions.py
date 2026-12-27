@@ -43,6 +43,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    from image_changes import limb_image_name
+except ImportError:  # imported as scripts.check_conventions (the tests)
+    from scripts.image_changes import limb_image_name
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 WORKFLOW_DOMAINS_DIR = "workflow_domains"
@@ -1396,7 +1401,7 @@ def limb_build_problems(domain: str, build_text: str, builds: list[dict]) -> lis
     image's own name. An image-only job in build.yml (`docker/build-push-action` straight
     on the Dockerfile, tagged by commit sha) is refused: the operator's rule since
     2026-11-02 is version tags, never commit shas."""
-    kebab = _kebab(domain)
+    image = limb_image_name(domain)
     dockerfile = f"{ACTIVITIES_DIR}/{domain}/Dockerfile"
     image_only = re.search(rf"\bfile:\s*{ACTIVITIES_DIR}/{domain}/Dockerfile\b", build_text)
     rows = [row for row in builds if row.get("dockerfile") == dockerfile]
@@ -1413,10 +1418,10 @@ def limb_build_problems(domain: str, build_text: str, builds: list[dict]) -> lis
     row = rows[0]
     # A row copied from another limb and left on that limb's name: the script answers
     # with THIS limb's name, finds no row for it and fails the `changes` job.
-    if row.get("image-name") != f"{kebab}-worker":
-        problems.append(f"the {domain} limb image is named `{kebab}-worker` in its {IMAGE_BUILDS} row (§2)")
-    if row.get("helm-values-path") != f"gitops/charts/{kebab}-worker/values.yaml":
-        problems.append(f"the reusable build bumps the tag into redbull-platform `gitops/charts/{kebab}-worker/values.yaml` (§1)")
+    if row.get("image-name") != image:
+        problems.append(f"the {domain} limb image is named `{image}` in its {IMAGE_BUILDS} row (§2)")
+    if row.get("helm-values-path") != f"gitops/charts/{image}/values.yaml":
+        problems.append(f"the reusable build bumps the tag into redbull-platform `gitops/charts/{image}/values.yaml` (§1)")
     return problems
 
 
@@ -1455,12 +1460,12 @@ def _check_charts(report: _Report) -> None:
     local = REPO_ROOT / "deploy" / "charts"
     settings_classes = _settings_classes()
     for domain in _activity_domains():
-        kebab = _kebab(domain)
+        image = limb_image_name(domain)
         marker = REPO_ROOT / ACTIVITIES_DIR / domain / "worker_init.py"
-        charts = [c for c in (platform / "charts" / f"{kebab}-worker", local / f"{kebab}-worker") if c.is_dir()]
+        charts = [c for c in (platform / "charts" / image, local / image) if c.is_dir()]
         if not charts:
             if platform.is_dir():
-                report.warning(marker, 1, "DL005", f"no chart `{kebab}-worker` in redbull-platform/gitops/charts/ or deploy/charts/ — each limb is its own release (§1, §9)")
+                report.warning(marker, 1, "DL005", f"no chart `{image}` in redbull-platform/gitops/charts/ or deploy/charts/ — each limb is its own release (§1, §9)")
             continue
         for chart in charts:
             if (chart / "templates" / "namespace.yaml").exists():
@@ -1480,7 +1485,7 @@ def _check_charts(report: _Report) -> None:
                         and item.target.id != "model_config" and item.value is None):
                     key = item.target.id.upper()
                     if key not in GLOBAL_CONFIGMAP_KEYS and key not in rendered:
-                        report.warning(marker, 1, "DL005", f"`{key}` is a REQUIRED {class_name} field but no `{kebab}-worker` chart renders it — the worker crash-loops; the chart ships the key BEFORE the image that requires it (§8)")
+                        report.warning(marker, 1, "DL005", f"`{key}` is a REQUIRED {class_name} field but no `{image}` chart renders it — the worker crash-loops; the chart ships the key BEFORE the image that requires it (§8)")
 
 
 def run_full(root: Path | None = None) -> list[Violation]:
@@ -1540,7 +1545,7 @@ def docs_reminder(path: Path) -> str | None:
     elif parts[0] == ACTIVITIES_DIR and len(parts) >= 3:
         pages = _pages_for_limb(parts[1])
         targets += [_rel(p) for p in pages] or ["the docs page of every workflow that calls these activities (docs/site/<domain>/)"]
-        targets.append(f"the limb chart's README if it changed RBAC, config or a call ({_kebab(parts[1])}-worker)")
+        targets.append(f"the limb chart's README if it changed RBAC, config or a call ({limb_image_name(parts[1])})")
     elif parts[0] == SHARED_DIR:
         stem = Path(parts[-1]).stem
         if parts[1] in ("models", "interfaces"):

@@ -9,6 +9,7 @@ permanent BmcCredentialsMissingError, before anything is asked of UCS.
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,10 @@ import respx
 from temporalio.testing import ActivityEnvironment
 
 from activities.upi_server import activities
-from activities.upi_server.ucs_kvm import iso_prep
+from activities.upi_server.ucs_kvm import fat, iso_prep
 from shared.exceptions import BmcCredentialsMissingError
 from shared.models.upi_lifecycle import IsoPrepRequest, UcsServiceProfileRef
-from tests.test_ucs_kvm_iso_prep import _fat12_esp, _iso
+from tests.test_ucs_kvm_iso_prep import ESP_SECTORS, _fat12_esp, _iso
 
 BASE = "http://isos.test"
 
@@ -74,6 +75,20 @@ async def test_the_node_image_iso_is_linked_not_downloaded_and_left_as_it_was(vo
     node_iso.write_bytes(rebuilt)
     third = await ActivityEnvironment().run(activities.prepare_ucs_iso, request)
     assert third.path != first.path and third.sha256 == hashlib.sha256(rebuilt).hexdigest()
+
+
+@respx.mock
+async def test_a_mapped_link_and_the_node_image_iso_behind_it_keep_their_mtime(volume: Path):
+    node_iso = volume / "ocp-c220-tlv-07.iso"
+    node_iso.write_bytes(_iso(fat.build_fat16(ESP_SECTORS, "EFI", [])))
+    os.utime(node_iso, (1, 1))
+    request = IsoPrepRequest(iso_url=f"{BASE}/ocp-c220-tlv-07.iso", cache_scope="run-a")
+    first = await ActivityEnvironment().run(activities.prepare_ucs_iso, request)
+    assert not first.remastered and Path(first.path).stat().st_ino == node_iso.stat().st_ino
+
+    iso_prep.touch(first.path)  # the session holding it, and a second run finding it in the cache
+    assert await ActivityEnvironment().run(activities.prepare_ucs_iso, request) == first
+    assert Path(first.path).stat().st_mtime == node_iso.stat().st_mtime == 1
 
 
 def test_a_link_shares_the_file_and_a_copy_is_the_fallback(tmp_path: Path, monkeypatch):

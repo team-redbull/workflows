@@ -15,11 +15,11 @@ class UpiProvisioningActivitySettings(BaseSettings):
     The worker talks to the hub's API as its own ServiceAccount (in-cluster
     config) and holds no credential of its own: the vCenter password, the pull
     secret, the trust bundle and the SSH key are in INSTALLER_SECRET_NAME, which
-    only the Jobs mount; each installed cluster's admin kubeconfig is in a Secret
-    the prepare Job writes.
+    only the Jobs mount (the worker looks at which keys it has); each installed
+    cluster's admin kubeconfig is in a Secret the prepare Job writes.
 
-    Keep aligned with deploy/charts/upi-provisioning-worker (ConfigMap
-    `upi-provisioning-config`).
+    Keep aligned with deploy/charts/upi-cluster-worker (ConfigMap
+    `upi-cluster-config`).
     """
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -33,14 +33,15 @@ class UpiProvisioningActivitySettings(BaseSettings):
     installer_image: str
     # The ServiceAccount the Jobs run as: create/patch Secrets in this namespace
     # (the prepare Job stores the kubeconfig), nothing else.
-    installer_service_account: str = "upi-provisioning-installer"
+    installer_service_account: str = "upi-cluster-installer"
     # Secret keys: pull-secret.json (with the registry nodes are added from — the
-    # runbook's Artifactory), additional-trust-bundle.pem, ssh.pub, vsphere-password.
-    installer_secret_name: str = "upi-provisioning-install"
+    # runbook's Artifactory), ssh.pub, vsphere-password; additional-trust-bundle.pem
+    # is optional.
+    installer_secret_name: str = "upi-cluster-install"
     # ConfigMap of bootstrap-installer site profiles, one key per site
-    # (`<site>.yaml`), mounted over the image's config/sites/; optional key
-    # `defaults.yaml` replaces the image's config/defaults.yaml.
-    installer_sites_configmap: str = "upi-provisioning-sites"
+    # (`<site>.yaml`), mounted over the image's config/sites/. The image's
+    # config/defaults.yaml stays under them: a site profile overrides it.
+    installer_sites_configmap: str = "upi-cluster-sites"
     # The per-cluster work volume (terraform state, ignition, auth). Never deleted.
     work_volume_size: str = "5Gi"
     work_storage_class: str = ""

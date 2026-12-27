@@ -13,58 +13,92 @@ logic lives. Two invocations, one Job each (shared/models/upi_lifecycle.Installe
            record. Then the script stores the admin kubeconfig and the node IP
            lists (of cluster-context.yaml, which also holds the vCenter password,
            so never the file itself) in the Secret `upi-<cluster>-kubeconfig`.
+           bootstrap-installer only LOGS a DNS record it could not make and exits 0,
+           so the script fails on that line of its log.
   install  `bootstrap.py --skip-ignition --skip-dns --skip-argocd`: terraform
            apply (it asks "yes" on stdin, so the script answers it) and its CSR
            loop. A loop that times out exits 0 — the workflow's own readiness
-           check (await_upi_cluster_ready) is what decides.
+           check (await_upi_cluster_ready) is what decides. Then the script marks the
+           Secret INSTALLED_LABEL=true: a later run of the cluster finds it installed
+           (find_installed_upi_cluster) and runs neither Job.
 
 What the Job gets:
   /work            the cluster's work volume (PVC, never deleted: terraform state).
                    bootstrap.py `--work-dir /work` keeps everything in /work/<cluster>.
   /cluster         the run's cluster YAML (ConfigMap `upi-<cluster>-config`).
   /app/config/sites  the site profiles (the limb's sites ConfigMap), over the image's.
-  /secrets/install pull secret, trust bundle, SSH key (INSTALLER_SECRET_NAME);
-                   VSPHERE_PASSWORD from its `vsphere-password` key — the site
+  /app/config/<file>  the pull secret, the SSH key and the trust bundle of
+                   INSTALLER_SECRET_NAME, one subPath mount each: bootstrap-installer
+                   reads these three fixed paths and no key names others, and a mount
+                   over /app/config would hide the image's defaults.yaml. The bundle
+                   is mounted only when the Secret has it (its key is optional): a
+                   subPath the Secret lacks is mounted as an empty DIRECTORY, which
+                   bootstrap-installer would take for the bundle.
+                   VSPHERE_PASSWORD from the `vsphere-password` key — the site
                    profile names it with `vcenter_password_env: VSPHERE_PASSWORD`.
 The image's /app is read-only under OpenShift's restricted SCC, and
 bootstrap-installer writes into its terraform folder (tfvars, .providers.tfrc,
 .terraform), so the script copies /app/vsphere into the work volume first and the
 cluster YAML points `terraform_dir` there.
 
-A `prepare` refuses a work volume whose terraform state still lists resources: a
-cluster terraform made must be destroyed (`bootstrap.py --destroy`) before it is
-prepared again, or new ignition would meet old VMs.
+A `prepare` refuses a work volume whose terraform state still lists resources (or
+cannot be read): a cluster terraform made must be destroyed (`bootstrap.py
+--destroy`) before it is prepared again, or new ignition would meet old VMs. Only
+past that check does it delete the previous attempt's openshift-install state,
+whose bootstrap certificates live 24 h.
 """
 
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 from typing import Any
 
 import yaml
 
 from shared.exceptions import InstallerConfigRejectedError
-from shared.models.upi_lifecycle import InstallerStep, InstallerStepRequest, run_owned_install_keys
+from shared.models.upi_lifecycle import (
+    VM_NETWORK_PATTERN,
+    InstallerStep,
+    InstallerStepRequest,
+    refused_install_config,
+)
 
 WORK_MOUNT = "/work"
 CLUSTER_MOUNT = "/cluster"
-SITES_MOUNT = "/app/config/sites"
-SECRETS_MOUNT = "/secrets/install"
+CONFIG_DIR = "/app/config"
+SITES_MOUNT = f"{CONFIG_DIR}/sites"
 CLUSTER_FILE = "cluster.yaml"
 
+# INSTALLER_SECRET_NAME's keys, and the fixed file bootstrap-installer reads each at
+# (its ocp_bootstrap/constants.py).
 PULL_SECRET_KEY = "pull-secret.json"
 TRUST_BUNDLE_KEY = "additional-trust-bundle.pem"
 SSH_KEY_KEY = "ssh.pub"
 VSPHERE_PASSWORD_KEY = "vsphere-password"
+REQUIRED_SECRET_KEYS = (PULL_SECRET_KEY, SSH_KEY_KEY, VSPHERE_PASSWORD_KEY)
+_CONFIG_FILES = {
+    PULL_SECRET_KEY: "pull-secret.json",
+    SSH_KEY_KEY: "ssh-public-key.pub",
+    TRUST_BUNDLE_KEY: "additional-trust-bundle.pem",
+}
 
 KUBECONFIG_KEY = "kubeconfig"
 NODES_KEY = "nodes.yaml"
 
 APP_LABEL = "app.kubernetes.io/managed-by"
-APP_VALUE = "upi-provisioning-worker"
+APP_VALUE = "upi-cluster-worker"
 CLUSTER_LABEL = "redbull.io/upi-cluster"
 STEP_LABEL = "redbull.io/installer-step"
+# On the kubeconfig Secret: "false" from the prepare Job, "true" once an install Job finished.
+INSTALLED_LABEL = "redbull.io/upi-installed"
+
+# A Job's pod that has not started by then is not starting: an image it cannot pull, a
+# volume it cannot mount, no node to run on.
+POD_START_MINUTES = 15
+# Waiting reasons no outage explains: not worth those minutes.
+_HOPELESS_WAITS = ("InvalidImageName", "ErrImageNeverPull", "CreateContainerConfigError")
 
 # The log lines a failure carries (the message is recorded in history verbatim).
 LOG_TAIL_LINES = 40
@@ -91,17 +125,10 @@ def job_name(cluster: str, step: InstallerStep, run_token: str) -> str:
     return f"upi-{cluster}-{step.value}-{run_token}"
 
 
-def rejected_keys(install_config: dict[str, Any]) -> list[str]:
-    """The keys of `install_config` the run owns (sorted) — the edge and the limb both refuse them."""
-    return run_owned_install_keys(install_config)
-
-
 def vm_network_for(template: str, *, request: InstallerStepRequest) -> str:
     """The vSphere port group: the request's own, else VM_NETWORK_TEMPLATE filled in."""
-    if request.vm_network:
-        return request.vm_network
     try:
-        return template.format(
+        name = request.vm_network or template.format(
             epg_name=request.epg_name, vlan_id=request.vlan_id, site=request.site, cluster=request.cluster
         )
     except (KeyError, IndexError, ValueError) as err:
@@ -109,15 +136,20 @@ def vm_network_for(template: str, *, request: InstallerStepRequest) -> str:
             f"VM_NETWORK_TEMPLATE {template!r} names a field it cannot have ({err}); "
             "it may use {epg_name}, {vlan_id}, {site}, {cluster}"
         ) from None
+    if not re.fullmatch(VM_NETWORK_PATTERN, name):
+        raise InstallerConfigRejectedError(
+            f"port group {name[:100]!r} is not 1-80 characters without quotes, backslashes or line breaks"
+        )
+    return name
 
 
 def cluster_yaml(request: InstallerStepRequest, *, vm_network: str) -> str:
     """bootstrap-installer's cluster YAML (the top layer): `install_config` + the run's keys."""
-    refused = rejected_keys(request.install_config)
+    refused = refused_install_config(request.install_config)
     if refused:
         raise InstallerConfigRejectedError(
-            f"install_config sets keys the run owns: {', '.join(refused)} — the segment, the "
-            "names, the secret paths and Argo CD are the workflow's"
+            f"install_config may not set {', '.join(refused)}: the vCenter, the tools and the endpoints "
+            "are the site profile's, the names, the segment and Argo CD the workflow's"
         )
     document: dict[str, Any] = dict(request.install_config)
     document.update({
@@ -126,13 +158,10 @@ def cluster_yaml(request: InstallerStepRequest, *, vm_network: str) -> str:
         "segment": request.segment,
         "vlan_id": request.vlan_id,
         "vm_network": vm_network,
-        "pull_secret_path": f"{SECRETS_MOUNT}/{PULL_SECRET_KEY}",
-        "additional_trust_bundle_path": f"{SECRETS_MOUNT}/{TRUST_BUNDLE_KEY}",
-        "ssh_public_key_path": f"{SECRETS_MOUNT}/{SSH_KEY_KEY}",
         "terraform_dir": f"{WORK_MOUNT}/{request.cluster}/vsphere",
     })
     header = (
-        f"# Written by the upi-provisioning worker for create-upi-cluster ({request.cluster}).\n"
+        f"# Written by the upi-cluster-worker for create-upi-cluster ({request.cluster}).\n"
         "# Layers: config/defaults.yaml -> config/sites/<site>.yaml -> this file.\n"
     )
     return header + yaml.safe_dump(document, sort_keys=True, default_flow_style=False)
@@ -149,27 +178,44 @@ def _shell_quote(value: str) -> str:
 def job_script(cluster: str, step: InstallerStep, *, csr_timeout_minutes: int) -> str:
     """The Job's shell: one bootstrap.py invocation, with what it needs around it."""
     work = f"{WORK_MOUNT}/{cluster}"
+    secret = kubeconfig_secret_name(cluster)
     q = _shell_quote
     lines = [
         "set -eu",
         "export HOME=/tmp",
         f"W={q(work)}",
         'mkdir -p "$W"',
-        # A writable copy of the terraform code (and its provider mirror), fresh each step.
-        'rm -rf "$W/vsphere" && cp -r /app/vsphere "$W/vsphere"',
     ]
+    if step == InstallerStep.PREPARE:
+        lines += [
+            # Refuse a volume whose terraform state still lists resources, or cannot be
+            # read (see the module doc). First: a refused volume is left as it is.
+            'if [ -s "$W/terraform.tfstate" ] && ! python3 -c '
+            "'import json,sys; sys.exit(1 if json.load(open(sys.argv[1])).get(\"resources\") else 0)' "
+            '"$W/terraform.tfstate"; then',
+            '  echo "REFUSED: $W/terraform.tfstate still lists resources (or cannot be read), and no finished '
+            "install of this cluster answers at its API. If it IS installed: bring its API back"
+            f" (and, if its install Job did not finish, oc label --overwrite secret {secret} {INSTALLED_LABEL}=true),"
+            ' then run it again. If not: destroy it (bootstrap.py --destroy) before preparing it again" >&2',
+            "  exit 3",
+            "fi",
+            # A fresh openshift-install directory (its bootstrap certificates live 24 h),
+            # and a log that holds this attempt only: it is searched below.
+            'rm -rf "$W/install" "$W/ignition" "$W/auth"',
+            f'LOG="$W"/{q(cluster + "-bootstrap.log")}',
+            'rm -f "$LOG"',
+        ]
+    # A writable copy of the terraform code (and its provider mirror), fresh each step.
+    lines.append('rm -rf "$W/vsphere" && cp -r /app/vsphere "$W/vsphere"')
     args = f"--config {q(CLUSTER_MOUNT + '/' + CLUSTER_FILE)} --work-dir {q(WORK_MOUNT)}"
     if step == InstallerStep.PREPARE:
         lines += [
-            # Refuse a volume whose terraform state still lists resources (see the module doc).
-            'if [ -s "$W/terraform.tfstate" ] && python3 -c '
-            "'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get(\"resources\") else 1)' "
-            '"$W/terraform.tfstate"; then',
-            '  echo "REFUSED: $W/terraform.tfstate still lists resources - destroy the cluster '
-            '(bootstrap.py --destroy) before preparing it again" >&2',
-            "  exit 3",
-            "fi",
             f"python3 bootstrap.py {args} --skip-terraform --skip-argocd",
+            # Without *.apps the cluster installs and never becomes Available.
+            'if grep -q "Failed to create wildcard DNS record" "$LOG"; then',
+            '  echo "the *.apps DNS record was not created (the DNS API error above): fix it, then run again" >&2',
+            "  exit 5",
+            "fi",
             # The admin kubeconfig and the IPs the cluster must have, for the limb.
             'KC=""',
             'for f in "$W/auth/kubeconfig" "$W/install/auth/kubeconfig" "$W/ignition/auth/kubeconfig"; do',
@@ -181,11 +227,11 @@ def job_script(cluster: str, step: InstallerStep, *, csr_timeout_minutes: int) -
             "python3 -c 'import sys, yaml; c = yaml.safe_load(open(sys.argv[1])) or {}; "
             'yaml.safe_dump({k: c.get(k) or [] for k in ("control_plane_ips", "infra_ips", "compute_ips")}, '
             "sys.stdout)' \"$W/cluster-context.yaml\" > /tmp/nodes.yaml",
-            f"oc create secret generic {q(kubeconfig_secret_name(cluster))}"
+            f"oc create secret generic {q(secret)}"
             f' --from-file={KUBECONFIG_KEY}="$KC"'
             f" --from-file={NODES_KEY}=/tmp/nodes.yaml"
             " --dry-run=client -o yaml"
-            f" | oc label --local -f - {CLUSTER_LABEL}={q(cluster)} -o yaml"
+            f" | oc label --local -f - {CLUSTER_LABEL}={q(cluster)} {INSTALLED_LABEL}=false -o yaml"
             " | oc apply -f -",
         ]
     else:
@@ -193,6 +239,13 @@ def job_script(cluster: str, step: InstallerStep, *, csr_timeout_minutes: int) -
             # terraform's plan asks for "yes" on stdin before it applies.
             f"printf 'yes\\n' | python3 bootstrap.py {args} --skip-ignition --skip-dns --skip-argocd"
             f" --csr-timeout {int(csr_timeout_minutes)}",
+            # The proof a later run resumes on. The VMs stand either way, so a hub API
+            # that stays down does not fail the Job: that run is then refused by prepare.
+            "for i in 1 2 3 4 5; do",
+            f"  if oc label --overwrite secret {q(secret)} {INSTALLED_LABEL}=true; then exit 0; fi",
+            "  sleep 10",
+            "done",
+            f'echo "WARNING: installed, but Secret {secret} could not be labelled {INSTALLED_LABEL}=true" >&2',
         ]
     return "\n".join(lines) + "\n"
 
@@ -237,11 +290,15 @@ def job_manifest(
     image: str,
     service_account: str,
     secret_name: str,
+    trust_bundle: bool,
     sites_config_map: str,
     active_deadline_seconds: int,
     csr_timeout_minutes: int,
 ) -> dict[str, Any]:
-    """The Job: one attempt (backoffLimit 0 — a retried terraform is the person's call), kept 7 days."""
+    """The Job: one attempt (backoffLimit 0 — a retried terraform is the person's call), kept 7 days.
+
+    `trust_bundle`: whether the install Secret has one (see the module doc)."""
+    keys = [k for k in _CONFIG_FILES if trust_bundle or k != TRUST_BUNDLE_KEY]
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -273,7 +330,8 @@ def job_manifest(
                             {"name": "work", "mountPath": WORK_MOUNT},
                             {"name": "cluster", "mountPath": CLUSTER_MOUNT, "readOnly": True},
                             {"name": "sites", "mountPath": SITES_MOUNT, "readOnly": True},
-                            {"name": "install", "mountPath": SECRETS_MOUNT, "readOnly": True},
+                            *({"name": "install", "mountPath": f"{CONFIG_DIR}/{_CONFIG_FILES[key]}",
+                               "subPath": key, "readOnly": True} for key in keys),
                         ],
                     }],
                     "volumes": [
@@ -286,6 +344,44 @@ def job_manifest(
             },
         },
     }
+
+
+def job_outcome(job: dict[str, Any]) -> str:
+    """`succeeded`, `failed` or `running`, from the Job's conditions and counts."""
+    status = job.get("status") or {}
+    for condition in status.get("conditions") or []:
+        if condition.get("status") == "True" and condition.get("type") in ("Complete", "SuccessCriteriaMet"):
+            return "succeeded"
+        if condition.get("status") == "True" and condition.get("type") == "Failed":
+            return "failed"
+    if status.get("succeeded"):
+        return "succeeded"
+    if status.get("failed"):
+        return "failed"
+    return "running"
+
+
+def other_runs_active(jobs: list[dict[str, Any]], run_token: str) -> list[str]:
+    """The names of the cluster's Jobs still active that are not this run's."""
+    names = [str(j["metadata"]["name"]) for j in jobs if job_outcome(j) == "running"]
+    return sorted(name for name in names if not name.endswith(f"-{run_token}"))
+
+
+def pod_started(pods: list[dict[str, Any]]) -> bool:
+    return any((pod.get("status") or {}).get("phase", "Pending") != "Pending" for pod in pods)
+
+
+def start_problem(pods: list[dict[str, Any]], waited_seconds: float) -> str | None:
+    """Why a Job's pod that has not started will not — None while it still may."""
+    status = (pods[-1].get("status") or {}) if pods else {}
+    waiting = [((c.get("state") or {}).get("waiting") or {}) for c in status.get("containerStatuses") or []]
+    unmet = [c for c in status.get("conditions") or [] if c.get("type") == "PodScheduled" and c.get("status") != "True"]
+    seen = next((w for w in (*waiting, *unmet) if w.get("reason")), {})
+    if seen.get("reason") not in _HOPELESS_WAITS and waited_seconds < POD_START_MINUTES * 60:
+        return None
+    if not pods:
+        return "it has no pod"
+    return f"its pod is Pending: {seen.get('reason') or 'no reason given'} {str(seen.get('message') or '')[:300]}".strip()
 
 
 def bounded_log_tail(text: str) -> str:
@@ -305,6 +401,17 @@ def _mask(text: str) -> str:
 def site_profile_present(sites: dict[str, str], site: str) -> bool:
     """Whether the sites ConfigMap holds `<site>.yaml` (bootstrap-installer's site profile)."""
     return f"{site}.yaml" in sites
+
+
+def marked_installed(secret: dict[str, Any] | None) -> bool:
+    """Whether an install Job of this cluster finished (it labels the kubeconfig Secret)."""
+    return (((secret or {}).get("metadata") or {}).get("labels") or {}).get(INSTALLED_LABEL) == "true"
+
+
+def outside_segment(ips: list[str], segment: str) -> list[str]:
+    """The node IPs that are not in the segment."""
+    network = ipaddress.ip_network(segment, strict=False)
+    return [ip for ip in ips if ipaddress.ip_address(ip) not in network]
 
 
 def expected_ips(context_text: str | None) -> list[str]:

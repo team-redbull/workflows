@@ -22,6 +22,7 @@ Every history-decoded model follows CLAUDE.md §5: new fields default to None, n
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from enum import Enum
 from typing import Any
@@ -71,33 +72,59 @@ class InstallerStep(str, Enum):
 # --- create-upi-cluster --------------------------------------------------------------------
 
 
-# Keys of bootstrap-installer's cluster YAML that the RUN owns: `install_config`
-# may set anything else of its three layers (sizing, IP offsets, image_mirrors…).
-# Refused by the router (a 422) and again by the limb (InstallerConfigRejectedError).
-INSTALL_CONFIG_RUN_OWNED_KEYS = frozenset({
-    "cluster_name", "site", "segment", "vlan_id", "vm_network",
-    "pull_secret_path", "additional_trust_bundle_path", "ssh_public_key_path",
-    "terraform_dir",
+# The ONLY bootstrap-installer keys `install_config` may set. An allowlist, because the
+# cluster YAML wins over the site profile and the Jobs hold the site's vCenter password:
+# `vcenter`, `vcenter_user` or `vsphere_insecure_skip_verify` would send it to any host,
+# `*_url`, `*_bin`, `*_dir` and `*_env` would run or call something else, and `base_domain`
+# reaches a shell in terraform's nsupdate step. Those stay the site profile's; the names,
+# the segment and Argo CD are the run's.
+INSTALL_CONFIG_KEYS = frozenset({
+    # node sizing
+    "control_plane_num_cpus", "control_plane_memory", "control_plane_disk_size",
+    "infra_num_cpus", "infra_memory", "infra_disk_size",
+    "compute_num_cpus", "compute_memory", "compute_disk_size",
+    "bootstrap_disk_size", "vm_template",
+    # node addresses, offsets in the segment
+    "gateway_offset", "infra_ip_offsets", "control_plane_ip_offsets", "bootstrap_ip_offset", "compute_ip_offsets",
+    # networking
+    "cluster_network_cidr", "cluster_network_host_prefix", "service_network_cidr", "dns_servers", "image_mirrors",
 })
-_ARGOCD_PREFIX = "argocd_"
+_PLAIN_TEXT = re.compile(r"[A-Za-z0-9._:/@-]*")
+# A vSphere port group (`|` and spaces included), pasted between quotes in terraform.tfvars:
+# a quote or a newline there would add terraform variables of the caller's own.
+VM_NETWORK_PATTERN = r'^[^"\\\x00-\x1f\x7f]{1,80}$'
 
 
-def run_owned_install_keys(install_config: dict[str, Any]) -> list[str]:
-    """The keys of `install_config` the run owns, sorted (every `argocd_*` key included)."""
-    return sorted(
-        str(k) for k in install_config
-        if k in INSTALL_CONFIG_RUN_OWNED_KEYS or str(k).startswith(_ARGOCD_PREFIX)
-    )
+def _is_plain(value: Any) -> bool:
+    """Numbers and plain words, nested or not: bootstrap-installer's templates paste a value raw."""
+    if isinstance(value, dict):
+        return all(_is_plain(k) and _is_plain(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(_is_plain(v) for v in value)
+    return value is None or isinstance(value, (bool, int, float)) or bool(_PLAIN_TEXT.fullmatch(str(value)))
+
+
+def refused_install_config(install_config: dict[str, Any]) -> list[str]:
+    """What `install_config` may not carry, sorted, each with why — never a value: it may be a secret.
+
+    Refused by the router (a 422) and again by the limb (InstallerConfigRejectedError)."""
+    refused = []
+    for key in sorted(install_config):
+        if key not in INSTALL_CONFIG_KEYS:
+            refused.append(f"{key[:64]} (not a key a request may set)")
+        elif not _is_plain(install_config[key]):
+            refused.append(f"{key} (only numbers and plain words, no spaces or quotes)")
+    return refused
 
 
 class CreateUpiClusterInput(BaseModel):
     """What to build. Decoded from history on every replay: new fields default to None.
 
     `install_config` is merged on top of bootstrap-installer's three layers
-    (defaults → site profile → this), as the cluster YAML it reads: node sizing,
-    `compute_ip_offsets`, `image_mirrors`… The keys the run owns (`cluster_name`,
-    `site`, `segment`, `vlan_id`, the secret paths, every `argocd_*` key) are
-    refused at the edge and again by the limb.
+    (defaults → site profile → this), as the cluster YAML it reads. Only
+    INSTALL_CONFIG_KEYS — node sizing, IP offsets, cluster networking,
+    `image_mirrors` — are taken; any other key is refused at the edge and again
+    by the limb.
     `mce_values` is the text of the MCE's day1 `values.yaml` (kind `mce` only;
     None writes a values file holding only a header comment — the site's and the
     global layers then apply alone). The MCE's `version.yaml` is written from the
@@ -118,6 +145,24 @@ class SegmentAllocations(BaseModel):
 
     node: AllocateSegmentResult
     inventory: AllocateSegmentResult | None = None
+
+
+class InstalledClusterRequest(BaseModel):
+    """Whether an EARLIER run already installed this cluster (then this one resumes at readiness)."""
+
+    cluster: str = Field(min_length=1)
+    run_token: str = Field(min_length=4, max_length=8)
+    # The node segment this run was given: an installed cluster's nodes must be in it.
+    segment: str = Field(min_length=1)
+
+
+class InstalledCluster(BaseModel):
+    """`installed` only on proof: an install Job that finished AND the cluster's API answering.
+
+    `detail` says what was, or was not, found."""
+
+    installed: bool
+    detail: str | None = None
 
 
 class InstallerStepRequest(BaseModel):
@@ -186,13 +231,18 @@ class ArgoRegistration(BaseModel):
     changed: bool
 
 
-class MceFolderPublishRequest(BaseModel):
-    """The MCE's day1 folder (`sites/<site>/mces/<mce>/`: values.yaml + version.yaml) on its branch."""
+class MceFolderCheckRequest(BaseModel):
+    """The MCE's day1 folder as far as it is known before the install: everything but its version."""
 
     mce: str = Field(min_length=1)
     site: str = Field(min_length=1)
     branch: str = Field(min_length=1)
     values: str | None = None
+
+
+class MceFolderPublishRequest(MceFolderCheckRequest):
+    """The MCE's day1 folder (`sites/<site>/mces/<mce>/`: values.yaml + version.yaml) on its branch."""
+
     mastertag: str = Field(min_length=1)
 
 
@@ -213,6 +263,8 @@ class CreateUpiClusterState(BaseModel):
 
     run_token: str | None = None
     segments: SegmentAllocations | None = None
+    # An earlier run installed the cluster: `prepared` and `installed` stay None.
+    already_installed: bool | None = None
     prepared: InstallerStepResult | None = None
     installed: InstallerStepResult | None = None
     status: UpiClusterStatus | None = None
@@ -257,6 +309,8 @@ class CreateUpiClusterResult(BaseModel):
     mce_folder: str | None = None
     merge_request_url: str | None = None
     merged_sha: str | None = None
+    already_installed: bool | None = None
+    requested_by: str | None = None
 
 
 # --- add-server-to-upi ---------------------------------------------------------------------
@@ -266,9 +320,9 @@ class AddServerToUpiInput(BaseModel):
     """One server into one UPI cluster as a Node. Decoded from history: new fields default to None.
 
     `cluster` is the UPI cluster's name — the suffix of the per-cluster queue its
-    upi-server worker polls. `hostname` defaults to the server's name lowercased
-    and becomes the Node's name. `node_labels` are set on the Node once it is
-    Ready (its role comes from the worker ignition: `node-role.kubernetes.io/worker`).
+    upi-server worker polls. The Node's name is the server's, lowercased.
+    `hostname` and `node_labels` are not on the API since 2026-12-27: only a run
+    started before carries them.
     """
 
     cluster: str = Field(min_length=1)
@@ -312,7 +366,6 @@ class UpiNodeState(BaseModel):
 
     exists: bool
     ready: bool = False
-    macs: list[str] = Field(default_factory=list)
 
 
 class NodeIsoRequest(BaseModel):
@@ -328,7 +381,6 @@ class NodeIsoRequest(BaseModel):
 class NodeIso(BaseModel):
     """The ISO the BMC fetches: `url` under the worker's ISO_BASE_URL."""
 
-    file_name: str
     url: str
     config_sha256: str
     size_bytes: int
@@ -364,9 +416,7 @@ class NodeJoined(BaseModel):
 class FinishUpiNodeRequest(BaseModel):
     """After the join: the Node's labels, the ISO removed."""
 
-    server: AcquiredServer
     hostname: str = Field(min_length=1)
-    iso_file_name: str = Field(min_length=1)
     node_labels: dict[str, str] = Field(default_factory=dict)
 
 
@@ -432,7 +482,8 @@ class BootFromIsoResult(BaseModel):
 
     `ended`: `released` (the parent's release), `released-before-boot` (a UCS
     release before the power cycle: nothing booted), or a UCS session's own
-    end, `expired` (hold_hours) or `ejected`.
+    end, `expired` (hold_hours), `ejected` or `lost-after-read` (the KVM page
+    went after the server had finished reading the ISO).
     """
 
     server_name: str
@@ -525,7 +576,8 @@ class UcsKvmBootOutcome(BaseModel):
     """How a KVM session ended — when it ENDED, not when it was cancelled.
 
     `ended`: `ejected` (the run asked), `read` (auto_eject: the server stopped
-    reading the ISO) or `expired` (hold_seconds passed). `boot_state` is the
+    reading the ISO), `lost-after-read` (the KVM page went, `boot_state` already
+    `complete`) or `expired` (hold_seconds passed). `boot_state` is the
     boot watch's last reading: `waiting` (no read yet), `streaming` or
     `complete` (the server stopped reading). The bytes are the ISO bytes the
     server read, counted from the KVM's own frames.
@@ -548,6 +600,7 @@ class AddServerToUpiProgress(BaseModel):
     bond_macs: list[str] = Field(default_factory=list)
     iso_url: str | None = None
     waited_seconds: int | None = None
+    requested_by: str | None = None
     # "redfish" (the BMC's virtual media) or "ucs-kvm" (the KVM's virtual DVD),
     # and the boot-from-iso child that does it.
     boot_media: str | None = None
@@ -555,14 +608,18 @@ class AddServerToUpiProgress(BaseModel):
 
 
 class AddServerToUpiResult(BaseModel):
+    """`already_joined`: its Node was Ready before anything was allocated, so nothing
+    about the server itself was read (`server_id`, `bmc_vendor`, `bond_macs`)."""
+
     cluster: str
     server_name: str
-    server_id: str
+    server_id: str | None = None
     hostname: str
     vlan_id: int
     segment: str
-    bond_macs: list[str]
-    bmc_vendor: str
+    bond_macs: list[str] = Field(default_factory=list)
+    bmc_vendor: str | None = None
+    requested_by: str | None = None
     iso_url: str | None = None
     node: UpiNode
     already_joined: bool = False

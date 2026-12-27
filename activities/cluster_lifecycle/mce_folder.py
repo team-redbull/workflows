@@ -20,18 +20,22 @@ generator, and a missing folder is simply an MCE with no hosted clusters yet.
 Re-runs compare MEANING, not bytes (YAML-equal), as day1_writer does: the same
 content already at `main` (a re-run past the merge) or on the branch is success;
 anything else is MceFolderConflictError — this module never overwrites day1.
+
+`check` is the same refusals BEFORE the cluster is built, hours earlier: all of them
+but the version's, which only the installed cluster knows.
 """
 
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import yaml
 
 from activities import git_repo
-from activities.day1_repo import fresh_main, main_snapshot, mce_dir, mce_values_path, mce_version_path, site_dir
+from activities.day1_repo import Day1, fresh_main, main_snapshot, mce_dir, mce_values_path, mce_version_path, site_dir
 from shared.exceptions import Day1SiteNotFoundError, MceFolderConflictError, MceFolderNotFoundError
-from shared.models.upi_lifecycle import MceFolderPublishRequest, MceFolderRef
+from shared.models.upi_lifecycle import MceFolderCheckRequest, MceFolderPublishRequest, MceFolderRef
 
 UPI_AUTHOR = git_repo.GitIdentity(name="create-upi-cluster-workflow", email="create-upi-cluster-workflow@redbull.local")
 
@@ -48,16 +52,18 @@ def _require_name(value: str, what: str) -> str:
     return value
 
 
-def folder_files(request: MceFolderPublishRequest) -> dict[str, str]:
-    """{relative path: text} of the folder this request writes."""
-    folder = mce_dir(request.site, request.mce)
+def values_file(request: MceFolderCheckRequest) -> dict[str, str]:
+    """{relative path: text} of the folder's values.yaml."""
     values = request.values if request.values and request.values.strip() else _VALUES_HEADER.format(site=request.site)
     if not values.endswith("\n"):
         values += "\n"
-    return {
-        mce_values_path(folder): values,
-        mce_version_path(folder): f"mastertag: {request.mastertag}\n",
-    }
+    return {mce_values_path(mce_dir(request.site, request.mce)): values}
+
+
+def folder_files(request: MceFolderPublishRequest) -> dict[str, str]:
+    """{relative path: text} of the folder this request writes."""
+    version_path = mce_version_path(mce_dir(request.site, request.mce))
+    return {**values_file(request), version_path: f"mastertag: {request.mastertag}\n"}
 
 
 def _meaning(text: str) -> object:
@@ -91,35 +97,69 @@ def check_values_text(values: str | None) -> None:
         raise MceFolderConflictError(f"mce_values must be one YAML mapping, not {type(loaded).__name__}")
 
 
-async def publish(*, repo_url: str, token: str, request: MceFolderPublishRequest) -> MceFolderRef:
-    """The MCE folder on `request.branch`: pushed, already there, or already merged."""
+def _at_main(day1: Day1, request: MceFolderCheckRequest, wanted: dict[str, str]) -> bool:
+    """Whether main already holds the folder, carrying `wanted`; refused where it could not go or differs."""
+    if request.site not in day1.sites():
+        raise Day1SiteNotFoundError(
+            f"no {site_dir(request.site)}/ at day1 main (sites: {', '.join(day1.sites()) or 'none'}): "
+            "the hub's ApplicationSets add MCEs per site folder"
+        )
+    sites = [site for site, _ in day1.mce_folders(request.mce)]
+    elsewhere = [site for site in sites if site != request.site]
+    if elsewhere:
+        raise MceFolderConflictError(
+            f"an MCE folder named {request.mce} already exists at day1 main under site(s) "
+            f"{', '.join(elsewhere)}: MCE names are unique across day1"
+        )
+    if not sites:
+        return False
+    problems = differences({path: _read(day1.root / path) for path in wanted}, wanted)
+    if problems:
+        raise MceFolderConflictError(
+            f"{mce_dir(request.site, request.mce)} already exists at day1 main and is not this run's "
+            f"({'; '.join(problems)}); a person decides which is right — this workflow never overwrites day1"
+        )
+    return True
+
+
+def _refuse_other_branch(tree: Path, request: MceFolderCheckRequest, wanted: dict[str, str]) -> None:
+    problems = differences({path: _read(tree / path) for path in wanted}, wanted)
+    if problems:
+        raise MceFolderConflictError(
+            f"branch {request.branch} already exists at day1 and its {mce_dir(request.site, request.mce)} is not "
+            f"this run's ({'; '.join(problems)}); delete or rename the branch, then re-run"
+        )
+
+
+def _validate(request: MceFolderCheckRequest) -> None:
     _require_name(request.mce, "MCE")
     _require_name(request.site, "site")
     check_values_text(request.values)
+
+
+async def check(*, repo_url: str, token: str, request: MceFolderCheckRequest) -> None:
+    """Refuse what `publish` would, before there is a version to publish. Reads only."""
+    _validate(request)
+    wanted = values_file(request)
+    async with main_snapshot(repo_url=repo_url, token=token) as day1:
+        if _at_main(day1, request, wanted):
+            return
+    if await git_repo.branch_exists(repo_url=repo_url, branch=request.branch, token=token):
+        async with git_repo.read_once(
+            repo_url=repo_url, token=token, repo="day1", prefix="day1-mce-check-", branch=request.branch
+        ) as tree:
+            _refuse_other_branch(tree.path, request, wanted)
+
+
+async def publish(*, repo_url: str, token: str, request: MceFolderPublishRequest) -> MceFolderRef:
+    """The MCE folder on `request.branch`: pushed, already there, or already merged."""
+    _validate(request)
     wanted = folder_files(request)
     folder = mce_dir(request.site, request.mce)
     files = sorted(wanted)
 
     async with main_snapshot(repo_url=repo_url, token=token) as day1:
-        if request.site not in day1.sites():
-            raise Day1SiteNotFoundError(
-                f"no {site_dir(request.site)}/ at day1 main (sites: {', '.join(day1.sites()) or 'none'}): "
-                "the hub's ApplicationSets add MCEs per site folder"
-            )
-        elsewhere = [site for site, _ in day1.mce_folders(request.mce) if site != request.site]
-        if elsewhere:
-            raise MceFolderConflictError(
-                f"an MCE folder named {request.mce} already exists at day1 main under site(s) "
-                f"{', '.join(elsewhere)}: MCE names are unique across day1"
-            )
-        if day1.mce_folders(request.mce):
-            present = {path: _read(day1.root / path) for path in wanted}
-            problems = differences(present, wanted)
-            if problems:
-                raise MceFolderConflictError(
-                    f"{folder} already exists at day1 main and is not this run's ({'; '.join(problems)}); "
-                    "a person decides which is right — this workflow never overwrites day1"
-                )
+        if _at_main(day1, request, wanted):
             return MceFolderRef(folder=folder, files=files, branch=request.branch, changed=False, on_main=True)
 
     if not await git_repo.branch_exists(repo_url=repo_url, branch=request.branch, token=token):
@@ -144,15 +184,9 @@ async def publish(*, repo_url: str, token: str, request: MceFolderPublishRequest
         repo_url=repo_url, token=token, repo="day1", prefix="day1-mce-rerun-", branch=request.branch,
         missing_message=f"branch {request.branch} vanished between the check and the clone",
     ) as clone:
-        present = {path: _read(clone.path / path) for path in wanted}
-        problems = differences(present, wanted)
-        if problems:
-            raise MceFolderConflictError(
-                f"branch {request.branch} already exists at day1 and its {folder} is not this run's "
-                f"({'; '.join(problems)}); delete or rename the branch, then re-run"
-            )
+        _refuse_other_branch(clone.path, request, wanted)
         return MceFolderRef(folder=folder, files=files, branch=request.branch, changed=False)
 
 
-def _read(path) -> str | None:
+def _read(path: Path) -> str | None:
     return path.read_text(encoding="utf-8") if path.is_file() else None

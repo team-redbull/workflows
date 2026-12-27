@@ -99,7 +99,7 @@ def argocd_cluster_secret(
             "name": argocd_secret_name(cluster),
             "labels": {
                 "argocd.argoproj.io/secret-type": "cluster",
-                "app.kubernetes.io/managed-by": "upi-provisioning-worker",
+                "app.kubernetes.io/managed-by": "upi-cluster-worker",
                 "redbull.io/upi-cluster": cluster,
                 "redbull.io/upi-kind": kind,
             },

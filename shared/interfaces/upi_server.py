@@ -52,9 +52,10 @@ async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServ
 
     The server comes back locked (holder `add-server-to-upi` + the workflow id,
     `mce_cluster` = the UPI cluster) and live-checked, with its BMC endpoint and
-    interfaces. NOT idempotent — server-scan ties a lock to its request — but a
-    retry after a lost answer meets the run's own lock and is refused, which is
-    why the workflow calls it once. Raises ServerNotAvailableError,
+    interfaces. server-scan refuses a locked server to its own holder too, so a
+    refusal is checked against the server's record: a live lock of this same
+    workflow id (an earlier run of the server that failed, a lost answer) is
+    extended and the server taken over. Raises ServerNotAvailableError,
     ServerScanAuthError, AmbiguousServerNameError, ServerScanRequestInvalidError
     — deterministic; any other failure is the retryable ServerScanError.
     """
@@ -65,7 +66,9 @@ async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServ
 async def extend_upi_server_lock(request: UpiServerLockRequest) -> None:
     """Extend the run's server-scan lock (same holder + workflow id = an extension).
 
-    Called once the Node is Ready, for a day, so the server is not drawn again
+    Called right before the boot, for the join timeout and an hour — the ISO
+    wipes the server, so the lock must be this run's then and until the Node is
+    Ready — and once it is Ready, for a day, so the server is not drawn again
     before server-scan's collectors see it in the cluster. Idempotent. Raises
     ServerReservedError (another holder's lock) and ServerScanAuthError —
     deterministic; anything else is retryable.
@@ -83,7 +86,7 @@ async def release_upi_server(request: UpiServerLockRequest) -> None:
 @activity.defn
 async def inspect_upi_node(request: UpiNodeInspectRequest) -> UpiNodeState:
     """The Node of that name in this cluster, if any: exists, Ready. Observe-only.
-    Raises UpiNodeAccessError (403) — deterministic; an outage is retryable."""
+    Raises UpiNodeAccessError (400, 403, 422) — deterministic; an outage is retryable."""
     ...
 
 
@@ -92,7 +95,7 @@ async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
     """Render the host's nodes-config.yaml and build its ISO with `oc adm node-image create`.
 
     bond0 (`bond_mode`) over the two members, by MAC, with `bond0.<vlan>` on DHCP;
-    the install disk from `root_device` (else DEFAULT_ROOT_DEVICE). Built in a
+    the install disk from `root_device` (no default: None raises NodeImageBuildError). Built in a
     scratch folder of ISO_DIR and renamed to `<hostname>.iso` only when complete,
     beside `<hostname>.sha256` (the config's hash): an ISO already there for the
     SAME config is returned with `built=False`, so a retry builds nothing twice.
@@ -180,7 +183,7 @@ async def prepare_ucs_iso(request: IsoPrepRequest) -> PreparedIso:
 
     The node-image ISO this worker built (an `iso_url` under ISO_BASE_URL) is
     LINKED from ISO_DIR, nothing downloaded; any other URL is downloaded.
-    Cached by the source's identity (size and mtime, or the server's ETag,
+    Cached by the source's identity (its sha256, or the server's ETag,
     Last-Modified and length) — or by `cache_scope` when a server sends none —
     so a retry or a second boot of the same ISO prepares nothing. The C220 M5's
     UEFI refuses a FAT12 El Torito EFI image, so one is rebuilt as FAT16 of the
@@ -199,16 +202,19 @@ async def boot_ucs_iso_over_kvm(request: UcsKvmBootRequest) -> UcsKvmBootOutcome
     Opens Cisco's HTML5 KVM page in the headless browser with compute tokens
     minted for the rack unit, activates virtual media and maps the prepared
     ISO as the CD/DVD, HARD-resets the server (escalating to off/on when the
-    reset is ignored), then HOLDS the session, heartbeating the ISO bytes the
-    server read and the boot watch's reading, until the run cancels it (its
-    release), `hold_seconds` pass, or — with `auto_eject` — the server stopped
-    reading. Then unmaps, closes the tab and returns how it ended.
+    reset is ignored; one that is off is powered on), then HOLDS the session,
+    heartbeating the ISO bytes the server read and the boot watch's reading,
+    until the run cancels it (its release), `hold_seconds` pass, or — with
+    `auto_eject` — the server stopped reading. Then unmaps, closes the tab and
+    returns how it ended. A page lost once the watch says `complete` is an end
+    (`lost-after-read`), not an error.
 
     A retry after the power cycle (its heartbeat says so) does not map again:
     the stream was cut mid-boot, KvmSessionLostError. Raises
-    BmcCredentialsMissingError, IsoNotReadError (nothing read within the POST
-    window), KvmSessionLostError, UcsRequestRejectedError and UcsAuthError —
-    deterministic; KvmBrowserError and UcsError before the power cycle are
-    retried.
+    BmcCredentialsMissingError, IsoNotReadError (nothing, or only a firmware's
+    probe, read within the POST window), KvmSessionLostError,
+    UcsRequestRejectedError and UcsAuthError — deterministic; KvmBrowserError
+    and UcsError before the power cycle are retried, and during it a UCS
+    Manager silent for up to 5 min is waited for.
     """
     ...

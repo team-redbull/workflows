@@ -34,7 +34,7 @@
     },
     {
       domain: "upi-lifecycle",
-      // Two limbs: upi-provisioning on the hub (bootstrap-installer Jobs, Argo CD),
+      // Two limbs: upi-cluster-worker on the hub (bootstrap-installer Jobs, Argo CD),
       // upi-server inside each UPI cluster (node-image, BMCs, CSRs).
       queue: "upi-provisioning-activity",
       workflows: [

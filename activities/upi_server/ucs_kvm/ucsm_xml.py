@@ -5,7 +5,8 @@ made it live (v0.3.0) on a C220 M5: the service profile's pooled out-of-band
 address (where the CIMC's KVM listens), the server's serial and power state, KVM compute
 tokens (`aaaGetNComputeAuthTokenByDn`, what the UCSM UI mints to launch a KVM)
 and a HARD power cycle — never a graceful one: `cycle-immediate` asks the OS
-over ACPI and waits forever on a wedged one.
+over ACPI and waits forever on a wedged one. A server found off is powered on
+instead, and one this powered off is always asked back on.
 
 Plain parameters, no settings, no Temporal (CLAUDE.md §1). One AsyncClient per
 session (AC001). TLS is not verified: a fabric interconnect serves a
@@ -17,11 +18,13 @@ list itself, which only the browser launch URL consumes.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from typing import Any, TypeVar
 
 import httpx
 
@@ -39,6 +42,10 @@ POWER_ON = "admin-up"
 _RESET_SEEN_WITHIN = 90.0
 _OFF_WITHIN = 180.0
 _ON_WITHIN = 600.0
+# How long UCS Manager may answer nothing during a power cycle (a fabric
+# interconnect failing over takes minutes) before the cycle gives up.
+_OUTAGE_TOLERATED = 300.0
+T = TypeVar("T")
 
 
 def xml_attr(value: str) -> str:
@@ -135,7 +142,11 @@ class UcsmSession:
             if inner
             else f'<{method} cookie="{xml_attr(self._cookie)}" {attributes}/>'
         )
-        answer = await self._post(body, method)
+        try:
+            answer = await self._post(body, method)
+        except UcsError:
+            self._since = -math.inf  # it may have failed over, and the peer knows no such cookie
+            raise
         if answer.get("errorCode"):
             raise UcsRequestRejectedError(
                 f"UCS Manager {self.host} refused {method}: errorCode={answer.get('errorCode')} "
@@ -230,6 +241,23 @@ async def _set_admin_power(session: UcsmSession, server_dn: str, value: str) -> 
     )
 
 
+async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
+    """Await `work` whatever cancels arrive meanwhile; a cancel is raised once it is done.
+
+    Not `asyncio.shield`: that returns at the cancel, and the caller would close
+    the session `work` is still using.
+    """
+    task, cancelled = asyncio.ensure_future(work), False
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            cancelled = True
+    task.result()
+    if cancelled:
+        raise asyncio.CancelledError
+
+
 async def hard_power_cycle(
     session: UcsmSession,
     server_dn: str,
@@ -241,43 +269,89 @@ async def hard_power_cycle(
 ) -> PowerCycle:
     """HARD reset; off then on when the reset is ignored for 90 s; then wait for on and idle.
 
-    `on_reset_sent` runs the moment UCS Manager accepted the reset — the caller
-    records that the server is now booting. `on_poll` runs on every poll (the
-    caller heartbeats).
+    A server that is OFF is powered on instead: a reset may leave it off.
+    `on_reset_sent` runs the moment UCS Manager accepted the reset (or that
+    power-on) — the caller records that the server is now booting. `on_poll`
+    runs on every poll and every unanswered one (the caller heartbeats).
+
+    From the reset on a failure cannot be retried (the caller's session is
+    spent), so UCS Manager may be silent for `_OUTAGE_TOLERATED` at a time, and
+    no deadline here runs through such an outage.
     """
     started = clock()
+    silent = 0.0  # the outages so far, in seconds
+
+    def answered() -> float:
+        return clock() - silent
+
+    async def patiently(ask: Callable[[], Awaitable[T]]) -> T:
+        nonlocal silent
+        asked, failed = clock(), False
+        while True:
+            try:
+                answer = await ask()
+            except UcsError as exc:
+                if clock() - asked >= _OUTAGE_TOLERATED:
+                    raise
+                failed = True
+                on_poll(f"asking again: {exc}")
+                await sleep(5)
+                continue
+            if failed:
+                silent += clock() - asked
+            return answer
 
     async def read() -> ServerUnit:
-        unit = await server_unit(session, server_dn)
+        unit = await patiently(lambda: server_unit(session, server_dn))
         if unit is None:
             raise UcsRequestRejectedError(f"UCS Manager {session.host} has no {server_dn}")
         on_poll(f"power {unit.oper_power}{f', {unit.fsm_descr}' if unit.fsm_descr else ''}")
         return unit
 
-    await _set_admin_power(session, server_dn, POWER_HARD_RESET)
-    on_reset_sent()
-    seen = False
-    deadline = clock() + _RESET_SEEN_WITHIN
-    while clock() < deadline:
-        unit = await read()
-        if unit.oper_power == "off" or unit.fsm_descr:
-            seen = True
-            break
-        await sleep(5)
-    if not seen:
-        await _set_admin_power(session, server_dn, POWER_OFF)
-        deadline = clock() + _OFF_WITHIN
-        while (await read()).oper_power != "off":
-            if clock() >= deadline:
-                raise UcsRequestRejectedError(
-                    f"{server_dn} ignored a hard reset and did not power off within {int(_OFF_WITHIN)} s "
-                    "of admin-down: a hardware-level problem, look at the CIMC"
-                )
+    async def reset_ignored() -> bool:
+        deadline = answered() + _RESET_SEEN_WITHIN
+        while answered() < deadline:
+            unit = await read()
+            if unit.oper_power == "off" or unit.fsm_descr:
+                return False
             await sleep(5)
+        return True
+
+    async def back_on() -> None:
+        try:
+            await patiently(lambda: _set_admin_power(session, server_dn, POWER_ON))
+        except (UcsError, UcsAuthError, UcsRequestRejectedError) as exc:
+            raise UcsRequestRejectedError(
+                f"{server_dn} was sent admin-down and then admin-up failed, so it may be left powered OFF: "
+                f"power it on in UCS Manager ({exc})"
+            ) from None
+
+    escalated = False
+    if (await read()).oper_power == "off":
         await _set_admin_power(session, server_dn, POWER_ON)
-    deadline = clock() + _ON_WITHIN
+        on_reset_sent()
+    else:
+        await _set_admin_power(session, server_dn, POWER_HARD_RESET)
+        on_reset_sent()
+        escalated = await reset_ignored()
+    if escalated:
+        try:
+            await patiently(lambda: _set_admin_power(session, server_dn, POWER_OFF))
+            deadline = answered() + _OFF_WITHIN
+            while (await read()).oper_power != "off":
+                if answered() >= deadline:
+                    raise UcsRequestRejectedError(
+                        f"{server_dn} ignored a hard reset and did not power off within {int(_OFF_WITHIN)} s "
+                        "of admin-down: a hardware-level problem, look at the CIMC"
+                    )
+                await sleep(5)
+        finally:
+            # Whatever ended the wait — an error, the run's cancel — the server is
+            # asked back on, and this session stays open until it was.
+            await _to_the_end(back_on())
+    deadline = answered() + _ON_WITHIN
     unit = await read()
-    while not (unit.oper_power == "on" and not unit.fsm_descr) and clock() < deadline:
+    while not (unit.oper_power == "on" and not unit.fsm_descr) and answered() < deadline:
         await sleep(10)
         unit = await read()
-    return PowerCycle(seconds=int(clock() - started), escalated=not seen, power=unit.oper_power)
+    return PowerCycle(seconds=int(clock() - started), escalated=escalated, power=unit.oper_power)

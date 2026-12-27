@@ -1,0 +1,132 @@
+"""The upi-server worker's REAL activities, server-scan answered by respx and `oc` by a stand-in.
+
+The workflow tests mock every activity, which is how a release that could not
+even build its request went unseen (2026-12-27).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import respx
+from httpx import Response
+from kubernetes import client as k8s_client
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import ActivityEnvironment
+
+from activities.upi_server import activities, node_api, node_image
+from shared.exceptions import ServerNotAvailableError, UpiNodeAccessError, UpiNodeApiError
+from shared.models.server_lifecycle import AcquiredServer, BmcEndpoint
+from shared.models.upi_lifecycle import AllocateUpiServerRequest, UpiServerLockRequest
+from workflow_domains.upi_lifecycle.add_server_to_upi import AddServerToUpiWorkflow
+
+SCAN = "http://server-scan.test/api/v1"
+SERVER = AcquiredServer(id="srv_1", name="ocp-r760-tlv-abc", vendor="dell", bmc_vendor="DELL",
+                        bmc=BmcEndpoint(host="10.9.9.9"), health_overall="HEALTHY", interfaces=[])
+ALLOCATE = AllocateUpiServerRequest(server_name=SERVER.name, cluster="ocp4-x", workflow_id="run-a", ttl_seconds=600)
+OWN_LOCK = {"holder": activities.LOCK_HOLDER, "workflow_id": "run-a", "mce_cluster": "ocp4-x",
+            "expires_at": (datetime.now(UTC) + timedelta(hours=3)).isoformat()}
+
+
+@respx.mock
+async def test_the_release_gives_back_only_this_runs_lock():
+    route = respx.delete(f"{SCAN}/servers/srv_1/reservation").mock(return_value=Response(200, json={}))
+
+    await ActivityEnvironment().run(activities.release_upi_server, UpiServerLockRequest(
+        server=SERVER, cluster="ocp4-x", workflow_id="run-a", ttl_seconds=600))
+
+    assert json.loads(route.calls[0].request.content) == {"holder": activities.LOCK_HOLDER, "workflow_id": "run-a"}
+
+
+def _refused_but_on_record(**detail) -> respx.Route:
+    """server-scan refuses the allocation; its record of the server is `detail`. The reservation's route."""
+    respx.post(f"{SCAN}/servers/available").mock(return_value=Response(503, json={
+        "code": "NO_AVAILABLE_SERVER", "detail": "locked"}))
+    respx.get(f"{SCAN}/servers").mock(return_value=Response(200, json={
+        "items": [{"id": "srv_1", "name": SERVER.name}], "total": 1}))
+    respx.get(f"{SCAN}/servers/srv_1").mock(return_value=Response(200, json={
+        "id": "srv_1", "name": SERVER.name, "identity": {"vendor": "dell"},
+        "network": {"bmc": {"host": "10.9.9.9"}, "interfaces": []}, "health": {"overall": "HEALTHY"}, **detail}))
+    return respx.post(f"{SCAN}/servers/srv_1/reservation").mock(return_value=Response(200, json={}))
+
+
+@respx.mock
+async def test_a_rerun_takes_over_its_own_lock():
+    reserve = _refused_but_on_record(reservation=OWN_LOCK)
+
+    server = await ActivityEnvironment().run(activities.allocate_upi_server, ALLOCATE)
+
+    assert (server.id, server.bmc.host) == ("srv_1", "10.9.9.9")
+    body = json.loads(reserve.calls[0].request.content)
+    assert (body["holder"], body["workflow_id"], body["ttl_seconds"]) == (activities.LOCK_HOLDER, "run-a", 600)
+
+
+@pytest.mark.parametrize("detail", [
+    {"reservation": {**OWN_LOCK, "workflow_id": "run-b"}},                      # another run's
+    {"reservation": {**OWN_LOCK, "holder": "add-server-to-mce"}},               # another workflow's
+    {"reservation": {**OWN_LOCK, "expires_at": "2020-01-01T00:00:00+00:00"}},   # lapsed: not what refused it
+    {"reservation": OWN_LOCK, "openshift": {"lifecycle_state": "INSTALLED"}},   # a cluster holds it
+    {"reservation": OWN_LOCK, "maintenance": {"enabled": True}},
+])
+@respx.mock
+async def test_any_other_refusal_stays_a_refusal(detail):
+    reserve = _refused_but_on_record(**detail)
+
+    with pytest.raises(ServerNotAvailableError):
+        await ActivityEnvironment().run(activities.allocate_upi_server, ALLOCATE)
+    assert not reserve.called
+
+
+async def test_a_cancelled_build_kills_oc(tmp_path: Path):
+    pid_file = tmp_path / "pid"
+    oc = tmp_path / "oc"
+    oc.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 60\n")
+    oc.chmod(0o755)
+    build = asyncio.create_task(node_image.build(
+        oc_bin=str(oc), store=tmp_path / "isos", hostname="w1", config_text="hosts: []", config_sha256="x",
+        registry_config="", insecure=False, heartbeat=lambda: None))
+    while not (pid_file.exists() and pid_file.read_text().strip()):
+        await asyncio.sleep(0.01)
+
+    build.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await build
+
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+    assert list((tmp_path / "isos").iterdir()) == []
+
+
+@pytest.mark.parametrize(("status", "error"), [
+    (400, UpiNodeAccessError), (403, UpiNodeAccessError), (422, UpiNodeAccessError),   # never accepted: permanent
+    (401, UpiNodeApiError), (409, UpiNodeApiError), (500, UpiNodeApiError),
+])
+async def test_a_request_the_cluster_will_never_take_is_not_retried(status, error):
+    def refuse():
+        raise k8s_client.ApiException(status=status, reason="no")
+
+    with pytest.raises(error):
+        await node_api._call("a test", refuse)
+
+
+async def test_a_boot_that_closed_just_before_its_release_does_not_fail_a_joined_run():
+    class Closed:
+        """A child that ended between the parent's look and its signal."""
+
+        def done(self) -> bool:
+            return False
+
+        async def signal(self, *_args) -> None:
+            raise ApplicationError("Unable to signal external workflow because it was not found")
+
+        def __await__(self):
+            async def result():
+                return "how it ended"
+            return result().__await__()
+
+    assert await AddServerToUpiWorkflow()._release_iso(Closed(), "w1", "ocp4-x") == ("how it ended", None)

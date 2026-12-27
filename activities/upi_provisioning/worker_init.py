@@ -1,4 +1,4 @@
-"""UPI-provisioning activity worker — the `upi-provisioning-worker` deployment (ONE, on the hub).
+"""UPI-provisioning activity worker — the `upi-cluster-worker` deployment (ONE, on the hub).
 
 Runs bootstrap-installer as Jobs in its own namespace, reads each installed
 cluster's admin kubeconfig from the Secret its prepare Job stored, and writes
@@ -16,6 +16,7 @@ from temporalio.worker import Worker
 
 from activities.upi_provisioning.activities import (
     await_upi_cluster_ready,
+    find_installed_upi_cluster,
     register_upi_cluster_in_argocd,
     run_installer_step,
 )
@@ -35,7 +36,8 @@ async def main() -> None:
     worker = Worker(
         client,
         task_queue=UPI_PROVISIONING_ACTIVITY_QUEUE,
-        activities=[run_installer_step, await_upi_cluster_ready, register_upi_cluster_in_argocd],
+        activities=[find_installed_upi_cluster, run_installer_step, await_upi_cluster_ready,
+                    register_upi_cluster_in_argocd],
         # The two waits (a Job, a cluster coming up) are cancelled after this on
         # shutdown; the next attempt attaches to the same Job, or resumes the wait
         # from its heartbeat. Keep it below the pod's grace period.

@@ -9,22 +9,24 @@ to its shape here) — the history-decoded inputs are not (CLAUDE.md §5).
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+import yaml
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from temporalio.client import Client
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from shared.cluster_names import name_token, upi_cluster_name
+from shared.cluster_names import name_token, parse_mce_cluster, upi_cluster_name
 from shared.consts import ADD_SERVER_TO_UPI_WORKFLOW_QUEUE, CREATE_UPI_CLUSTER_WORKFLOW_QUEUE
 from shared.models.upi_lifecycle import (
+    VM_NETWORK_PATTERN,
     AddServerToUpiInput,
     AddServerToUpiRunArgs,
     CreateUpiClusterInput,
     CreateUpiClusterRunArgs,
     UpiClusterKind,
-    run_owned_install_keys,
+    refused_install_config,
 )
 from shared.workflow_ids import add_server_to_upi_workflow_id, create_upi_cluster_workflow_id
 from workflow_domains.routers.deps import get_temporal_client
@@ -35,7 +37,8 @@ from workflow_domains.upi_lifecycle.create_upi_cluster import CreateUpiClusterWo
 router = APIRouter(prefix="/workflows/upi-lifecycle", tags=["upi-lifecycle"])
 
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
-_LABEL_KEY = re.compile(r"^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$")
+# The two forms the installer takes in `rootDeviceHints.deviceName`; it refuses any other link.
+_ROOT_DEVICE = re.compile(r"/dev/([A-Za-z0-9_-]+|disk/by-path/[A-Za-z0-9._:+-]+)")
 MAX_MCE_VALUES_CHARS = 64 * 1024
 
 
@@ -46,21 +49,26 @@ class CreateUpiClusterRequest(BaseModel):
 
     cluster: str = Field(
         min_length=1, description="The cluster's name (≤27 lowercase letters, digits, inner hyphens): its Segments "
-        "Manager cluster, Argo CD cluster and — for an MCE — day1 folder. Follow the naming convention: an MCE is "
-        "`ocp4-<lifecycle>-mce-<site>-<id>`.", examples=["ocp4-prod-mce-tlv-a"],
+        "Manager cluster, Argo CD cluster and — for an MCE — day1 folder. An MCE must be named "
+        "`ocp4-<lifecycle>-mce-<site>-<id>`, its site being `site` (≤27 leaves a site 11 characters with `prod`).",
+        examples=["ocp4-prod-mce-tlv-a"],
     )
     site: str = Field(min_length=1, description="The site: a Segments Manager site, a bootstrap-installer site "
                       "profile and (for an MCE) a day1 `sites/<site>/` folder.", examples=["tlv"])
     kind: UpiClusterKind = Field(default=UpiClusterKind.MCE, description="`mce` (MCE + INVENTORY segments, the "
                                  "day1 MCE folder) or `standalone` (a UPI segment, no day1 folder).")
-    vm_network: str | None = Field(default=None, description="The vSphere port group; default VM_NETWORK_TEMPLATE "
-                                   "of the upi-provisioning worker filled from the allocated segment.")
-    install_config: dict[str, Any] = Field(default_factory=dict, description="Extra bootstrap-installer keys on "
-                                           "top of its defaults and the site profile: sizing, `compute_ip_offsets`, "
-                                           "`image_mirrors`… Never the run's own keys (segment, names, secrets, argocd_*).")
+    vm_network: str | None = Field(default=None, pattern=VM_NETWORK_PATTERN, description="The vSphere port group; "
+                                   "default VM_NETWORK_TEMPLATE of the upi-cluster-worker filled from the "
+                                   "allocated segment.")
+    install_config: dict[str, Any] = Field(default_factory=dict, description="bootstrap-installer keys on top of "
+                                           "its defaults and the site profile: node sizing (`compute_num_cpus`…, "
+                                           "`vm_template`), `*_ip_offsets`, `cluster_network_*`, `service_network_cidr`, "
+                                           "`dns_servers`, `image_mirrors`. Any other key is refused.")
     mce_values: str | None = Field(default=None, max_length=MAX_MCE_VALUES_CHARS, description="(kind mce) The "
-                                   "text of the MCE's day1 `values.yaml`; empty = the site's and global layers alone.")
-    requested_by: str | None = Field(default=None, max_length=128)
+                                   "text of the MCE's day1 `values.yaml`, one YAML mapping; empty = the site's and "
+                                   "global layers alone.")
+    requested_by: str | None = Field(default=None, max_length=128, description="Who asked: written in the day1 "
+                                     "merge request and the result.")
 
     @field_validator("cluster")
     @classmethod
@@ -75,14 +83,31 @@ class CreateUpiClusterRequest(BaseModel):
     @field_validator("install_config")
     @classmethod
     def _install_config(cls, value: dict[str, Any]) -> dict[str, Any]:
-        owned = run_owned_install_keys(value)
-        if owned:
-            raise ValueError(f"install_config sets keys the run owns: {', '.join(owned)}")
+        refused = refused_install_config(value)
+        if refused:
+            raise ValueError(f"install_config may not set: {', '.join(refused)}")
+        return value
+
+    @field_validator("mce_values")
+    @classmethod
+    def _mce_values(cls, value: str | None) -> str | None:
+        """ONE YAML mapping, or nothing (the limb's mce_folder.check_values_text)."""
+        try:
+            loaded = yaml.safe_load(value or "")
+        except yaml.YAMLError as err:
+            raise ValueError(f"mce_values is not YAML: {str(err)[:300]}") from None
+        if loaded is not None and not isinstance(loaded, dict):
+            raise ValueError(f"mce_values must be one YAML mapping, not {type(loaded).__name__}")
         return value
 
     @model_validator(mode="after")
-    def _mce_values_only_for_mce(self) -> CreateUpiClusterRequest:
-        if self.mce_values is not None and self.kind != UpiClusterKind.MCE:
+    def _an_mce_is_named_for_its_site(self) -> CreateUpiClusterRequest:
+        """Everything that meets an MCE later reads its site and environment from its name."""
+        if self.kind == UpiClusterKind.MCE:
+            named = parse_mce_cluster(self.cluster).site  # MceNameError is a ValueError: a 422
+            if named != self.site:
+                raise ValueError(f"cluster {self.cluster!r} names site {named!r}, not {self.site!r}")
+        elif self.mce_values is not None:
             raise ValueError("mce_values is the day1 MCE folder's values.yaml: only for kind `mce`")
         return self
 
@@ -91,57 +116,75 @@ class CreateUpiClusterRequest(BaseModel):
 
 
 class AddServerToUpiRequest(BaseModel):
-    """The add-server-to-upi body. Strict."""
+    """The add-server-to-upi parameters: QUERY parameters, no body. Strict.
+
+    Query parameters like provision-cluster's (the operator, 2026-12-27), so
+    Swagger shows one input per field with its description; an optional field
+    left empty is not sent. `root_device` is required with no default: `/dev/sdX`
+    can name another disk on another boot or vendor, so the caller names the
+    disk. Node labels are not taken (a query string has no map, and the operator
+    does not set them), nor a hostname: the Node is named after its server, so
+    two servers can never be asked in under one name and a Ready Node of that
+    name IS the server. The history-decoded input keeps both for runs started
+    before.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     cluster: str = Field(min_length=1, description="The UPI cluster, exactly as create-upi-cluster was given it: "
                          "its upi-server worker polls `upi-server-activity-<cluster>`.", examples=["ocp4-prod-mce-tlv-a"])
-    server_name: str = Field(min_length=1, max_length=253, description="The server's name in server-scan.")
-    hostname: str | None = Field(default=None, description="The Node's name; default the server's name, lowercased.")
-    root_device: str | None = Field(default=None, description="The install disk (`/dev/...`); default the worker's "
-                                    "DEFAULT_ROOT_DEVICE.")
+    server_name: str = Field(min_length=1, max_length=63, description="The server's name in server-scan. "
+                             "Lowercased, it is also the Node's name.",
+                             examples=["ocp-r760-tlv-abc1234"])
+    root_device: str = Field(min_length=1, description="The install disk, a `/dev/` path (nodes-config "
+                             "`rootDeviceHints.deviceName`). Required, no default: `/dev/sdX` names can change "
+                             "between boots. Best `/dev/disk/by-path/<ID_PATH>`, with the ID_PATH that `udevadm info "
+                             "-q property -n /dev/sda` prints on the server: the installer matches exactly that link. "
+                             "`/dev/disk/by-id/...` is refused, the installer does not take it.",
+                             examples=["/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0"])
     bond_mode: Literal["802.3ad", "active-backup"] = Field(default="802.3ad", description="bond0's mode; the "
                                                            "switch ports are configured for 802.3ad.")
-    node_labels: dict[str, str] = Field(default_factory=dict, description="Labels set on the Node once Ready.")
-    join_timeout_minutes: int = Field(default=90, ge=10, le=480)
-    requested_by: str | None = Field(default=None, max_length=128)
+    join_timeout_minutes: int = Field(default=90, ge=10, le=480, description="How long the run waits for the "
+                                      "Node to be Ready after the boot.")
+    requested_by: str | None = Field(default=None, max_length=128, description="Optional: who asked, shown in "
+                                     "the run's progress and result.")
+
+    @field_validator("requested_by", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        """`?requested_by=` (an empty query value) means not given."""
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("cluster")
     @classmethod
     def _cluster(cls, value: str) -> str:
         return upi_cluster_name(value.strip())
 
-    @field_validator("hostname")
+    @field_validator("server_name")
     @classmethod
-    def _hostname(cls, value: str | None) -> str | None:
-        if value is not None and not _DNS_LABEL.fullmatch(value.lower()):
-            raise ValueError(f"hostname {value!r} must be a DNS label (it is the Node's name)")
-        return value.lower() if value else value
+    def _server_name(cls, value: str) -> str:
+        if not _DNS_LABEL.fullmatch(value.lower()):
+            raise ValueError(f"server_name {value!r} must be a DNS label: lowercased, it is the Node's name")
+        return value
 
     @field_validator("root_device")
     @classmethod
-    def _root_device(cls, value: str | None) -> str | None:
-        if value is not None and not re.fullmatch(r"/dev/[A-Za-z0-9/_.:-]+", value):
-            raise ValueError(f"root_device {value!r} must be a /dev/ path")
+    def _root_device(cls, value: str) -> str:
+        if not _ROOT_DEVICE.fullmatch(value):
+            raise ValueError(f"root_device {value!r} must be /dev/<name> or /dev/disk/by-path/<ID_PATH>: the "
+                             "installer takes no other form")
         return value
-
-    @field_validator("node_labels")
-    @classmethod
-    def _labels(cls, value: dict[str, str]) -> dict[str, str]:
-        bad = [k for k in value if not _LABEL_KEY.fullmatch(k)]
-        if bad:
-            raise ValueError(f"node_labels keys that are not Kubernetes label keys: {', '.join(sorted(bad))}")
-        return value
-
-    @model_validator(mode="after")
-    def _server_name_as_hostname(self) -> AddServerToUpiRequest:
-        if self.hostname is None and not _DNS_LABEL.fullmatch(self.server_name.lower()):
-            raise ValueError(f"server_name {self.server_name!r} is not a DNS label; send `hostname` for the Node")
-        return self
 
     def run_input(self) -> AddServerToUpiInput:
         return AddServerToUpiInput(**self.model_dump())
+
+
+def _each_parameter_once(request: Request) -> None:
+    """A repeated query parameter is a 422: the last one would win silently, and one of them picks the disk to wipe."""
+    names = [name for name, _ in request.query_params.multi_items()]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise HTTPException(status_code=422, detail=f"sent more than once: {', '.join(repeated)}")
 
 
 def _conflict(workflow: str, workflow_id: str) -> HTTPException:
@@ -159,7 +202,8 @@ async def start_create_upi_cluster(
     the cluster serves, registers it in the hub's Argo CD and — for an MCE —
     opens the merge request adding it to day1's MCEs and WAITS for a person to
     merge it. Every failure is a FAILED run on GET /workflows/runs/{workflow_id};
-    a second request for the same cluster while its run goes is a 409.
+    a second request for the same cluster while its run goes is a 409. Sent again
+    after a failure past the install, it installs nothing and goes on from there.
 
     This API has no auth of its own (CLAUDE.md §9): this route creates VMs.
     """
@@ -176,23 +220,26 @@ async def start_create_upi_cluster(
     return StartWorkflowResponse(workflow_id=handle.id, run_id=handle.result_run_id or "")
 
 
-@router.post("/add-server-to-upi", status_code=202, response_model=StartWorkflowResponse)
+@router.post("/add-server-to-upi", status_code=202, response_model=StartWorkflowResponse,
+             dependencies=[Depends(_each_parameter_once)])
 async def start_add_server_to_upi(
-    body: AddServerToUpiRequest, client: Client = Depends(get_temporal_client)
+    params: Annotated[AddServerToUpiRequest, Query()], client: Client = Depends(get_temporal_client)
 ) -> StartWorkflowResponse:
     """Join ONE named server to a UPI cluster as a Node — returns immediately (202).
 
-    The run finds the cluster's node VLAN, takes the server from server-scan
-    (locked), picks two link-UP NICs for bond0, builds the node-image ISO on the
-    cluster's upi-server worker, boots it through the BMC's virtual media,
-    approves the host's CSRs until its Node is Ready, labels it and completes.
-    A second request for the same server and cluster while its run goes is a 409.
+    Query parameters, no body: `cluster`, `server_name` and `root_device` are
+    required. The run finds the cluster's node VLAN, takes the server from
+    server-scan (locked), picks two link-UP NICs for bond0, builds the node-image
+    ISO on the cluster's upi-server worker, boots it through the BMC's virtual
+    media (or a Cisco's KVM), approves the host's CSRs until its Node is Ready
+    and completes. A second request for the same server and cluster while its
+    run goes is a 409.
     """
-    workflow_id = add_server_to_upi_workflow_id(body.cluster, body.server_name)
+    workflow_id = add_server_to_upi_workflow_id(params.cluster, params.server_name)
     try:
         handle = await client.start_workflow(
             AddServerToUpiWorkflow.run,
-            AddServerToUpiRunArgs(input=body.run_input()),
+            AddServerToUpiRunArgs(input=params.run_input()),
             id=workflow_id,
             task_queue=ADD_SERVER_TO_UPI_WORKFLOW_QUEUE,
         )

@@ -231,19 +231,26 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   no git token and no git binary back — and release-pflex-segment's two (2026-12-10, §4):
   `inspect_csi_removal` (the `block` sig) and `remove_nncp_folders` (the `redbull` sig). Which
   sig each reaches is a constant (`shared/day2_paths.py`), never a request field.
-- **upi-lifecycle has TWO limbs: `upi-provisioning` on the hub and `upi-server` INSIDE each UPI
+- **upi-lifecycle has TWO limbs: `upi-cluster-worker` on the hub and `upi-server-worker` INSIDE each UPI
   cluster** (2026-11-27, with the operator). The domain builds and grows the layer UNDER the
   hosted clusters: OpenShift UPI `platform: none` clusters on vSphere, an MCE being one KIND.
   `create-upi-cluster` (queue `create-upi-cluster-workflow`, id `create-upi-cluster-<cluster>`)
   runs on the HUB limb (`activities/upi_provisioning/`, queue `upi-provisioning-activity`, chart
-  `deploy/charts/upi-provisioning-worker/`): bootstrap-installer as Jobs in its namespace, each
+  `deploy/charts/upi-cluster-worker/`): bootstrap-installer as Jobs in its namespace, each
   cluster's admin kubeconfig in a hub Secret, Argo CD's cluster Secret. `add-server-to-upi`
   (queue `add-server-to-upi-workflow`, id `add-server-to-upi-<cluster>_<server>`) runs on the
   worker INSIDE the target cluster (`activities/upi_server/`,
   `upi_server_activity_queue(<cluster>)`, chart `deploy/charts/upi-server-worker/`) — the per-MCE
   server-lifecycle pattern: its own ServiceAccount, BMC credentials and server-scan token, nothing
   on the hub holding a credential for the cluster. The MCE's day1 folder is the cluster-lifecycle
-  limb's (`publish_mce_folder`: it holds the day1 token), the segments allocate-segment's (children).
+  limb's (`check_mce_folder`, `publish_mce_folder`): it is the one hub limb with git and
+  `redbull-git-token`, and it stays there (the operator, 2026-12-27: no second limb gets them for two
+  activities). The segments are allocate-segment's (children).
+  **The hub limb's image, chart and Kubernetes names were `upi-provisioning-worker` until 2026-12-27**
+  (the operator: the pair now says what each builds, a cluster or a server in it). Its code folder
+  `activities/upi_provisioning/`, its `shared/` modules and its queue `upi-provisioning-activity` keep
+  the old name ON PURPOSE: a renamed path or an edit to `shared/consts.py` rebuilds every image
+  (`RENAMED_LIMB_IMAGES` in `scripts/image_changes.py` maps the folder to the image).
   add-server-to-upi's boot step, the child `boot-from-iso` (queue `boot-from-iso-workflow`, id
   `boot-from-iso-<server>`, no route), boots a server by Redfish OR — a UCS-managed CISCO server —
   over its KVM, BOTH on the cluster's upi-server worker: the UCS code is the folder
@@ -252,7 +259,14 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   limbs, not three (the operator, 2026-12-21: "if Redfish there this should also"): a hub
   `ucs-kvm-worker` existed for a day and was folded in — the worker that builds the ISO maps it
   (linked from its own volume, nothing downloaded), and every BMC credential lives in one place.
-  Do not split it out again.
+  Do not split it out again. add-server-to-upi's `root_device` is REQUIRED with no default (the
+  operator, 2026-12-27): `/dev/sdX` can name another disk on another boot or vendor, and choosing
+  the disk from server-scan's storage data was judged too complicated, so the caller names it.
+  The worker refuses a run without one (`NodeImageBuildError`); do not add a default back.
+  Only `/dev/<name>` or `/dev/disk/by-path/<ID_PATH>`: the installer refuses by-id, and up to 4.22
+  matches a by-path only as udev's ID_PATH (not a SATA disk's second, `ata-1` link).
+  The same day its route took QUERY parameters like provision-cluster's (Swagger: one input
+  each) and dropped `node_labels` (a query string has no map; the operator sets none).
 - **Brain is ONE deployment for every domain**, not one per workflow — the `workflows-orchestrator`
   chart is standalone, deployed once. Each new domain adds `activities/<domain>/` + a
   `gitops/charts/<domain>-worker/` chart folder (plus its `gitops/services/` app.yaml) and registers
@@ -416,7 +430,11 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     its outcome (Temporal records it as the result; `test_ucs_maps_over_the_kvm_holds_and_unmaps_…`
     pins that the run gets it). A cancel because the WORKER shuts down re-raises. The worker's
     `max_heartbeat_throttle_interval` is 10 s so a cancel arrives within seconds. A retry after the
-    power cycle (heartbeat `power_cycled`) maps nothing: `KvmSessionLostError`, permanent.
+    power cycle (heartbeat `power_cycled`) maps nothing: `KvmSessionLostError`, permanent. A page
+    lost once the boot watch says `complete` ends the run `lost-after-read` instead: the join goes on.
+  - **The power cycle never leaves a server off** (review, 2026-12-27): a server found off gets
+    `admin-up`, not a reset; once `admin-down` was sent, `admin-up` is always sent, on an error and on
+    a cancel too; each UCS Manager outage up to 5 min is waited out and no deadline runs through it.
   - **Each session gets its own browser context and window** (`disposeOnDetach`), so a background
     tab is never throttled and a dead worker takes its sessions with it. The CDP endpoint must be
     loopback (`UpiServerActivitySettings` refuses anything else: the protocol has no auth). The KVM
@@ -424,10 +442,15 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **The ISO cache is a folder of the worker's ISO volume** (`KVM_ISO_DIR`, `/isos/ucs-kvm`, which
     the browser mounts at the same path): the node-image ISO at `ISO_BASE_URL/<name>` is HARD-LINKED
     there (node-image never rewrites an ISO in place, so the linked bytes never change) and keyed
-    by its sha256 — NOT its mtime, which the link shares and the session touches; any other URL is
-    downloaded and keyed by URL + ETag/Last-Modified/length, else by the run id. A file's mtime is
-    its last use; eviction takes copies idle an hour, oldest first, and never the node-image ISOs
-    beside the folder. No registry.
+    by its sha256; any other URL is
+    downloaded and keyed by URL + ETag/Last-Modified/length, else by the run id. THE ISO FILE NEVER
+    CHANGES, NOT EVEN ITS MTIME: Chromium refuses every read of a `File` whose mtime moved since the
+    page picked it (seen in Chrome, 2026-12-27), so the last use is the `<key>.json` sidecar's mtime
+    and a finished file is never replaced (`iso_prep._publish`). Eviction takes copies idle an hour,
+    oldest first, and never the node-image ISOs beside the folder. No registry.
+  - **`IsoNotReadError` is nothing read, or under 1 MiB and then `KVM_BOOT_IDLE_MINUTES` quiet, once
+    the POST window is over**: a firmware listing the disc reads KiBs (128 KiB of an image it
+    refuses), a boot reads tens of MiB. A bad boot missed is better than a good one failed.
   - **Not built / not verified**: add-server-to-mce using it (it PXE-boots IPMI servers),
     two sessions at once in one browser, an RHCOS ISO's root filesystem over the KVM, and THE
     REBOOT: the vDVD is before the disk in the profile's boot order and add-server-to-upi unmaps
@@ -2099,7 +2122,20 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `upi-<cluster>-kubeconfig`), `install` = `--skip-ignition --skip-dns --skip-argocd` (terraform apply,
   its "yes" prompt answered by the script, and its CSR loop). The work volume `upi-<cluster>-work`
   holds terraform's state and is NEVER deleted; a `prepare` refuses one whose state lists resources
-  (destroy first). bootstrap-installer's CSR loop exits 0 on timeout, so READINESS is the limb's
+  (destroy first), and only past that check deletes the last attempt's openshift-install state (24 h
+  certificates). A re-run of an INSTALLED cluster resumes at readiness (2026-12-27, a review: until
+  then `prepare` refused it, so any failure after the install stranded a working cluster): proof is
+  the label `redbull.io/upi-installed=true`, which the install Job puts on the kubeconfig Secret when
+  bootstrap-installer finished, AND the cluster's API answering — never the kubeconfig alone, the
+  bootstrap node serves the API of an install that then failed. A cancelled run leaves its Job
+  running, so the next run of the cluster waits for it. What day1 would refuse (`check_mce_folder`)
+  is asked before anything is allocated. bootstrap-installer reads its pull secret, SSH key and trust
+  bundle at FIXED paths under `/app/config` (no key names others): one `subPath` mount each, the
+  bundle only when the Secret has it (a missing subPath is mounted as an empty directory).
+  `install_config` is an ALLOWLIST (`INSTALL_CONFIG_KEYS`: sizing, offsets, networking): the cluster
+  YAML wins over the site profile, so `vcenter` or a `*_url` there would send the site's vCenter
+  password anywhere, and `base_domain` reaches a shell in terraform; do not widen it to such a key.
+  bootstrap-installer's CSR loop exits 0 on timeout, so READINESS is the limb's
   (`await_upi_cluster_ready`: every recorded IP a Ready Node, ClusterVersion Available with a
   version). Argo CD registration is the LIMB's, not bootstrap-installer's (`oc --server --token`
   from a hub pod cannot verify the hub's TLS): `cluster-<cluster>` with `name: <cluster>` — the
@@ -2121,6 +2157,14 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   CSRs are approved (the bootstrapper's client CSR with CN `system:node:<hostname>`, the serving CSR
   BY that node). After the join, server-scan's lock is extended a day; on a failure it is left to
   its TTL and nothing is undone. Not built yet: a pool draw, a remove path.
+  From the review of 2026-12-27 (the operator: fix them): the cluster check comes BEFORE the
+  allocation and `allocate_upi_server` takes over its own workflow id's lock, so a failed run can be
+  run again (server-scan hides a locked server from its holder too); the lock is re-taken right
+  before the boot, for the join timeout and an hour; STANDALONE is refused with the lock given back;
+  the Node is ALWAYS named after its server (`hostname` left the API: the ISO, the CSRs and the
+  "already in" check are keyed on that name). ACCEPTED as they are, do not "fix" them unasked: the
+  CSR check reads the requester and the subject CN only, the worker's token is mounted in its
+  sidecars too, and a failed run's ISO stays downloadable.
 - **GitLab is the ONLY git provider the services know. Do not re-add a second one.** This repo's
   own source and CI live on GitHub; the air-gapped production is GitLab, with SUBGROUPS (which
   GitHub has not). provision-cluster's limb first carried both — `DAY1_GIT_PROVIDER` gitlab|github,
@@ -3136,7 +3180,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   the operator's request 2026-11-02): on every `main` push that changes them, the whole chart,
   keeping the image tag and chart version the build jobs wrote there, rendered, committed and
   pushed before the image jobs run. Edit them HERE only; a hand edit there is overwritten. Since
-  2026-12-27 the sync also copies upi-server-worker (per UPI cluster) and upi-provisioning-worker
+  2026-12-27 the sync also copies upi-server-worker (per UPI cluster) and upi-cluster-worker
   (a hub limb with no redbull-platform chart of its own): their image builds write the tag into
   `gitops/charts/<image>/values.yaml` there like every image's, and failed on #34's merge
   because no chart was there yet. The

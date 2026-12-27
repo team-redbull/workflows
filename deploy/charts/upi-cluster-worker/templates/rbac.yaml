@@ -9,7 +9,7 @@ metadata:
 rules:
   - apiGroups: [batch]
     resources: [jobs]
-    verbs: [get, create]
+    verbs: [get, list, create]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [get, create]

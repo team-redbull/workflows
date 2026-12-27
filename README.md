@@ -144,7 +144,7 @@ The prod charts are vendored into the Argo CD repo, not this one:
 | `redbull-platform/gitops/charts/cluster-upgrade-worker/`, `.../upgrade-agent-worker/` | cluster-upgrade's per-MCE limbs, copied from `deploy/charts/` here by CI (`sync-upgrade-charts`) on every `main` push that changes them — no `gitops/services/` entry yet |
 | `redbull-platform/gitops/charts/vm-lifecycle-worker/` | the `vm-lifecycle-worker` limb (create-vm, delete-vm) — one release INSIDE each KV cluster, no Secret; copied from `deploy/charts/vm-lifecycle-worker/` here by the same CI job. No `gitops/services/` entry: each KV cluster gets it through day2. (Until 2026-11-20 this was a hub chart reaching each cluster through two HTTP agents) |
 | `redbull-platform/gitops/charts/upgrade-gitops-worker/` | cluster-upgrade's hub limb (its only copy) — no `gitops/services/` entry yet |
-| `deploy/charts/upi-provisioning-worker/` | upi-lifecycle's HUB limb (create-upi-cluster): runs bootstrap-installer as Jobs, keeps each cluster's work volume and admin kubeconfig Secret, writes Argo CD's cluster Secret. To vendor into redbull-platform with its `gitops/services/` entry |
+| `deploy/charts/upi-cluster-worker/` | upi-lifecycle's HUB limb (create-upi-cluster): runs bootstrap-installer as Jobs, keeps each cluster's work volume and admin kubeconfig Secret, writes Argo CD's cluster Secret. To vendor into redbull-platform with its `gitops/services/` entry |
 | `deploy/charts/upi-server-worker/` | upi-lifecycle's limb INSIDE each UPI cluster (add-server-to-upi): node-image ISOs served by an nginx sidecar, Redfish virtual media, CSRs, Nodes. One release per UPI cluster |
 
 Every image built on `main` is tagged `vX.Y.Z` by the shared build workflow, which writes the
@@ -1087,21 +1087,31 @@ POST /workflows/upi-lifecycle/create-upi-cluster
 {"cluster": "ocp4-prod-mce-tlv-a", "site": "tlv", "kind": "mce", "install_config": {}, "mce_values": null}
 ```
 
-The segments (allocate-segment children: MCE + INVENTORY for an MCE, UPI for a
-`standalone` cluster), team-redbull/bootstrap-installer as two Jobs on the hub
+An MCE must be named `ocp4-<lifecycle>-mce-<site>-<id>` for its `site`; `install_config`
+takes node sizing, IP offsets and cluster networking only (the vCenter, the tools and the
+APIs are the site profile's).
+
+What day1 would refuse is checked first. Then the segments (allocate-segment children:
+MCE + INVENTORY for an MCE, UPI for a `standalone` cluster),
+team-redbull/bootstrap-installer as two Jobs on the hub
 (`prepare`: configs, ignition, `*.apps` DNS; `install`: terraform apply and its CSR
 loop), a wait until every node is Ready and ClusterVersion Available, the hub Argo CD
 cluster Secret `cluster-<cluster>` (destination name = the cluster's), and — for an
 MCE — `sites/<site>/mces/<cluster>/` on `create-upi-cluster/<cluster>`, its merge
-request and the wait for a person to merge it. See the
+request and the wait for a person to merge it. A re-run after the install finished
+installs nothing and resumes at the readiness wait; one after a failed install is
+refused until a person destroys it. See the
 [docs page](docs/site/upi-lifecycle/create-upi-cluster.html).
 
 ### `add-server-to-upi` — one bare-metal server into a UPI cluster as a Node
 
 ```
-POST /workflows/upi-lifecycle/add-server-to-upi
-{"cluster": "ocp4-prod-mce-tlv-a", "server_name": "ocp-r760-tlv-abc1234", "bond_mode": "802.3ad"}
+POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_name=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
 ```
+
+Query parameters, no body (optional: `bond_mode`, `join_timeout_minutes`, `requested_by`);
+`root_device` is required, with no default. The Node is named after the server. A failed run
+can be sent again: it takes over the lock the first one left.
 
 The cluster's node VLAN, the named server from server-scan (locked), two link-UP NICs
 on distinct ports for bond0 (add-server-to-mce's policy), an `oc adm node-image create`
@@ -1110,7 +1120,7 @@ the `boot-from-iso` child: Redfish virtual media with a one-time boot (DELL, HP,
 INTERSIGHT), or for a UCS-managed Cisco server (no Redfish) its KVM virtual DVD, mapped by
 Cisco's own KVM page in a headless browser beside the cluster's worker (2026-12-21) —
 this host's CSRs approved until its Node is Ready, the child released (the ISO ejected or
-unmapped), its labels. Every cluster call runs on the
+unmapped). Every cluster call runs on the
 cluster's own upi-server worker. See the [docs page](docs/site/upi-lifecycle/add-server-to-upi.html).
 
 ### `allocate-segment` — give a cluster a segment
@@ -1393,13 +1403,13 @@ would hide which segments actually got a workflow.
 | `SERVER_SCAN_URL`/`_API_TOKEN` | as above | the provisioning worker reads it too (a viewer token) |
 | `KV_CLUSTER` | `vm-lifecycle-config` (in each KV cluster) | the KV cluster this worker runs in: EXACTLY its day1 file name (`ocp4-<lifecycle>-kv-<site>-<zone>-<id>`), never abbreviated — it names the queue; the site and the zone are read from it |
 | `VM_STORAGE_CLASS_NAME` | `vm-lifecycle-config` | the root disk's storage class; must bind Immediately and allow RWX + Filesystem |
-| `INSTALLER_IMAGE` | `upi-provisioning-config` | bootstrap-installer's image (`main`, vSphere) the create-upi-cluster Jobs run |
-| `NAMESPACE` | downward API (upi-provisioning-worker) | where the Jobs, work volumes and kubeconfig Secrets live |
-| `INSTALLER_SECRET_NAME`, `INSTALLER_SITES_CONFIGMAP`, `INSTALLER_SERVICE_ACCOUNT` | `upi-provisioning-config` | the Jobs' install Secret (pull secret, trust bundle, SSH key, vSphere password), site profiles and identity |
-| `VM_NETWORK_TEMPLATE`, `ARGOCD_NAMESPACE`, `WORK_VOLUME_SIZE`, `WORK_STORAGE_CLASS`, `INSTALLER_ACTIVE_DEADLINE_SECONDS`, `INSTALLER_CSR_TIMEOUT_MINUTES` | `upi-provisioning-config` | the port group from the segment, Argo CD's namespace, the work volume, the Jobs' bounds |
+| `INSTALLER_IMAGE` | `upi-cluster-config` | bootstrap-installer's image (`main`, vSphere) the create-upi-cluster Jobs run |
+| `NAMESPACE` | downward API (upi-cluster-worker) | where the Jobs, work volumes and kubeconfig Secrets live |
+| `INSTALLER_SECRET_NAME`, `INSTALLER_SITES_CONFIGMAP`, `INSTALLER_SERVICE_ACCOUNT` | `upi-cluster-config` | the Jobs' install Secret (pull secret, SSH key, vSphere password, optional trust bundle), site profiles and identity |
+| `VM_NETWORK_TEMPLATE`, `ARGOCD_NAMESPACE`, `WORK_VOLUME_SIZE`, `WORK_STORAGE_CLASS`, `INSTALLER_ACTIVE_DEADLINE_SECONDS`, `INSTALLER_CSR_TIMEOUT_MINUTES` | `upi-cluster-config` | the port group from the segment, Argo CD's namespace, the work volume, the Jobs' bounds |
 | `UPI_CLUSTER` | `upi-server-config` (in each UPI cluster) | the cluster this worker runs in, EXACTLY as create-upi-cluster was given it — it names the queue |
 | `ISO_BASE_URL`, `ISO_DIR` | `upi-server-config` | where the BMCs fetch the node ISOs (the chart's Route), and where the worker writes them |
-| `NODE_IMAGE_REGISTRY_CONFIG`, `NODE_IMAGE_INSECURE`, `DEFAULT_ROOT_DEVICE` | `upi-server-config` | `oc adm node-image create`'s registry auth and `--insecure`; the install disk by default |
+| `NODE_IMAGE_REGISTRY_CONFIG`, `NODE_IMAGE_INSECURE` | `upi-server-config` | `oc adm node-image create`'s registry auth and `--insecure` |
 | `UCSC_HOST` | `upi-server-config` (with the chart's `ucs.enabled`) | boot-from-iso's UCS path: UCS Central, read-only. The UCS keys are optional as a whole: without them a UCS-managed Cisco server's boot fails `BmcCredentialsMissingError` |
 | `UCSC_USERNAME`/`UCSC_PASSWORD`, `UCSM_USERNAME`/`UCSM_PASSWORD` | Secret `upi-server-credentials` | UCS Central (reads profiles), and ONE UCS Manager account for every domain (KVM tokens, hard reset) |
 | `KVM_BROWSER_CDP_URL` | `upi-server-config` | the Chromium sidecar's DevTools endpoint, `http://127.0.0.1:9222`; loopback only, refused otherwise |

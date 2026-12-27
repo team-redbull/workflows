@@ -104,6 +104,10 @@ BRAIN_IMAGE = "workflows-orchestrator"
 DOCS_DOCKERFILE = "docs/Dockerfile"
 DOCS_IMAGE = "workflows-docs"
 
+# A limb's image is `<its folder>-worker`, except an image renamed after its folder was:
+# moving the folder would rebuild every image that copies `activities/`.
+RENAMED_LIMB_IMAGES = {"upi_provisioning": "upi-cluster-worker"}
+
 _COPY = re.compile(r"^COPY\s+(?!--from)(?P<src>\S+)\s+\S+\s*$", re.M)
 _CMD_MODULE = re.compile(r'^CMD\s*\[\s*"python"\s*,\s*"-m"\s*,\s*"(?P<module>[\w.]+)"\s*\]', re.M)
 
@@ -125,6 +129,11 @@ def _kebab(name: str) -> str:
     return name.replace("_", "-")
 
 
+def limb_image_name(limb: str) -> str:
+    """The image, chart and Deployment name of the limb in activities/<limb>/."""
+    return RENAMED_LIMB_IMAGES.get(limb, f"{_kebab(limb)}-worker")
+
+
 def _read_dockerfile(root: Path, dockerfile: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """(copied dirs, copied files, entrypoint modules) of one Dockerfile."""
     text = (root / dockerfile).read_text(encoding="utf-8")
@@ -143,7 +152,7 @@ def discover_images(root: Path = REPO_ROOT) -> list[Image]:
     """Every image this repo builds: the brain, one per activities/<limb>/Dockerfile, the docs."""
     dockerfiles = [(BRAIN_IMAGE, BRAIN_DOCKERFILE)]
     dockerfiles += [
-        (f"{_kebab(path.parent.name)}-worker", path.relative_to(root).as_posix())
+        (limb_image_name(path.parent.name), path.relative_to(root).as_posix())
         for path in sorted((root / "activities").glob("*/Dockerfile"))
     ]
     dockerfiles.append((DOCS_IMAGE, DOCS_DOCKERFILE))

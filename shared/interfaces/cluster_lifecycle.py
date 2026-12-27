@@ -37,7 +37,7 @@ from shared.models.segment_lifecycle import (
     NncpValuesRequest,
 )
 from shared.models.vm_lifecycle import KvClusterList, KvClusterListRequest
-from shared.models.upi_lifecycle import MceFolderPublishRequest, MceFolderRef
+from shared.models.upi_lifecycle import MceFolderCheckRequest, MceFolderPublishRequest, MceFolderRef
 
 
 @activity.defn
@@ -149,6 +149,18 @@ async def ensure_cluster_shortcut(request: ClusterShortcutRequest) -> ClusterSho
 # MCE to day1's list of MCEs through THIS limb: it holds the day1 token and the GitLab
 # merge-request client (an activity lives where its credential is, CLAUDE.md §2). The
 # merge request itself is ensure_merge_request / get_merge_request_state above.
+
+
+@activity.defn
+async def check_mce_folder(request: MceFolderCheckRequest) -> None:
+    """Refuse, before the cluster is built, the day1 folder publish_mce_folder would refuse after.
+
+    Same rules and errors as below, for all that is known before the install (the
+    version is not): `values` must be one YAML mapping, the site folder must exist
+    at `main`, no other site may hold an MCE of that name, and a folder already at
+    `main` or on the branch must carry these values. Read-only.
+    """
+    ...
 
 
 @activity.defn

@@ -50,8 +50,6 @@ class UpiServerActivitySettings(BaseSettings):
     # `--registry-config`) and `--insecure` for a mirror with its own CA.
     node_image_registry_config: str = ""
     node_image_insecure: bool = False
-    # The install disk when a request names none (nodes-config rootDeviceHints).
-    default_root_device: str = "/dev/sda"
 
     # --- boot-from-iso's UCS path: a UCS-managed CISCO server (IPMI, no Redfish) ---
     # OPTIONAL as a whole: a cluster with no Cisco servers sets none of it, and a
@@ -84,7 +82,8 @@ class UpiServerActivitySettings(BaseSettings):
     kvm_iso_min_free_gb: int = 5
     # The boot watch. After the power cycle the server must read the virtual DVD
     # within this many minutes (POST of a large-memory C-series takes about five),
-    # or the run fails IsoNotReadError: its boot order skipped the vDVD.
+    # or the run fails IsoNotReadError: its boot order skipped the vDVD. Under
+    # 1 MiB and then kvm_boot_idle_minutes quiet is the firmware's probe: the same.
     kvm_boot_post_window_minutes: int = 15
     # "Stopped reading": at least this many bytes (or half a small ISO) and this
     # many quiet minutes — or the whole ISO, then this many. Reported in every

@@ -27,8 +27,11 @@ x, if UCS do y"):
                       KVM's folder, a FAT12 El Torito EFI image rebuilt as
                       FAT16 in place (the C220 M5's UEFI refuses FAT12).
     3. booting/holding — ONE activity is the KVM session: Cisco's own kvm.html
-                      maps the ISO as the virtual DVD, a HARD power cycle, then
-                      the session held, heartbeating the ISO bytes read.
+                      maps the ISO as the virtual DVD, a HARD power cycle (a
+                      power-on when the server is off), then the session held,
+                      heartbeating the ISO bytes read. A KVM page lost after
+                      the server finished with the ISO ends the run as
+                      `lost-after-read`, not as a failure.
     4. ejecting     — the release cancels the session, which unmaps, closes its
                       tab and reports how far the boot read.
   Nothing in UCS changes: no policy, no service profile, no boot order — so the
@@ -94,7 +97,8 @@ _SHORT_TIMEOUT = timedelta(minutes=5)
 _PREPARE_TIMEOUT = timedelta(hours=2)
 _HEARTBEAT = timedelta(minutes=2)
 # A KVM session: the page and the mapping (minutes), the power cycle (at most
-# ~15 min with its off/on escalation), then the hold itself.
+# ~15 min with its off/on escalation, plus the UCS Manager outages it waits out,
+# 5 min each), then the hold itself.
 _SESSION_SETUP = timedelta(minutes=45)
 _PERMANENT_ACTIVITY_ERRORS: tuple[type[Exception], ...] = (
     BmcCredentialsMissingError,

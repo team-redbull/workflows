@@ -4,15 +4,21 @@ The ENTRY POINT for a new UPI cluster (CLAUDE.md §4). An MCE is one KIND of UPI
 cluster (`kind: mce`, the default), and the only kind with a GitOps step: it is
 added to day1's list of MCEs. Designed with the operator 2026-11-27: the team's
 bootstrap-installer stays the ONE install implementation, run as Kubernetes Jobs
-on the hub by the upi-provisioning limb; the operator's runbook ("Creation MCE
+on the hub by the upi-cluster-worker; the operator's runbook ("Creation MCE
 4.20") is what it automates.
 
 Shape of the run:
 
+  0. (mce) checking-day1 — what day1 would refuse at step 6 (no such site, the
+                           name or the folder taken, a branch with other values)
+                           is refused before anything is allocated or built.
   1. allocating-segment  — allocate-segment as AWAITED CHILDREN on their own ids:
                            the node network (MCE for an MCE, UPI otherwise), then
                            an MCE's INVENTORY network (the BareMetalHost boot
                            network add-server-to-mce resolves by cluster name).
+     checking-cluster    — did an earlier run already install it? Only on proof:
+                           its install Job finished and the cluster's API answers.
+                           Then steps 2 and 3 are skipped.
   2. preparing           — Job `prepare`: IPs from the segment (infra .1-.3,
                            masters .4-.6, bootstrap .7, gateway .254 by default),
                            install-config, ignition, the *.apps DNS record; the
@@ -35,10 +41,16 @@ Shape of the run:
 
 Re-runs: each phase's outcome is in the run's state (carried across
 continue-as-new), so a continued run skips what is done. A NEW run of a cluster
-after a failure starts from the allocation (idempotent), makes NEW Jobs (the
-run's own token is in their names), and its `prepare` refuses a work volume whose
-terraform state still lists VMs — a failed install is destroyed first. Past the
-merge a re-run finds the folder at main (`on_main`) and opens nothing.
+starts from the allocation (idempotent), then goes by what the earlier one left:
+
+  * its install finished (checking-cluster): this run resumes at step 4. So a
+    cluster slow to converge, an Argo CD or day1 refusal, a closed merge request
+    or a terminated run costs a re-run, never the cluster. Past the merge it
+    finds the folder at main (`on_main`) and opens nothing.
+  * its Job is still going (a cancelled run leaves it): this run waits for it.
+  * otherwise it makes NEW Jobs (its own token is in their names), and `prepare`
+    refuses a work volume whose terraform state still lists VMs — an install that
+    failed is destroyed by a person first.
 
 What the run never does: destroy anything, write a hosted cluster, push day1
 `main`, merge, or deploy the cluster's own day2 (Argo CD does, after the merge).
@@ -76,9 +88,15 @@ with workflow.unsafe.imports_passed_through():
         UpiClusterAccessError,
         UpiClusterNotReadyError,
     )
-    from shared.interfaces.cluster_lifecycle import ensure_merge_request, get_merge_request_state, publish_mce_folder
+    from shared.interfaces.cluster_lifecycle import (
+        check_mce_folder,
+        ensure_merge_request,
+        get_merge_request_state,
+        publish_mce_folder,
+    )
     from shared.interfaces.upi_provisioning import (
         await_upi_cluster_ready,
+        find_installed_upi_cluster,
         register_upi_cluster_in_argocd,
         run_installer_step,
     )
@@ -97,9 +115,12 @@ with workflow.unsafe.imports_passed_through():
         CreateUpiClusterResult,
         CreateUpiClusterRunArgs,
         CreateUpiClusterState,
+        InstalledCluster,
+        InstalledClusterRequest,
         InstallerStep,
         InstallerStepRequest,
         InstallerStepResult,
+        MceFolderCheckRequest,
         MceFolderPublishRequest,
         SegmentAllocations,
         UpiClusterKind,
@@ -116,6 +137,8 @@ _HEARTBEAT = timedelta(minutes=2)
 _READY_TIMEOUT_SECONDS = 2 * 3600
 _READY_ACTIVITY_TIMEOUT = timedelta(seconds=_READY_TIMEOUT_SECONDS + 600)
 _SHORT_TIMEOUT = timedelta(minutes=3)
+# A few hub reads, then three tries of an installed cluster's API.
+_INSTALLED_CHECK_TIMEOUT = timedelta(minutes=5)
 _GIT_ACTIVITY_TIMEOUT = timedelta(seconds=180)
 _ACTIVITY_TIMEOUT = timedelta(seconds=90)
 # The merge wait (provision-cluster's numbers — constants: changing one is a
@@ -161,6 +184,11 @@ def merge_request_description(request: CreateUpiClusterInput, state: CreateUpiCl
             lines.append(f"- inventory segment `{segments.inventory.segment}` (vlan {segments.inventory.vlan_id})")
     lines += [
         f"- registered in the hub's Argo CD as `{request.cluster}` (Secret `{state.argo.secret_name if state.argo else ''}`)",
+    ]
+    if request.requested_by:
+        # In a code span, one line: a caller's text neither formats nor @mentions.
+        lines.append(f"- requested by `{' '.join(request.requested_by.replace('`', ' ').split())}`")
+    lines += [
         "",
         "After the merge the hub's `<site>-mces` ApplicationSet makes this MCE's Application, "
         "with the cluster as its destination.",
@@ -201,6 +229,19 @@ class CreateUpiClusterWorkflow:
         if state.run_token is None:
             state.run_token = workflow.uuid4().hex[:8]
 
+        # Step 0 — what day1 would refuse after the install is refused before it.
+        if request.kind == UpiClusterKind.MCE and state.segments is None:
+            self._phase = "checking-day1"
+            await workflow.execute_activity(
+                check_mce_folder,
+                MceFolderCheckRequest(
+                    mce=cluster, site=request.site, branch=create_upi_cluster_branch(cluster), values=request.mce_values
+                ),
+                task_queue=CLUSTER_LIFECYCLE_ACTIVITY_QUEUE,
+                start_to_close_timeout=_GIT_ACTIVITY_TIMEOUT,
+                retry_policy=_RETRY_POLICY,
+            )
+
         # Step 1 — the networks, from allocate-segment as awaited children.
         if state.segments is None:
             self._phase = "allocating-segment"
@@ -211,13 +252,25 @@ class CreateUpiClusterWorkflow:
             state.segments = SegmentAllocations(node=node, inventory=inventory)
         node_segment = state.segments.node
 
-        # Steps 2 and 3 — bootstrap-installer, as two Jobs on the hub.
-        if state.prepared is None:
-            self._phase = "preparing"
-            state.prepared = await self._installer_step(request, InstallerStep.PREPARE, node_segment)
-        if state.installed is None:
-            self._phase = "installing"
-            state.installed = await self._installer_step(request, InstallerStep.INSTALL, node_segment)
+        # Steps 2 and 3 — bootstrap-installer, as two Jobs on the hub, unless an earlier run's did it.
+        if state.prepared is None and state.already_installed is None:
+            self._phase = "checking-cluster"
+            found: InstalledCluster = await workflow.execute_activity(
+                find_installed_upi_cluster,
+                InstalledClusterRequest(cluster=cluster, run_token=state.run_token, segment=node_segment.segment),
+                task_queue=UPI_PROVISIONING_ACTIVITY_QUEUE,
+                start_to_close_timeout=_INSTALLED_CHECK_TIMEOUT,
+                retry_policy=_RETRY_POLICY,
+            )
+            state.already_installed = found.installed
+            workflow.logger.info("%s already installed: %s (%s)", cluster, found.installed, found.detail)
+        if not state.already_installed:
+            if state.prepared is None:
+                self._phase = "preparing"
+                state.prepared = await self._installer_step(request, InstallerStep.PREPARE, node_segment)
+            if state.installed is None:
+                self._phase = "installing"
+                state.installed = await self._installer_step(request, InstallerStep.INSTALL, node_segment)
         self._job_name = None
 
         # Step 4 — the cluster serves.
@@ -269,6 +322,8 @@ class CreateUpiClusterWorkflow:
             mce_folder=state.mce_folder.folder if state.mce_folder else None,
             merge_request_url=state.merge_request.url if state.merge_request else None,
             merged_sha=state.merged_sha,
+            already_installed=bool(state.already_installed),
+            requested_by=request.requested_by,
         )
 
     async def _installer_step(
@@ -351,7 +406,7 @@ class CreateUpiClusterWorkflow:
             )
             raise ApplicationError(
                 f"allocate-segment {child_id} failed allocating a {segment_type.value} segment for {cluster} at "
-                f"site {site} — {detail}. Nothing was installed; re-running this cluster runs the allocation again",
+                f"site {site} — {detail}. This run installed nothing; re-running this cluster runs the allocation again",
                 type=AllocateSegmentFailedError.__name__,
             ) from err
 
@@ -377,8 +432,8 @@ class CreateUpiClusterWorkflow:
             if observed.state == "closed":
                 raise ApplicationError(
                     f"merge request {merge_request.url} adding MCE {request.cluster} was closed without merging. "
-                    "The cluster stands, registered in Argo CD; re-running it re-opens a merge request for the "
-                    "same branch",
+                    "The cluster stands, registered in Argo CD; re-running it installs nothing and opens a new "
+                    "merge request for the same branch",
                     type=MergeRequestClosedError.__name__,
                 )
             await workflow.sleep(_MERGE_POLL)

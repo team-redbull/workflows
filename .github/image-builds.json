@@ -70,10 +70,10 @@
     "helm-image-path": "image"
   },
   {
-    "image-name": "upi-provisioning-worker",
+    "image-name": "upi-cluster-worker",
     "dockerfile": "activities/upi_provisioning/Dockerfile",
     "chart-repo": "team-redbull/redbull-platform",
-    "helm-values-path": "gitops/charts/upi-provisioning-worker/values.yaml",
+    "helm-values-path": "gitops/charts/upi-cluster-worker/values.yaml",
     "helm-image-path": "image"
   },
   {

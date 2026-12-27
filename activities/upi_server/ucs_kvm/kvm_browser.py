@@ -33,6 +33,7 @@ import asyncio
 import base64
 import itertools
 import json
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -47,14 +48,20 @@ from shared.exceptions import KvmBrowserError
 PAGE_TIMEOUT = 60.0
 _CONSOLE_KEEP = 50
 _BINARY_FRAME = 2
+# The launch URL's token parameters, as the page may echo them: caught by name too,
+# because a token is percent-encoded there.
+_TOKEN_PARAMETER = re.compile(r"((?:kvm|vm|sol|centrale)Password=)[^&\s\"']*", re.IGNORECASE)
 
 
 class KvmBrowser:
     """One CDP connection, one browser context, one tab running the KVM page."""
 
     def __init__(self, cdp_url: str, *, secrets: list[str] | None = None,
-                 clock: Callable[[], float] = time.monotonic, page_timeout: float = PAGE_TIMEOUT) -> None:
+                 clock: Callable[[], float] = time.monotonic, page_timeout: float = PAGE_TIMEOUT,
+                 on_wait: Callable[[], None] = lambda: None) -> None:
+        """`on_wait` runs on every turn of a wait for the page (the caller heartbeats)."""
         self._cdp_url = cdp_url.rstrip("/")
+        self._on_wait = on_wait
         self._secrets = [s for s in (secrets or []) if s]
         self._clock = clock
         self._page_timeout = page_timeout
@@ -184,7 +191,8 @@ class KvmBrowser:
                     pass
         elif method == "Runtime.consoleAPICalled":
             text = " ".join(str(arg.get("value", "")) for arg in params.get("args") or [])
-            self._console.append(f"{params.get('type', '')}: {text}"[:300])
+            # Scrubbed BEFORE it is cut: a token across the cut would leave its first half.
+            self._console.append(self._scrub(f"{params.get('type', '')}: {text}")[:300])
             del self._console[:-_CONSOLE_KEEP]
         elif method == "Page.javascriptDialogOpening":
             # The vMedia preemption confirm(): accept it, as a person clicking OK.
@@ -221,10 +229,10 @@ class KvmBrowser:
     def _scrub(self, text: str) -> str:
         for secret in self._secrets:
             text = text.replace(secret, "***")
-        return text
+        return _TOKEN_PARAMETER.sub(r"\1***", text)
 
     def console_tail(self, lines: int = 8) -> list[str]:
-        return [self._scrub(line) for line in self._console[-lines:]]
+        return self._console[-lines:]
 
     # --- page actions ---------------------------------------------------------------
 
@@ -260,6 +268,7 @@ class KvmBrowser:
         deadline = self._clock() + timeout
         last = None
         while self._clock() < deadline:
+            self._on_wait()
             try:
                 last = await check()
             except KvmBrowserError:

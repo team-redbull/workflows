@@ -5,17 +5,26 @@ from __future__ import annotations
 import base64
 
 import pytest
+import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from temporalio.testing import ActivityEnvironment
 
 from activities.upi_provisioning import cluster_ready, installer_job
+from activities.upi_server import activities as upi_server_activities
 from activities.upi_server import node_api, nodes_config
-from shared.exceptions import InstallerConfigRejectedError
+from shared.exceptions import InstallerConfigRejectedError, NodeImageBuildError
 from shared.models.segment_lifecycle import SegmentEntry
 from shared.models.server_lifecycle import BondMember
-from shared.models.upi_lifecycle import InstallerStep, InstallerStepRequest, UpiNode
+from shared.models.upi_lifecycle import (
+    INSTALL_CONFIG_KEYS,
+    InstallerStep,
+    InstallerStepRequest,
+    NodeIsoRequest,
+    UpiNode,
+)
 from workflow_domains.upi_lifecycle.router import AddServerToUpiRequest, CreateUpiClusterRequest
 
 REQ = InstallerStepRequest(cluster="ocp4-prod-mce-tlv-a", site="tlv", step=InstallerStep.PREPARE, run_token="abcd1234",
@@ -38,10 +47,59 @@ def test_the_cluster_yaml_carries_the_runs_keys_over_install_config():
     assert "segment: 10.1.5.0/24" in text and "compute_ip_offsets" in text and "terraform_dir: /work/ocp4-prod-mce-tlv-a/vsphere" in text
 
 
-@pytest.mark.parametrize("key", ["segment", "cluster_name", "argocd_hub_token"])
-def test_install_config_may_not_set_a_run_owned_key(key):
-    with pytest.raises(InstallerConfigRejectedError):
-        installer_job.cluster_yaml(REQ.model_copy(update={"install_config": {key: "x"}}), vm_network="n")
+# What an attacker, or a typo, would reach for in bootstrap-installer's defaults and site profile.
+@pytest.mark.parametrize("key", [
+    "segment", "cluster_name", "argocd_hub_token", "pull_secret_path",                  # the run's
+    "vcenter", "vcenter_user", "vcenter_password", "vcenter_password_env", "vsphere_insecure_skip_verify",
+    "vsphere_required_tag_name", "vsphere_cluster", "datacenter",                       # where the password goes
+    "wildcard_dns_api_url", "vlan_manager_url", "openshift_install_bin", "terraform_bin", "terraform_plugin_dir",
+    "base_domain",                                                                      # reaches a shell in terraform
+])
+def test_install_config_may_not_reach_the_credentials_or_the_runs_keys(key):
+    with pytest.raises(ValueError, match=f"install_config may not set: {key} "):
+        CreateUpiClusterRequest(cluster=REQ.cluster, site="tlv", install_config={key: "s3cret"})
+    with pytest.raises(InstallerConfigRejectedError, match=key) as refused:
+        installer_job.cluster_yaml(REQ.model_copy(update={"install_config": {key: "s3cret"}}), vm_network="n")
+    assert "s3cret" not in str(refused.value)
+
+
+@pytest.mark.parametrize("value", ["8\nvsphere_server = x", '8"', "$(id)", ["ok", "a b"], [{"source": "a", "mirror": "b: c"}]])
+def test_install_config_values_are_plain_because_the_templates_paste_them(value):
+    with pytest.raises(ValueError, match="only numbers and plain words"):
+        CreateUpiClusterRequest(cluster=REQ.cluster, site="tlv", install_config={"compute_memory": value})
+
+
+@pytest.mark.parametrize("name", ['VLAN105"\nvsphere_folder = "/x', "a\nb", "a\n", "a\\", ""])
+def test_the_port_group_cannot_leave_its_quotes(name):
+    """It is pasted into terraform.tfvars like install_config's values."""
+    with pytest.raises(ValueError, match="vm_network"):
+        CreateUpiClusterRequest(cluster=REQ.cluster, site="tlv", vm_network=name)
+    if name:  # an empty one is no port group: the template's
+        with pytest.raises(InstallerConfigRejectedError, match="port group"):
+            installer_job.vm_network_for("{epg_name}", request=REQ.model_copy(update={"vm_network": name}))
+
+
+def test_a_port_group_may_have_spaces_and_bars():
+    name = "tenant|app|EPG 105"
+    assert CreateUpiClusterRequest(cluster=REQ.cluster, site="tlv", vm_network=name).run_input().vm_network == name
+    assert installer_job.vm_network_for("{epg_name}", request=REQ.model_copy(update={"vm_network": name})) == name
+
+
+def test_install_config_takes_sizing_and_network_keys():
+    """bootstrap-installer's config/defaults.yaml, less its tool paths, vSphere tag guard and API URLs."""
+    legitimate = {
+        "gateway_offset": 254, "infra_ip_offsets": [1, 2, 3], "control_plane_ip_offsets": [4, 5, 6],
+        "bootstrap_ip_offset": 7, "compute_ip_offsets": [], "control_plane_num_cpus": 8, "control_plane_memory": 24576,
+        "control_plane_disk_size": 120, "infra_num_cpus": 8, "infra_memory": 32768, "infra_disk_size": 120,
+        "compute_num_cpus": 4, "compute_memory": 8192, "compute_disk_size": 120, "bootstrap_disk_size": 100,
+        "cluster_network_cidr": "10.132.0.0/14", "cluster_network_host_prefix": 23,
+        "service_network_cidr": "172.31.0.0/16", "vm_template": "rhcos-420", "dns_servers": ["10.100.0.10"],
+        "image_mirrors": [{"source": "registry.redhat.io", "mirror": "mirror.registry.example.local:5000"}],
+    }
+    assert set(legitimate) == INSTALL_CONFIG_KEYS
+    request = CreateUpiClusterRequest(cluster=REQ.cluster, site="tlv", install_config=legitimate)
+    text = installer_job.cluster_yaml(REQ.model_copy(update={"install_config": request.install_config}), vm_network="n")
+    assert yaml.safe_load(text).items() >= legitimate.items()
 
 
 def test_the_job_names_and_scripts():
@@ -88,11 +146,45 @@ def test_a_upi_segment_is_held_through_its_list():
 
 def test_the_edge_refuses_what_the_run_would():
     with pytest.raises(ValueError):
-        CreateUpiClusterRequest(cluster="Bad_Name", site="tlv")
-    with pytest.raises(ValueError):
-        CreateUpiClusterRequest(cluster="ocp4-x", site="tlv", install_config={"segment": "1"})
-    with pytest.raises(ValueError):
+        CreateUpiClusterRequest(cluster="Bad_Name", site="tlv", kind="standalone")
+    with pytest.raises(ValueError, match="only for kind `mce`"):
         CreateUpiClusterRequest(cluster="ocp4-x", site="tlv", kind="standalone", mce_values="a: 1")
-    assert AddServerToUpiRequest(cluster="ocp4-x", server_name="OCP-R760-1").run_input().server_name == "OCP-R760-1"
+    disk = "/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0"
+    run = AddServerToUpiRequest(cluster="ocp4-x", server_name="OCP-R760-1", root_device=disk).run_input()
+    assert (run.server_name, run.root_device) == ("OCP-R760-1", disk)
     with pytest.raises(ValueError):
-        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1", bond_mode="balance-rr")
+        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1", root_device=disk, bond_mode="balance-rr")
+    # root_device is required, with no default (2026-12-27), and must be a /dev/ path.
+    with pytest.raises(ValueError):
+        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1")
+    with pytest.raises(ValueError):
+        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1", root_device="sda")
+
+
+def test_an_mce_is_named_by_the_convention_for_its_own_site():
+    assert CreateUpiClusterRequest(cluster="ocp4-prod-mce-bat-yam-a", site="bat-yam").run_input().site == "bat-yam"
+    assert CreateUpiClusterRequest(cluster="ocp4-x", site="tlv", kind="standalone").run_input().cluster == "ocp4-x"
+    with pytest.raises(ValueError, match="names site 'tlv', not 'jlm'"):
+        CreateUpiClusterRequest(cluster="ocp4-prod-mce-tlv-a", site="jlm")
+    with pytest.raises(ValueError, match="is not named"):
+        CreateUpiClusterRequest(cluster="mce-lab-1", site="jlm")
+
+
+@pytest.mark.parametrize("values", ["a: [1", "- a", "a:\n\tb: 1", "a: 1\n---\nb: 2"])
+def test_mce_values_that_are_not_one_mapping_are_refused_at_the_edge(values):
+    with pytest.raises(ValueError, match="mce_values"):
+        CreateUpiClusterRequest(cluster=REQ.cluster, site="tlv", mce_values=values)
+
+
+def test_mce_values_travel_verbatim():
+    for values in ("imagePath: registry/ocp  # ours\n", "# nothing yet\n", "", None):
+        assert CreateUpiClusterRequest(cluster=REQ.cluster, site="tlv", mce_values=values).run_input().mce_values == values
+
+
+async def test_the_worker_refuses_a_run_without_an_install_disk():
+    """A run started before root_device was required (2026-12-27) carries None: refused, no /dev/sda fallback."""
+    members = [BondMember(logical_name="nic1", mac="aa:00:00:00:00:01", port_key="a"),
+               BondMember(logical_name="nic2", mac="aa:00:00:00:00:02", port_key="b")]
+    request = NodeIsoRequest(hostname="w1", root_device=None, members=members, bond_mode="802.3ad", vlan_id=105)
+    with pytest.raises(NodeImageBuildError, match="root_device"):
+        await ActivityEnvironment().run(upi_server_activities.build_node_iso, request)

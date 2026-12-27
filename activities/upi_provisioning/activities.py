@@ -1,10 +1,12 @@
-"""UPI-provisioning activities — the hub limb of the upi-lifecycle domain (`upi-provisioning-worker`). Thin.
+"""UPI-provisioning activities — the hub limb of the upi-lifecycle domain (`upi-cluster-worker`). Thin.
 
 Settings, `activity.logger`, and calls into installer_job.py (the Jobs, pure),
 hub_api.py (the hub's API), spoke_api.py (the installed cluster's API, as its
 admin) and cluster_ready.py (the rules, pure).
 
 Budgets, under the workflow's timeouts (workflow_domains/upi_lifecycle/create_upi_cluster.py):
+  * find_installed_upi_cluster: a few hub reads, then at most three tries of the
+    cluster's API.
   * run_installer_step: one heartbeating activity per Job, polling every 15 s; the
     Job's own activeDeadlineSeconds (INSTALLER_ACTIVE_DEADLINE_SECONDS) ends a hung
     installer, below the workflow's start_to_close.
@@ -23,6 +25,7 @@ from temporalio import activity
 from activities.upi_provisioning import cluster_ready, hub_api, installer_job, spoke_api
 from shared.exceptions import (
     ArgoClusterSecretConflictError,
+    HubApiError,
     InstallerConfigRejectedError,
     InstallerJobFailedError,
     UpiClusterAccessError,
@@ -33,6 +36,8 @@ from shared.models.upi_lifecycle import (
     ArgoRegistration,
     ArgoRegistrationRequest,
     ClusterReadyRequest,
+    InstalledCluster,
+    InstalledClusterRequest,
     InstallerStepRequest,
     InstallerStepResult,
     UpiClusterStatus,
@@ -43,41 +48,52 @@ _settings = UpiProvisioningActivitySettings()
 
 _JOB_POLL_SECONDS = 15
 _READY_POLL_SECONDS = 20
+# An installed cluster's API is asked this often before it counts as not answering.
+_API_TRIES = 3
+_API_RETRY_SECONDS = 15
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
 
 
 def _job_times(job: dict) -> tuple[datetime | None, datetime | None]:
     status = job.get("status") or {}
-
-    def parse(value: str | None) -> datetime | None:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
-
-    return parse(status.get("startTime")), parse(status.get("completionTime"))
+    return _parse_time(status.get("startTime")), _parse_time(status.get("completionTime"))
 
 
-def _job_outcome(job: dict) -> str:
-    """`succeeded`, `failed` or `running`, from the Job's conditions and counts."""
-    status = job.get("status") or {}
-    for condition in status.get("conditions") or []:
-        if condition.get("status") == "True" and condition.get("type") in ("Complete", "SuccessCriteriaMet"):
-            return "succeeded"
-        if condition.get("status") == "True" and condition.get("type") == "Failed":
-            return "failed"
-    if status.get("succeeded"):
-        return "succeeded"
-    if status.get("failed"):
-        return "failed"
-    return "running"
+def _seconds_since_created(job: dict) -> float:
+    created = _parse_time(job["metadata"].get("creationTimestamp"))
+    return (datetime.now(UTC) - created).total_seconds() if created else 0.0
 
 
-@activity.defn
-async def run_installer_step(request: InstallerStepRequest) -> InstallerStepResult:
-    namespace = _settings.namespace
+async def _refuse_while_another_run_works(cluster: str, run_token: str) -> None:
+    """A cancelled run leaves its Job going, on the same work volume: wait for it (retried)."""
+    jobs = await hub_api.list_jobs(_settings.namespace, f"{installer_job.CLUSTER_LABEL}={cluster}")
+    active = installer_job.other_runs_active(jobs, run_token)
+    if active:
+        raise HubApiError(
+            f"Job {', '.join(active)} of an earlier run of {cluster} is still active in {_settings.namespace}: "
+            "this run waits until it ends, or a person deletes it"
+        )
+
+
+async def _start_job(request: InstallerStepRequest, name: str) -> dict:
+    """The step's Job, with the volume and the cluster YAML it needs."""
+    namespace, secret_name = _settings.namespace, _settings.installer_secret_name
+    await _refuse_while_another_run_works(request.cluster, request.run_token)
     sites = await hub_api.read_config_map_data(namespace, _settings.installer_sites_configmap) or {}
     if not installer_job.site_profile_present(sites, request.site):
         raise InstallerConfigRejectedError(
             f"site {request.site!r} has no bootstrap-installer profile: ConfigMap "
             f"{_settings.installer_sites_configmap} holds {', '.join(sorted(sites)) or 'no keys'}, "
             f"not {request.site}.yaml"
+        )
+    keys = await hub_api.secret_keys(namespace, secret_name)
+    missing = [key for key in installer_job.REQUIRED_SECRET_KEYS if key not in keys]
+    if missing:
+        raise InstallerConfigRejectedError(
+            f"the install Secret {namespace}/{secret_name} is missing, or has no {', '.join(missing)}"
         )
     vm_network = installer_job.vm_network_for(_settings.vm_network_template, request=request)
     text = installer_job.cluster_yaml(request, vm_network=vm_network)
@@ -87,42 +103,65 @@ async def run_installer_step(request: InstallerStepRequest) -> InstallerStepResu
         activity.logger.info("created work volume %s", installer_job.pvc_name(request.cluster))
     if await hub_api.ensure_config_map(namespace, installer_job.config_map_manifest(request.cluster, text)):
         activity.logger.info("wrote %s (vm_network %s)", installer_job.config_map_name(request.cluster), vm_network)
+    job = await hub_api.create_job(namespace, installer_job.job_manifest(
+        request.cluster, request.step, request.run_token,
+        image=_settings.installer_image,
+        service_account=_settings.installer_service_account,
+        secret_name=secret_name,
+        trust_bundle=installer_job.TRUST_BUNDLE_KEY in keys,
+        sites_config_map=_settings.installer_sites_configmap,
+        active_deadline_seconds=_settings.installer_active_deadline_seconds,
+        csr_timeout_minutes=_settings.installer_csr_timeout_minutes,
+    ))
+    activity.logger.info("started Job %s (%s of %s)", name, request.step.value, request.cluster)
+    return job
 
+
+@activity.defn
+async def run_installer_step(request: InstallerStepRequest) -> InstallerStepResult:
+    namespace = _settings.namespace
     name = installer_job.job_name(request.cluster, request.step, request.run_token)
+    deleted = InstallerJobFailedError(
+        f"bootstrap-installer {request.step.value} Job {name} disappeared from {namespace} before it ended: "
+        "a person deleted it. It is not started again: look at what it left first"
+    )
     job = await hub_api.get_job(namespace, name)
-    if job is None:
-        job = await hub_api.create_job(namespace, installer_job.job_manifest(
-            request.cluster, request.step, request.run_token,
-            image=_settings.installer_image,
-            service_account=_settings.installer_service_account,
-            secret_name=_settings.installer_secret_name,
-            sites_config_map=_settings.installer_sites_configmap,
-            active_deadline_seconds=_settings.installer_active_deadline_seconds,
-            csr_timeout_minutes=_settings.installer_csr_timeout_minutes,
-        ))
-        activity.logger.info("started Job %s (%s of %s)", name, request.step.value, request.cluster)
-    else:
+    if job is not None:
         activity.logger.info("attached to Job %s", name)
+    elif activity.info().heartbeat_details:  # an earlier attempt watched it
+        raise deleted
+    else:
+        job = await _start_job(request, name)
 
-    while True:
-        outcome = _job_outcome(job)
-        if outcome != "running":
-            break
+    started = False
+    while installer_job.job_outcome(job) == "running":
         activity.heartbeat(name)
+        if not started:
+            pods = await hub_api.job_pods(namespace, name)
+            started = installer_job.pod_started(pods)
+            problem = None if started else installer_job.start_problem(pods, _seconds_since_created(job))
+            if problem:
+                raise InstallerJobFailedError(
+                    f"bootstrap-installer {request.step.value} Job {name} did not start for {request.cluster}: "
+                    f"{problem}. See `oc -n {namespace} describe pod -l job-name={name}`, fix it and delete the "
+                    "Job: until then it may still start by itself, and another run waits for it"
+                )
         await asyncio.sleep(_JOB_POLL_SECONDS)
-        job = await hub_api.get_job(namespace, name) or job
+        job = await hub_api.get_job(namespace, name)
+        if job is None:
+            raise deleted
 
     tail = installer_job.bounded_log_tail(
         await hub_api.job_log_tail(namespace, name, installer_job.LOG_TAIL_LINES)
     )
-    started, completed = _job_times(job)
-    if outcome == "failed":
+    if installer_job.job_outcome(job) == "failed":
         raise InstallerJobFailedError(
             f"bootstrap-installer {request.step.value} Job {name} failed for {request.cluster}. "
             f"Last lines of its log:\n{tail or '(no log could be read)'}"
         )
+    started_at, completed_at = _job_times(job)
     return InstallerStepResult(
-        step=request.step, job_name=name, started_at=started, completed_at=completed, log_tail=tail
+        step=request.step, job_name=name, started_at=started_at, completed_at=completed_at, log_tail=tail
     )
 
 
@@ -136,6 +175,43 @@ async def _cluster_credentials(cluster: str) -> tuple[spoke_api.Credentials, lis
         )
     creds = spoke_api.Credentials(data[installer_job.KUBECONFIG_KEY], cluster)
     return creds, installer_job.expected_ips(data.get(installer_job.NODES_KEY))
+
+
+async def _read_cluster_version(creds: spoke_api.Credentials, cluster: str) -> dict | None:
+    """ClusterVersion, asked for _API_TRIES times before the last failure is raised."""
+    for attempt in range(1, _API_TRIES + 1):
+        try:
+            return await spoke_api.call(creds, cluster, "a read of ClusterVersion", spoke_api.read_cluster_version)
+        except UpiClusterApiError:
+            if attempt == _API_TRIES:
+                raise
+        await asyncio.sleep(_API_RETRY_SECONDS)
+    return None
+
+
+@activity.defn
+async def find_installed_upi_cluster(request: InstalledClusterRequest) -> InstalledCluster:
+    cluster = request.cluster
+    await _refuse_while_another_run_works(cluster, request.run_token)
+    secret_name = installer_job.kubeconfig_secret_name(cluster)
+    if not installer_job.marked_installed(await hub_api.read_secret_object(_settings.namespace, secret_name)):
+        return InstalledCluster(installed=False, detail=f"no Secret {secret_name} says an install Job finished")
+    try:
+        creds, expected = await _cluster_credentials(cluster)
+        if await _read_cluster_version(creds, cluster) is None:
+            raise UpiClusterApiError(f"{cluster}'s API has no ClusterVersion")
+    except (UpiClusterAccessError, UpiClusterApiError) as err:
+        # No proof (down, destroyed, or another cluster at its address): the prepare
+        # Job's own look at terraform's state decides.
+        return InstalledCluster(installed=False, detail=f"an install Job finished, but {err}")
+    outside = installer_job.outside_segment(expected, request.segment)
+    if outside:
+        raise InstallerConfigRejectedError(
+            f"{cluster} is already installed, with nodes at {', '.join(outside)}, outside this run's segment "
+            f"{request.segment}: it was built with another kind or site than this request's"
+        )
+    activity.logger.info("%s is already installed (%s): both Jobs are skipped", cluster, creds.server)
+    return InstalledCluster(installed=True, detail=f"its install Job finished and {creds.server} answers")
 
 
 @activity.defn
@@ -152,7 +228,7 @@ async def await_upi_cluster_ready(request: ClusterReadyRequest) -> UpiClusterSta
             csrs = await spoke_api.call(creds, cluster, "a list of CSRs", spoke_api.list_csrs) or []
             for csr in cluster_ready.to_approve(csrs):
                 await spoke_api.call(creds, cluster, "a CSR approval", lambda api, c=csr: spoke_api.approve_csr(
-                    api, c, "UpiProvisioningApprove", "approved by create-upi-cluster for a new node"))
+                    api, c, "UpiClusterApprove", "approved by create-upi-cluster for a new node"))
                 approved.append(csr["metadata"]["name"])
                 activity.logger.info("approved CSR %s (%s)", csr["metadata"]["name"], csr["spec"].get("username"))
             nodes = [cluster_ready.node_view(n) for n in
@@ -171,7 +247,8 @@ async def await_upi_cluster_ready(request: ClusterReadyRequest) -> UpiClusterSta
             raise UpiClusterNotReadyError(
                 f"{cluster} did not serve within {request.timeout_seconds // 60} min: {last[:600]}. "
                 "Look at it with `oc get nodes,co,csr` (its admin kubeconfig is in Secret "
-                f"{installer_job.kubeconfig_secret_name(cluster)})"
+                f"{installer_job.kubeconfig_secret_name(cluster)}). Once its API answers, running it again "
+                "installs nothing and resumes at this check"
             )
         activity.heartbeat(started_at.isoformat(), approved[-200:])
         await asyncio.sleep(_READY_POLL_SECONDS)

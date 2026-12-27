@@ -1102,8 +1102,9 @@ request and the wait for a person to merge it. See the
 POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_name=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:00:17.0-ata-1
 ```
 
-Query parameters, no body (optional: `hostname`, `bond_mode`, `join_timeout_minutes`,
-`requested_by`); `root_device` is required, with no default.
+Query parameters, no body (optional: `bond_mode`, `join_timeout_minutes`, `requested_by`);
+`root_device` is required, with no default. The Node is named after the server. A failed run
+can be sent again: it takes over the lock the first one left.
 
 The cluster's node VLAN, the named server from server-scan (locked), two link-UP NICs
 on distinct ports for bond0 (add-server-to-mce's policy), an `oc adm node-image create`

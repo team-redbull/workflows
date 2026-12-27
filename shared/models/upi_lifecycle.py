@@ -266,9 +266,9 @@ class AddServerToUpiInput(BaseModel):
     """One server into one UPI cluster as a Node. Decoded from history: new fields default to None.
 
     `cluster` is the UPI cluster's name — the suffix of the per-cluster queue its
-    upi-server worker polls. `hostname` defaults to the server's name lowercased
-    and becomes the Node's name. `node_labels` are set on the Node once it is
-    Ready (its role comes from the worker ignition: `node-role.kubernetes.io/worker`).
+    upi-server worker polls. The Node's name is the server's, lowercased.
+    `hostname` and `node_labels` are not on the API since 2026-12-27: only a run
+    started before carries them.
     """
 
     cluster: str = Field(min_length=1)
@@ -312,7 +312,6 @@ class UpiNodeState(BaseModel):
 
     exists: bool
     ready: bool = False
-    macs: list[str] = Field(default_factory=list)
 
 
 class NodeIsoRequest(BaseModel):
@@ -364,9 +363,7 @@ class NodeJoined(BaseModel):
 class FinishUpiNodeRequest(BaseModel):
     """After the join: the Node's labels, the ISO removed."""
 
-    server: AcquiredServer
     hostname: str = Field(min_length=1)
-    iso_file_name: str = Field(min_length=1)
     node_labels: dict[str, str] = Field(default_factory=dict)
 
 
@@ -550,6 +547,7 @@ class AddServerToUpiProgress(BaseModel):
     bond_macs: list[str] = Field(default_factory=list)
     iso_url: str | None = None
     waited_seconds: int | None = None
+    requested_by: str | None = None
     # "redfish" (the BMC's virtual media) or "ucs-kvm" (the KVM's virtual DVD),
     # and the boot-from-iso child that does it.
     boot_media: str | None = None
@@ -557,14 +555,18 @@ class AddServerToUpiProgress(BaseModel):
 
 
 class AddServerToUpiResult(BaseModel):
+    """`already_joined`: its Node was Ready before anything was allocated, so nothing
+    about the server itself was read (`server_id`, `bmc_vendor`, `bond_macs`)."""
+
     cluster: str
     server_name: str
-    server_id: str
+    server_id: str | None = None
     hostname: str
     vlan_id: int
     segment: str
-    bond_macs: list[str]
-    bmc_vendor: str
+    bond_macs: list[str] = Field(default_factory=list)
+    bmc_vendor: str | None = None
+    requested_by: str | None = None
     iso_url: str | None = None
     node: UpiNode
     already_joined: bool = False

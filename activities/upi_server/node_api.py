@@ -10,8 +10,9 @@ and nothing else —
   * the serving CSR: requested BY `system:node:<hostname>`.
 A pending CSR of any other host or user is never approved here.
 
-CLASSIFICATION: 403 -> UpiNodeAccessError (permanent: the chart's role); anything
-else — 5xx, 401, a timeout — UpiNodeApiError (retried). 404 on a read is None.
+CLASSIFICATION: 403 (the chart's role), 400 and 422 (a request the API will never
+take, like a bad label value) -> UpiNodeAccessError, permanent; anything else —
+5xx, 401, a timeout — UpiNodeApiError (retried). 404 on a read is None.
 """
 
 from __future__ import annotations
@@ -62,8 +63,9 @@ async def _call(what: str, fn: Callable[[], T], *, absent: bool = False) -> T | 
         except k8s_client.ApiException as exc:
             if exc.status == 404 and absent:
                 return None
-            if exc.status == 403:
-                raise UpiNodeAccessError(f"the cluster refused the worker {what} (403): {_detail(exc)}") from None
+            if exc.status in (400, 403, 422):
+                raise UpiNodeAccessError(
+                    f"the cluster refused the worker {what} ({exc.status}): {_detail(exc)}") from None
             raise UpiNodeApiError(f"the cluster answered {exc.status} to {what}: {_detail(exc)}") from None
         except urllib3.exceptions.HTTPError as exc:
             raise UpiNodeApiError(f"the cluster's API could not be reached for {what}: {type(exc).__name__}") from None

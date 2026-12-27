@@ -30,7 +30,7 @@ from shared.consts import (
     UPI_PROVISIONING_ACTIVITY_QUEUE,
     upi_server_activity_queue,
 )
-from shared.exceptions import InstallerJobFailedError, IsoNotReadError, NodeJoinTimeoutError
+from shared.exceptions import InstallerJobFailedError, IsoNotReadError, NodeJoinTimeoutError, ServerReservedError
 from shared.models.cluster_lifecycle import MergeRequestRef, MergeRequestRequest, MergeRequestState
 from shared.models.segment_lifecycle import (
     ClusterAllocationLookup,
@@ -247,7 +247,8 @@ def _server(vendor: str = "DELL") -> AcquiredServer:
     )
 
 
-def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, join_error: Exception | None = None,
+def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, node_ready: bool = False,
+               lock_error: Exception | None = None, join_error: Exception | None = None,
                session_error: Exception | None = None):
     booted = asyncio.Event()  # the join waits for the boot, as a real Node does
     @activity.defn
@@ -269,11 +270,13 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", dhcp: bool | None = True, j
 
     @activity.defn
     async def extend_upi_server_lock(request: UpiServerLockRequest) -> None:
+        if lock_error is not None:
+            raise lock_error
         calls.setdefault("extend", []).append(request.ttl_seconds)
 
     @activity.defn
     async def inspect_upi_node(request: UpiNodeInspectRequest) -> UpiNodeState:
-        return UpiNodeState(exists=False)
+        return UpiNodeState(exists=node_ready, ready=node_ready)
 
     @activity.defn
     async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
@@ -365,7 +368,9 @@ async def test_a_server_joins_with_a_bond_on_the_clusters_vlan():
     assert calls["lookup"] == ["MCE"]
     assert calls["iso"] == [("ocp-r760-tlv-abc", 105, ["aa:00:00:00:00:01", "aa:00:00:00:00:02"])]
     assert calls["boot"] == ["http://isos/ocp-r760-tlv-abc.iso"]
-    assert calls["finish"] == [{"node-role.kubernetes.io/storage": ""}] and calls["extend"] == [86_400]
+    assert calls["finish"] == [{"node-role.kubernetes.io/storage": ""}]
+    # The lock again right before the boot (the join timeout and an hour), then for a day.
+    assert calls["extend"] == [(90 + 60) * 60, 86_400]
     assert "release" not in calls
     assert result.node.ready and result.csrs_approved == ["csr-a", "csr-b"] and not result.already_joined
     # The boot is the boot-from-iso child's: Redfish for a Dell, ejected once
@@ -392,7 +397,34 @@ async def test_a_ucs_server_boots_over_its_kvm_and_the_iso_is_unmapped_once_its_
     assert result.node.ready and result.boot_media == "ucs-kvm"
     assert result.boot_from_iso == "boot-from-iso-ocp-r760-tlv-abc"
     assert result.boot.media == "ucs-kvm" and result.boot.ended == "released" and result.boot.bytes_read == 1000
-    assert "release" not in calls and calls["extend"] == [86_400]
+    assert "release" not in calls and calls["extend"] == [(90 + 60) * 60, 86_400]
+
+
+async def test_a_rerun_after_the_join_finds_the_node_and_allocates_nothing():
+    calls: dict = {}
+    async with _Harness(_add_mocks(calls, node_ready=True)) as client:
+        result = await _add(client)
+    assert result.already_joined and result.node.ready and result.hostname == "ocp-r760-tlv-abc"
+    assert "allocate" not in calls and "iso" not in calls and "boot" not in calls
+    assert len(calls["finish"]) == 1  # the ISO an interrupted run left
+
+
+async def test_a_server_another_run_took_meanwhile_is_not_booted():
+    calls: dict = {}
+    async with _Harness(_add_mocks(calls, lock_error=ServerReservedError("held by run b"))) as client:
+        with pytest.raises(WorkflowFailureError) as exc_info:
+            await _add(client)
+    assert _error(exc_info.value).type == "ServerReservedError"
+    assert "iso" in calls and "boot" not in calls
+
+
+async def test_a_standalone_server_is_given_back_before_an_iso_is_built():
+    calls: dict = {}
+    async with _Harness(_add_mocks(calls, vendor="STANDALONE")) as client:
+        with pytest.raises(WorkflowFailureError) as exc_info:
+            await _add(client)
+    assert _error(exc_info.value).type == "UnknownBmcVendorError"
+    assert calls["release"] == ["srv_1"] and "iso" not in calls
 
 
 async def test_a_boot_that_fails_before_the_join_fails_the_run():

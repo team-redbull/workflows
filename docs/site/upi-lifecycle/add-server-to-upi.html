@@ -71,10 +71,10 @@
         <div class="marker">2</div>
         <div class="card">
           <div class="card-title">
-            <h3>allocate_upi_server</h3>
-            <span class="phase">phase <b>allocating-server</b></span>
+            <h3>inspect_upi_node</h3>
+            <span class="phase">phase <b>checking-cluster</b></span>
           </div>
-          <p>server-scan's <code>POST /servers/available</code> for the <b>named</b> server: locked for the run (holder <code>add-server-to-upi</code>, 4 h), live-checked, its BMC and <code>interfaces[]</code> returned.</p>
+          <p>The server's Node (its name, lowercased) already Ready: the server is in (a re-run) — straight to finishing, <code>already_joined</code> in the result. Asked before the allocation, because server-scan refuses a server a cluster holds.</p>
         </div>
       </div>
 
@@ -82,10 +82,10 @@
         <div class="marker">3</div>
         <div class="card">
           <div class="card-title">
-            <h3>select_bond_members (pure)</h3>
-            <span class="phase">phase <b>selecting-bond</b></span>
+            <h3>allocate_upi_server</h3>
+            <span class="phase">phase <b>allocating-server</b></span>
           </div>
-          <p>add-server-to-mce's policy, reused: two link-UP NICs on <b>two distinct physical ports</b> (never two NPAR partitions of one wire), <code>nic1</code> the first. An unknown BMC vendor is <code>UnknownBmcVendorError</code>, no bond <code>NoBondableInterfacesError</code> — each gives the lock back first. Every known vendor boots (step 6): <b>Redfish virtual media</b> (DELL, HP, INTERSIGHT), or, for a <b>UCS-managed Cisco server</b> (CISCO, driven over IPMI: no Redfish), its <b>KVM virtual DVD</b>.</p>
+          <p>server-scan's <code>POST /servers/available</code> for the <b>named</b> server: locked for the run (holder <code>add-server-to-upi</code>, 4 h), live-checked, its BMC and <code>interfaces[]</code> returned. A lock an earlier run of the same server and cluster left is taken over.</p>
         </div>
       </div>
 
@@ -93,10 +93,10 @@
         <div class="marker">4</div>
         <div class="card">
           <div class="card-title">
-            <h3>inspect_upi_node</h3>
-            <span class="phase">phase <b>checking-cluster</b></span>
+            <h3>select_bond_members (pure)</h3>
+            <span class="phase">phase <b>selecting-bond</b></span>
           </div>
-          <p>A Node of that hostname already Ready: the server is in (a re-run) — straight to finishing.</p>
+          <p>add-server-to-mce's policy, reused: two link-UP NICs on <b>two distinct physical ports</b> (never two NPAR partitions of one wire), <code>nic1</code> the first. A BMC vendor that cannot boot an ISO (unknown, or a <code>STANDALONE</code> machine) is <code>UnknownBmcVendorError</code>, no bond <code>NoBondableInterfacesError</code> — each gives the lock back first. The others boot (step 6): <b>Redfish virtual media</b> (DELL, HP, INTERSIGHT), or, for a <b>UCS-managed Cisco server</b> (CISCO, driven over IPMI: no Redfish), its <b>KVM virtual DVD</b>.</p>
         </div>
       </div>
 
@@ -119,6 +119,8 @@
             <h3>boot-from-iso (child)</h3>
             <span class="phase">phase <b>booting</b></span>
           </div>
+          <p>First the server-scan lock again, for the join timeout and an hour: the boot wipes the server, so it must still be
+          this run&rsquo;s, and stay so until the Node is Ready. <code>ServerReservedError</code> when another run took it meanwhile.</p>
           <p>The boot is ONE step, <a href="/upi-lifecycle/boot-from-iso.html">boot-from-iso</a>, a <b>child</b> (id
           <code>boot-from-iso-&lt;server name&gt;</code>) given the server, this cluster and the ISO
           (<code>ISO_BASE_URL/&lt;hostname&gt;.iso</code>, served by the worker&rsquo;s nginx sidecar). The server&rsquo;s BMC picks the path:</p>
@@ -160,10 +162,10 @@
         <div class="marker">8</div>
         <div class="card">
           <div class="card-title">
-            <h3>finish_upi_node · extend_upi_server_lock</h3>
+            <h3>extend_upi_server_lock · finish_upi_node</h3>
             <span class="phase">phase <b>finishing</b></span>
           </div>
-          <p>The Node's labels read back (none are set: the API takes none since 2026-12-27; a run started before sets its <code>node_labels</code>) and the ISO deleted (best effort, noted): the media is already out, by the child; server-scan's lock extended to a day so the server is not drawn again before server-scan sees it in the cluster.</p>
+          <p>server-scan's lock extended to a day, so the server is not drawn again before server-scan sees it in the cluster; then the ISO deleted (best effort, noted): the media is already out, by the child.</p>
         </div>
       </div>
 
@@ -177,15 +179,15 @@
 required   cluster                the UPI cluster, as create-upi-cluster was given it
            server_name            the server in server-scan; lowercased, also the Node's name
            root_device            the install disk, a /dev/ path (no default)
-optional   hostname               the Node's name instead of the server's
-           bond_mode              802.3ad (default) | active-backup
+optional   bond_mode              802.3ad (default) | active-backup
            join_timeout_minutes   90
            requested_by
 → 202 {"workflow_id": "add-server-to-upi-ocp4-prod-mce-tlv-a_ocp-r760-tlv-abc1234", "run_id": "…"}</code></pre>
 <p>Query parameters, no body, like provision-cluster: Swagger shows one input per parameter, and an optional one left
 empty is not sent. <code>root_device</code> has no default: <code>/dev/sdX</code> names can change between boots and
 between vendors (a server with a boot RAID card, a data RAID and virtual-media drives), so the caller names the disk; a
-<code>/dev/disk/by-path/...</code> link is stable. Node labels are not a parameter (2026-12-27).</p>
+<code>/dev/disk/by-path/...</code> link is stable. Node labels and a hostname are not parameters (2026-12-27): the Node is named after its server, so a
+Ready Node of that name is the server.</p>
 <p>One server a run; several servers are several requests (their runs go in parallel). The cluster's
 <code>upi-server-worker</code> must be deployed in it (<code>deploy/charts/upi-server-worker</code>), or the run waits,
 visible as a pending activity.</p>
@@ -200,7 +202,8 @@ visible as a pending activity.</p>
 <li><code>BootFromIsoFailedError</code> (the child&rsquo;s own error in the message, e.g. <code>RedfishAuthError</code>, <code>IsoNotReadError</code>), <code>BootFromIsoBusyError</code> — the boot.</li>
 <li><code>NodeImageBuildError</code> — oc's stderr in the message; or no <code>root_device</code> (only a run started before it was required).</li>
 <li><code>NodeJoinTimeoutError</code> — the Node's last state and the CSRs approved; look at the server's console.</li>
-<li>After the allocation, a failure LEAVES the lock to its 4 h TTL and undoes nothing (half-done work may still name the machine).</li>
+<li><code>UpiNodeAccessError</code> — the cluster refused the worker's request for good (400, 403, 422).</li>
+<li>After the allocation, a failure LEAVES the lock to its TTL and undoes nothing (half-done work may still name the machine). Run it again: the same server and cluster take that lock over, reuse the ISO already built and boot again; a Node that became Ready meanwhile ends the run at once.</li>
 </ul>
   </section>
 

@@ -52,9 +52,10 @@ async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServ
 
     The server comes back locked (holder `add-server-to-upi` + the workflow id,
     `mce_cluster` = the UPI cluster) and live-checked, with its BMC endpoint and
-    interfaces. NOT idempotent — server-scan ties a lock to its request — but a
-    retry after a lost answer meets the run's own lock and is refused, which is
-    why the workflow calls it once. Raises ServerNotAvailableError,
+    interfaces. server-scan refuses a locked server to its own holder too, so a
+    refusal is checked against the server's record: a live lock of this same
+    workflow id (an earlier run of the server that failed, a lost answer) is
+    extended and the server taken over. Raises ServerNotAvailableError,
     ServerScanAuthError, AmbiguousServerNameError, ServerScanRequestInvalidError
     — deterministic; any other failure is the retryable ServerScanError.
     """
@@ -65,7 +66,9 @@ async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServ
 async def extend_upi_server_lock(request: UpiServerLockRequest) -> None:
     """Extend the run's server-scan lock (same holder + workflow id = an extension).
 
-    Called once the Node is Ready, for a day, so the server is not drawn again
+    Called right before the boot, for the join timeout and an hour — the ISO
+    wipes the server, so the lock must be this run's then and until the Node is
+    Ready — and once it is Ready, for a day, so the server is not drawn again
     before server-scan's collectors see it in the cluster. Idempotent. Raises
     ServerReservedError (another holder's lock) and ServerScanAuthError —
     deterministic; anything else is retryable.
@@ -83,7 +86,7 @@ async def release_upi_server(request: UpiServerLockRequest) -> None:
 @activity.defn
 async def inspect_upi_node(request: UpiNodeInspectRequest) -> UpiNodeState:
     """The Node of that name in this cluster, if any: exists, Ready. Observe-only.
-    Raises UpiNodeAccessError (403) — deterministic; an outage is retryable."""
+    Raises UpiNodeAccessError (400, 403, 422) — deterministic; an outage is retryable."""
     ...
 
 

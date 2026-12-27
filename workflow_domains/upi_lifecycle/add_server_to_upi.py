@@ -14,19 +14,24 @@ Shape of the run:
                            queue: the VLAN for `bond0.<vlan>`. A segment that says
                            `dhcp: false` is refused — the node takes its address by
                            DHCP. Nothing is allocated before this.
-  2. allocating-server   — server-scan's `POST /servers/available` for the NAMED
+  2. checking-cluster    — the server's Node (its name, lowercased) already Ready:
+                           the server is in (a re-run), straight to finishing.
+                           Before the allocation: server-scan refuses a server a
+                           cluster holds.
+  3. allocating-server   — server-scan's `POST /servers/available` for the NAMED
                            server: locked for the run (TTL _LOCK_TTL), live-checked.
-  3. selecting-bond      — select_bond_members (add-server-to-mce's policy, reused):
+                           An earlier run's lock of the same workflow id is taken over.
+  4. selecting-bond      — select_bond_members (add-server-to-mce's policy, reused):
                            two link-UP NICs on two distinct physical ports, nic1
-                           the boot MAC. A server whose BMC vendor is unknown is
-                           refused and its lock given back. How it will boot is
-                           decided here: Redfish virtual media (DELL, HP,
-                           INTERSIGHT), or — a UCS-managed CISCO server, which
-                           has no Redfish — its KVM virtual DVD (step 6).
-  4. checking-cluster    — a Node of that hostname already Ready: the server is in
-                           (a re-run), straight to finishing.
+                           the boot MAC. A server whose BMC vendor cannot boot an
+                           ISO (_ISO_BOOT_VENDORS) is refused and its lock given
+                           back. How it will boot is decided here: Redfish virtual
+                           media (DELL, HP, INTERSIGHT), or — a UCS-managed CISCO
+                           server, which has no Redfish — its KVM virtual DVD (step 6).
   5. building-iso        — the host's nodes-config.yaml and its ISO, by the worker.
-  6. booting             — boot-from-iso, a CHILD (id `boot-from-iso-<server>`): the
+  6. booting             — first the lock again, for the join timeout and an hour:
+                           the boot wipes the server, so it must still be this
+                           run's. Then boot-from-iso, a CHILD (id `boot-from-iso-<server>`): the
                            step that boots the server from the ISO, whatever its
                            BMC — Redfish virtual media with a one-time boot, or
                            a UCS server's KVM virtual DVD and a hard power
@@ -39,9 +44,9 @@ Shape of the run:
      releasing-iso       — the child is told the Node is Ready (its `release`
                            signal): it ejects the ISO (Redfish) or unmaps it
                            (UCS), and the run waits for it.
-  8. finishing           — the Node's labels, the ISO deleted; server-scan's lock
-                           extended for a day, so the server is not drawn again
-                           before server-scan sees it in the cluster.
+  8. finishing           — server-scan's lock extended for a day, so the server is
+                           not drawn again before server-scan sees it in the
+                           cluster; the ISO deleted.
   9. completed.
 
 THE UCS REBOOT. A UCS server's KVM vDVD comes before its disk in the boot order
@@ -52,23 +57,26 @@ boots the disk (the installer's UEFI boot entry) or the ISO again (a loop until
 the join times out) is the first thing to see in the lab.
 
 On a failure after the allocation the lock is LEFT to its TTL (half-done work may
-still name the machine — add-server-to-mce's rule), and nothing is undone: a re-run
-of the same server meets its own lock as the workflow id's and resumes. A cancel
-undoes nothing either.
+still name the machine — add-server-to-mce's rule), and nothing is undone. A re-run of
+the same server takes that lock over and starts from the ISO (the one already built
+is reused) and the boot. A cancel undoes nothing either.
+
+2026-12-27 changed the order of these steps without `workflow.patched`: no run may be
+in flight when it is deployed.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ApplicationError, ChildWorkflowError, WorkflowAlreadyStartedError
+from temporalio.exceptions import ApplicationError, ChildWorkflowError, FailureError, WorkflowAlreadyStartedError
 from temporalio.workflow import ChildWorkflowHandle, ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
-    from shared.bmc_address import BMC_VENDORS
     from shared.consts import (
         BOOT_FROM_ISO_WORKFLOW_QUEUE,
         SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
@@ -127,8 +135,10 @@ with workflow.unsafe.imports_passed_through():
     from workflow_domains.server_lifecycle.bond_selection import describe_candidate, select_bond_members
     from workflow_domains.upi_lifecycle.boot_from_iso import BootFromIsoWorkflow, media_for
 
-# server-scan's install lock while the server boots and installs; a day once it joined.
+# server-scan's install lock: up to the boot; from the boot, the join timeout and
+# this margin; a day once it joined.
 _LOCK_TTL = timedelta(hours=4)
+_LOCK_JOIN_MARGIN = timedelta(hours=1)
 _LOCK_HOLD_AFTER_JOIN = timedelta(hours=24)
 # A short call to the cluster, server-scan or a BMC.
 _SHORT_TIMEOUT = timedelta(minutes=3)
@@ -137,6 +147,10 @@ _ALLOCATE_TIMEOUT = timedelta(minutes=30)
 _HEARTBEAT = timedelta(minutes=2)
 _BUILD_TIMEOUT = timedelta(minutes=40)
 _SEGMENT_TIMEOUT = timedelta(seconds=90)
+# The BMC vendors boot-from-iso can boot: Redfish, or a UCS-managed CISCO's KVM.
+# Not STANDALONE (server-scan's name for a machine no manager owns): it has no
+# service profile, so the KVM path cannot find it.
+_ISO_BOOT_VENDORS = frozenset({"DELL", "HP", "INTERSIGHT", "CISCO"})
 # The node segment, in this order: an MCE's, then a standalone UPI cluster's.
 _NODE_SEGMENT_TYPES = (SegmentType.MCE, SegmentType.UPI)
 
@@ -195,6 +209,7 @@ class AddServerToUpiWorkflow:
             iso_url=self._iso_url,
             boot_media=self._boot_media,
             boot_from_iso=self._boot_from_iso,
+            requested_by=request.requested_by if request else None,
         )
 
     @workflow.run
@@ -212,7 +227,23 @@ class AddServerToUpiWorkflow:
         segment = await self._node_segment(cluster)
         self._vlan_id = segment.vlan_id
 
-        # Step 2 — the server, locked for this run.
+        # Step 2 — already in? (a re-run after the join)
+        self._phase = "checking-cluster"
+        node_state = await workflow.execute_activity(
+            inspect_upi_node, UpiNodeInspectRequest(hostname=hostname),
+            task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
+        )
+        if node_state.exists and node_state.ready:
+            finished = await self._finish(request, hostname, queue)
+            self._phase = "completed"
+            workflow.logger.info("%s is already a Ready Node of %s", hostname, cluster)
+            return AddServerToUpiResult(
+                cluster=cluster, server_name=request.server_name, hostname=hostname, vlan_id=segment.vlan_id,
+                segment=segment.segment, node=UpiNode(name=hostname, ready=True), already_joined=True,
+                finished=finished, requested_by=request.requested_by,
+            )
+
+        # Step 3 — the server, locked for this run.
         self._phase = "allocating-server"
         server: AcquiredServer = await workflow.execute_activity(
             allocate_upi_server,
@@ -223,14 +254,15 @@ class AddServerToUpiWorkflow:
             retry_policy=_RETRY_POLICY,
         )
 
-        # Step 3 — two NICs on two ports, and a BMC with virtual media.
+        # Step 4 — two NICs on two ports, and a BMC that can boot an ISO.
         self._phase = "selecting-bond"
         vendor = (server.bmc_vendor or "").upper()
-        if vendor not in BMC_VENDORS:
+        if vendor not in _ISO_BOOT_VENDORS:
             await self._give_back(server, cluster, workflow_id, queue)
             raise ApplicationError(
-                f"server-scan reports BMC vendor {server.bmc_vendor!r} for {server.name}: no driver to boot it "
-                "with. Its server-scan lock was given back; nothing was written",
+                f"server-scan reports BMC vendor {server.bmc_vendor!r} for {server.name}: this workflow boots an ISO "
+                f"on {', '.join(sorted(_ISO_BOOT_VENDORS))} only. Its server-scan lock was given back; nothing was "
+                "written",
                 type=UnknownBmcVendorError.__name__,
             )
         # How it will boot (boot-from-iso decides the same way): Redfish virtual
@@ -246,71 +278,49 @@ class AddServerToUpiWorkflow:
             )
         self._bond_macs = [m.mac for m in members]
 
-        # Step 4 — already in? (a re-run after the join)
-        self._phase = "checking-cluster"
-        node_state = await workflow.execute_activity(
-            inspect_upi_node, UpiNodeInspectRequest(hostname=hostname),
-            task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
+        # Step 5 — the ISO.
+        self._phase = "building-iso"
+        iso: NodeIso = await workflow.execute_activity(
+            build_node_iso,
+            NodeIsoRequest(hostname=hostname, root_device=request.root_device, members=members,
+                           bond_mode=request.bond_mode, vlan_id=segment.vlan_id),
+            task_queue=queue,
+            start_to_close_timeout=_BUILD_TIMEOUT,
+            heartbeat_timeout=_HEARTBEAT,
+            retry_policy=_RETRY_POLICY,
         )
-        iso: NodeIso | None = None
-        joined: NodeJoined | None = None
-        session: ChildWorkflowHandle | None = None
-        if not (node_state.exists and node_state.ready):
-            # Step 5 — the ISO.
-            self._phase = "building-iso"
-            iso = await workflow.execute_activity(
-                build_node_iso,
-                NodeIsoRequest(hostname=hostname, root_device=request.root_device, members=members,
-                               bond_mode=request.bond_mode, vlan_id=segment.vlan_id),
-                task_queue=queue,
-                start_to_close_timeout=_BUILD_TIMEOUT,
-                heartbeat_timeout=_HEARTBEAT,
-                retry_policy=_RETRY_POLICY,
-            )
-            self._iso_url = iso.url
+        self._iso_url = iso.url
 
-            # Step 6 — the boot, a child: Redfish or the UCS KVM, its choice.
-            self._phase = "booting"
-            session = await self._start_boot(cluster, server, iso.url, request.join_timeout_minutes, workflow_id)
+        # Step 6 — the lock, still ours and until after the join; then the boot, a
+        # child: Redfish or the UCS KVM, its choice.
+        self._phase = "booting"
+        join_timeout = timedelta(minutes=request.join_timeout_minutes)
+        await self._extend_lock(server, cluster, workflow_id, queue, join_timeout + _LOCK_JOIN_MARGIN)
+        session = await self._start_boot(cluster, server, iso.url, request.join_timeout_minutes, workflow_id)
 
-            # Step 7 — the join.
-            self._phase = "joining"
-            join_seconds = request.join_timeout_minutes * 60
-            join = workflow.start_activity(
-                await_node_joined, NodeJoinRequest(hostname=hostname, timeout_seconds=join_seconds),
-                task_queue=queue,
-                start_to_close_timeout=timedelta(seconds=join_seconds + 600),
-                heartbeat_timeout=_HEARTBEAT,
-                retry_policy=_RETRY_POLICY,
-            )
-            await self._join_or_boot_failure(join, session)
-            joined = await join
+        # Step 7 — the join.
+        self._phase = "joining"
+        join = workflow.start_activity(
+            await_node_joined,
+            NodeJoinRequest(hostname=hostname, timeout_seconds=int(join_timeout.total_seconds())),
+            task_queue=queue,
+            start_to_close_timeout=join_timeout + timedelta(minutes=10),
+            heartbeat_timeout=_HEARTBEAT,
+            retry_policy=_RETRY_POLICY,
+        )
+        await self._join_or_boot_failure(join, session)
+        joined: NodeJoined = await join
 
         # Step 7b — the ISO out once the Node is Ready.
-        boot: BootFromIsoResult | None = None
-        boot_note: str | None = None
-        if session is not None:
-            self._phase = "releasing-iso"
-            boot, boot_note = await self._release_iso(session, hostname, cluster)
+        self._phase = "releasing-iso"
+        boot, boot_note = await self._release_iso(session, hostname, cluster)
 
-        # Step 8 — labels, media, ISO, and the lock held until server-scan sees the node.
+        # Step 8 — the lock held until server-scan sees the node, then the ISO deleted.
         self._phase = "finishing"
-        finished: FinishedUpiNode = await workflow.execute_activity(
-            finish_upi_node,
-            FinishUpiNodeRequest(server=server, hostname=hostname,
-                                 iso_file_name=iso.file_name if iso else f"{hostname}.iso",
-                                 node_labels=request.node_labels),
-            task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
-        )
-        await workflow.execute_activity(
-            extend_upi_server_lock,
-            UpiServerLockRequest(server=server, cluster=cluster, workflow_id=workflow_id,
-                                 ttl_seconds=int(_LOCK_HOLD_AFTER_JOIN.total_seconds())),
-            task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
-        )
+        await self._extend_lock(server, cluster, workflow_id, queue, _LOCK_HOLD_AFTER_JOIN)
+        finished = await self._finish(request, hostname, queue)
 
         self._phase = "completed"
-        node = joined.node if joined else UpiNode(name=hostname, ready=True)
         workflow.logger.info("%s joined %s as Node %s (vlan %d)", server.name, cluster, hostname, segment.vlan_id)
         return AddServerToUpiResult(
             cluster=cluster,
@@ -321,15 +331,32 @@ class AddServerToUpiWorkflow:
             segment=segment.segment,
             bond_macs=list(self._bond_macs),
             bmc_vendor=vendor,
-            iso_url=iso.url if iso else None,
-            node=node,
-            already_joined=joined is None,
-            csrs_approved=list(joined.csrs_approved) if joined else [],
+            iso_url=iso.url,
+            node=joined.node,
+            csrs_approved=list(joined.csrs_approved),
             finished=finished,
             boot_media=self._boot_media,
             boot_from_iso=self._boot_from_iso,
             boot=boot,
             boot_note=boot_note,
+            requested_by=request.requested_by,
+        )
+
+    async def _finish(self, request: AddServerToUpiInput, hostname: str, queue: str) -> FinishedUpiNode:
+        self._phase = "finishing"
+        return await workflow.execute_activity(
+            finish_upi_node, FinishUpiNodeRequest(hostname=hostname, node_labels=request.node_labels),
+            task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
+        )
+
+    async def _extend_lock(self, server: AcquiredServer, cluster: str, workflow_id: str, queue: str,
+                           ttl: timedelta) -> None:
+        """This run's server-scan lock for `ttl` from now; ServerReservedError when another run holds it."""
+        await workflow.execute_activity(
+            extend_upi_server_lock,
+            UpiServerLockRequest(server=server, cluster=cluster, workflow_id=workflow_id,
+                                 ttl_seconds=int(ttl.total_seconds())),
+            task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
         )
 
     async def _start_boot(self, cluster: str, server: AcquiredServer, iso_url: str, join_minutes: int,
@@ -381,7 +408,10 @@ class AddServerToUpiWorkflow:
                            cluster: str) -> tuple[BootFromIsoResult | None, str | None]:
         """Tell the child the Node is Ready and wait for the eject; a failure now is only a note."""
         if not session.done():
-            await session.signal(BootFromIsoWorkflow.release, f"Node {hostname} is Ready in {cluster}")
+            # A child that closed on its own in the same moment cannot be signalled;
+            # how it ended, the await below says.
+            with contextlib.suppress(FailureError):
+                await session.signal(BootFromIsoWorkflow.release, f"Node {hostname} is Ready in {cluster}")
         try:
             return await session, None
         except ChildWorkflowError as err:

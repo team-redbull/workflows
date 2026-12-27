@@ -2135,6 +2135,14 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   CSRs are approved (the bootstrapper's client CSR with CN `system:node:<hostname>`, the serving CSR
   BY that node). After the join, server-scan's lock is extended a day; on a failure it is left to
   its TTL and nothing is undone. Not built yet: a pool draw, a remove path.
+  From the review of 2026-12-27 (the operator: fix them): the cluster check comes BEFORE the
+  allocation and `allocate_upi_server` takes over its own workflow id's lock, so a failed run can be
+  run again (server-scan hides a locked server from its holder too); the lock is re-taken right
+  before the boot, for the join timeout and an hour; STANDALONE is refused with the lock given back;
+  the Node is ALWAYS named after its server (`hostname` left the API: the ISO, the CSRs and the
+  "already in" check are keyed on that name). ACCEPTED as they are, do not "fix" them unasked: the
+  CSR check reads the requester and the subject CN only, the worker's token is mounted in its
+  sidecars too, and a failed run's ISO stays downloadable.
 - **GitLab is the ONLY git provider the services know. Do not re-add a second one.** This repo's
   own source and CI live on GitHub; the air-gapped production is GitLab, with SUBGROUPS (which
   GitHub has not). provision-cluster's limb first carried both — `DAY1_GIT_PROVIDER` gitlab|github,

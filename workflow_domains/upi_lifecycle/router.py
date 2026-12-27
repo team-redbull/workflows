@@ -97,33 +97,33 @@ class AddServerToUpiRequest(BaseModel):
     left empty is not sent. `root_device` is required with no default: `/dev/sdX`
     can name another disk on another boot or vendor, so the caller names the
     disk. Node labels are not taken (a query string has no map, and the operator
-    does not set them); the history-decoded input keeps `node_labels` for runs
-    started before.
+    does not set them), nor a hostname: the Node is named after its server, so
+    two servers can never be asked in under one name and a Ready Node of that
+    name IS the server. The history-decoded input keeps both for runs started
+    before.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     cluster: str = Field(min_length=1, description="The UPI cluster, exactly as create-upi-cluster was given it: "
                          "its upi-server worker polls `upi-server-activity-<cluster>`.", examples=["ocp4-prod-mce-tlv-a"])
-    server_name: str = Field(min_length=1, max_length=253, description="The server's name in server-scan. "
-                             "Lowercased, it is also the Node's name (unless `hostname` is given).",
+    server_name: str = Field(min_length=1, max_length=63, description="The server's name in server-scan. "
+                             "Lowercased, it is also the Node's name.",
                              examples=["ocp-r760-tlv-abc1234"])
     root_device: str = Field(min_length=1, description="The install disk, a `/dev/` path (nodes-config "
                              "`rootDeviceHints.deviceName`). Required, no default: `/dev/sdX` names can change "
                              "between boots; a `/dev/disk/by-path/...` link is stable.", examples=["/dev/disk/by-path/pci-0000:00:17.0-ata-1"])
-    hostname: str | None = Field(default=None, description="Optional: the Node's name. Empty = the server's "
-                                 "name, lowercased.")
     bond_mode: Literal["802.3ad", "active-backup"] = Field(default="802.3ad", description="bond0's mode; the "
                                                            "switch ports are configured for 802.3ad.")
     join_timeout_minutes: int = Field(default=90, ge=10, le=480, description="How long the run waits for the "
                                       "Node to be Ready after the boot.")
-    requested_by: str | None = Field(default=None, max_length=128, description="Optional: who asked, kept in "
-                                     "the run's input.")
+    requested_by: str | None = Field(default=None, max_length=128, description="Optional: who asked, shown in "
+                                     "the run's progress and result.")
 
-    @field_validator("hostname", "requested_by", mode="before")
+    @field_validator("requested_by", mode="before")
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
-        """`?hostname=` (an empty query value) means not given."""
+        """`?requested_by=` (an empty query value) means not given."""
         return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("cluster")
@@ -131,12 +131,12 @@ class AddServerToUpiRequest(BaseModel):
     def _cluster(cls, value: str) -> str:
         return upi_cluster_name(value.strip())
 
-    @field_validator("hostname")
+    @field_validator("server_name")
     @classmethod
-    def _hostname(cls, value: str | None) -> str | None:
-        if value is not None and not _DNS_LABEL.fullmatch(value.lower()):
-            raise ValueError(f"hostname {value!r} must be a DNS label (it is the Node's name)")
-        return value.lower() if value else value
+    def _server_name(cls, value: str) -> str:
+        if not _DNS_LABEL.fullmatch(value.lower()):
+            raise ValueError(f"server_name {value!r} must be a DNS label: lowercased, it is the Node's name")
+        return value
 
     @field_validator("root_device")
     @classmethod
@@ -144,12 +144,6 @@ class AddServerToUpiRequest(BaseModel):
         if not re.fullmatch(r"/dev/[A-Za-z0-9/_.:-]+", value):
             raise ValueError(f"root_device {value!r} must be a /dev/ path")
         return value
-
-    @model_validator(mode="after")
-    def _server_name_as_hostname(self) -> AddServerToUpiRequest:
-        if self.hostname is None and not _DNS_LABEL.fullmatch(self.server_name.lower()):
-            raise ValueError(f"server_name {self.server_name!r} is not a DNS label; send `hostname` for the Node")
-        return self
 
     def run_input(self) -> AddServerToUpiInput:
         return AddServerToUpiInput(**self.model_dump())

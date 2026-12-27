@@ -37,7 +37,13 @@ from activities.server_lifecycle import server_scan
 from activities.upi_server import node_api, node_image, nodes_config, redfish_media
 from activities.upi_server.ucs_kvm import iso_prep, kvm_session
 from activities.upi_server.ucs_kvm.boot_watch import BootWatchRules
-from shared.exceptions import BmcCredentialsMissingError, NodeImageBuildError, NodeJoinTimeoutError, UpiNodeApiError
+from shared.exceptions import (
+    BmcCredentialsMissingError,
+    NodeImageBuildError,
+    NodeJoinTimeoutError,
+    ServerNotAvailableError,
+    UpiNodeApiError,
+)
 from shared.models.server_lifecycle import (
     AcquiredServer,
     AllocateServerRequest,
@@ -124,19 +130,58 @@ def _node_view(node: dict, hostname: str) -> UpiNode:
                    roles=node_api.node_roles(node))
 
 
-@activity.defn
-async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServer:
-    server = await server_scan.allocate_available_server(
+async def _reserve(server: AcquiredServer, *, cluster: str, workflow_id: str, ttl_seconds: int) -> None:
+    """Take or extend the lock: the same holder and workflow id is an extension."""
+    await server_scan.reserve_server(
         _settings.server_scan_url,
         _settings.server_scan_api_token,
-        AllocateServerRequest(
-            name=request.server_name,
-            holder=LOCK_HOLDER,
-            workflow_id=request.workflow_id,
-            mce_cluster=request.cluster,
-            ttl_seconds=request.ttl_seconds,
-        ),
+        ReserveServerRequest(server_id=server.id, server_name=server.name, holder=LOCK_HOLDER,
+                             workflow_id=workflow_id, mce_cluster=cluster, ttl_seconds=ttl_seconds),
     )
+
+
+async def _own_locked_server(request: AllocateUpiServerRequest) -> AcquiredServer | None:
+    """The named server when what hides it is this workflow id's OWN lock, extended; else None.
+
+    server-scan hides a locked server from its own holder too: an earlier run of
+    the same server that failed, or an allocation whose answer was lost, would
+    refuse the re-run until the lock's TTL (add-server-to-mce's
+    _named_server_refused recovers the same way). A cluster's claim, two
+    contested claims or maintenance stay a refusal. No second live check: the
+    allocation that took this lock made one.
+    """
+    record = await server_scan.install_candidate_by_name(
+        _settings.server_scan_url, _settings.server_scan_api_token, request.server_name)
+    lock, claim = record.lock, record.membership
+    if record.server is None or not lock.live or (lock.holder, lock.workflow_id) != (LOCK_HOLDER, request.workflow_id):
+        return None
+    if claim.lifecycle_state not in (None, "AVAILABLE") or claim.contested_with or claim.maintenance:
+        return None
+    await _reserve(record.server, cluster=request.cluster, workflow_id=request.workflow_id,
+                   ttl_seconds=request.ttl_seconds)
+    return record.server
+
+
+@activity.defn
+async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServer:
+    try:
+        server = await server_scan.allocate_available_server(
+            _settings.server_scan_url,
+            _settings.server_scan_api_token,
+            AllocateServerRequest(
+                name=request.server_name,
+                holder=LOCK_HOLDER,
+                workflow_id=request.workflow_id,
+                mce_cluster=request.cluster,
+                ttl_seconds=request.ttl_seconds,
+            ),
+        )
+    except ServerNotAvailableError:
+        own = await _own_locked_server(request)
+        if own is None:
+            raise
+        activity.logger.info("%s was already locked by %s: taken over", own.name, request.workflow_id)
+        return own
     activity.logger.info("allocated %s (%s, BMC %s %s) for %s", server.name, server.id, server.bmc_vendor,
                          server.bmc.host, request.cluster)
     return server
@@ -144,14 +189,8 @@ async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServ
 
 @activity.defn
 async def extend_upi_server_lock(request: UpiServerLockRequest) -> None:
-    await server_scan.reserve_server(
-        _settings.server_scan_url,
-        _settings.server_scan_api_token,
-        ReserveServerRequest(
-            server_id=request.server.id, server_name=request.server.name, holder=LOCK_HOLDER,
-            workflow_id=request.workflow_id, mce_cluster=request.cluster, ttl_seconds=request.ttl_seconds,
-        ),
-    )
+    await _reserve(request.server, cluster=request.cluster, workflow_id=request.workflow_id,
+                   ttl_seconds=request.ttl_seconds)
     activity.logger.info("extended the lock on %s for %d s", request.server.name, request.ttl_seconds)
 
 
@@ -160,7 +199,8 @@ async def release_upi_server(request: UpiServerLockRequest) -> None:
     await server_scan.release_server(
         _settings.server_scan_url,
         _settings.server_scan_api_token,
-        ReleaseServerRequest(server_id=request.server.id, holder=LOCK_HOLDER, workflow_id=request.workflow_id),
+        ReleaseServerRequest(server_id=request.server.id, server_name=request.server.name, holder=LOCK_HOLDER,
+                             workflow_id=request.workflow_id),
     )
     activity.logger.info("released the lock on %s", request.server.name)
 

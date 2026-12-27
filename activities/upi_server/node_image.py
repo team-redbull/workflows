@@ -71,22 +71,27 @@ async def build(
             *command, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, env=env
         )
         stderr_task = asyncio.create_task(process.stderr.read() if process.stderr else asyncio.sleep(0, b""))
-        waited = 0
-        while True:
-            try:
-                await asyncio.wait_for(asyncio.shield(process.wait()), timeout=HEARTBEAT_EVERY_SECONDS)
-                break
-            except TimeoutError:
-                waited += HEARTBEAT_EVERY_SECONDS
-                heartbeat()
-                if waited >= BUILD_TIMEOUT_SECONDS:
-                    process.kill()
-                    await process.wait()
-                    stderr_task.cancel()
-                    raise UpiNodeApiError(
-                        f"oc adm node-image create for {hostname} ran over {BUILD_TIMEOUT_SECONDS // 60} min; "
-                        "killed, retried from the start"
-                    ) from None
+        try:
+            waited = 0
+            while True:
+                try:
+                    await asyncio.wait_for(asyncio.shield(process.wait()), timeout=HEARTBEAT_EVERY_SECONDS)
+                    break
+                except TimeoutError:
+                    waited += HEARTBEAT_EVERY_SECONDS
+                    heartbeat()
+                    if waited >= BUILD_TIMEOUT_SECONDS:
+                        raise UpiNodeApiError(
+                            f"oc adm node-image create for {hostname} ran over {BUILD_TIMEOUT_SECONDS // 60} min; "
+                            "killed, retried from the start"
+                        ) from None
+        finally:
+            # A timeout or a cancel (the run's, or a lost heartbeat) must not leave
+            # `oc` building beside its retry, in a folder that is being deleted.
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+                stderr_task.cancel()
         stderr = (await stderr_task or b"").decode("utf-8", "replace")
         if process.returncode != 0:
             raise NodeImageBuildError(

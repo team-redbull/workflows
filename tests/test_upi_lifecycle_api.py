@@ -54,16 +54,18 @@ def test_the_required_parameters_start_a_run_with_the_defaults(client, fake):
 
 
 def test_an_empty_optional_parameter_is_not_given(client, fake):
-    response = client.post(PATH, params={**PARAMS, "hostname": "", "bond_mode": "active-backup"})
+    response = client.post(PATH, params={**PARAMS, "requested_by": "", "bond_mode": "active-backup"})
 
     assert response.status_code == 202, response.text
-    assert (fake.args[0].input.hostname, fake.args[0].input.bond_mode) == (None, "active-backup")
+    assert (fake.args[0].input.requested_by, fake.args[0].input.bond_mode) == (None, "active-backup")
 
 
 @pytest.mark.parametrize("params", [
     {k: v for k, v in PARAMS.items() if k != "root_device"},   # no default install disk
     {**PARAMS, "root_device": "sda"},                          # not a /dev/ path
     {**PARAMS, "node_labels": "a=b"},                          # not a parameter
+    {**PARAMS, "hostname": "worker-1"},                        # nor this: the Node is named after its server
+    {**PARAMS, "server_name": "ocp_r760"},                     # so the server's name must be one a Node can have
     {**PARAMS, "bond_mode": "balance-rr"},
 ])
 def test_the_edge_refuses(client, fake, params):
@@ -76,7 +78,7 @@ def test_swagger_shows_one_query_parameter_per_field_and_no_body(client):
 
     assert "requestBody" not in operation
     params = {p["name"]: p for p in operation["parameters"]}
-    assert set(params) == {"cluster", "server_name", "root_device", "hostname", "bond_mode",
+    assert set(params) == {"cluster", "server_name", "root_device", "bond_mode",
                            "join_timeout_minutes", "requested_by"}
     assert {name for name, p in params.items() if p["required"]} == {"cluster", "server_name", "root_device"}
     assert all(p["in"] == "query" and p.get("description") for p in params.values())

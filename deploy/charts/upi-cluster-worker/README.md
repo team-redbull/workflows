@@ -1,9 +1,9 @@
-# upi-provisioning-worker
+# upi-cluster-worker
 
 The upi-lifecycle domain's HUB limb: ONE release, on the hub, in the workflows
 namespace. It serves `create-upi-cluster` (docs/site/upi-lifecycle/create-upi-cluster.html).
-Vendor it into redbull-platform as `gitops/charts/upi-provisioning-worker/` with its
-`gitops/services/upi-provisioning-worker/app.yaml` to deploy it (CLAUDE.md §1).
+Vendor it into redbull-platform as `gitops/charts/upi-cluster-worker/` with its
+`gitops/services/upi-cluster-worker/app.yaml` to deploy it (CLAUDE.md §1).
 
 Before it: the Secret `installer.secretName` (`pull-secret.json`, `ssh.pub`,
 `vsphere-password` and, only if the mirror registry or vCenter has a private CA,

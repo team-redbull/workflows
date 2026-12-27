@@ -1,5 +1,5 @@
 apiVersion: v2
-name: upi-provisioning-worker
+name: upi-cluster-worker
 description: >-
   The upi-lifecycle domain's HUB activity worker ("limb"), one release on the hub.
   It runs team-redbull/bootstrap-installer as Kubernetes Jobs for create-upi-cluster

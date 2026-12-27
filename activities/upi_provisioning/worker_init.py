@@ -1,4 +1,4 @@
-"""UPI-provisioning activity worker — the `upi-provisioning-worker` deployment (ONE, on the hub).
+"""UPI-provisioning activity worker — the `upi-cluster-worker` deployment (ONE, on the hub).
 
 Runs bootstrap-installer as Jobs in its own namespace, reads each installed
 cluster's admin kubeconfig from the Secret its prepare Job stored, and writes

@@ -1,4 +1,4 @@
-"""The HUB's own Kubernetes API — every call the upi-provisioning worker makes to it.
+"""The HUB's own Kubernetes API — every call the upi-cluster-worker makes to it.
 
 The worker runs on the hub as its own ServiceAccount (in-cluster config; a
 kubeconfig for a developer). Plain parameters, no settings, no Temporal (CLAUDE.md

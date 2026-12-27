@@ -4,7 +4,7 @@ The ENTRY POINT for a new UPI cluster (CLAUDE.md §4). An MCE is one KIND of UPI
 cluster (`kind: mce`, the default), and the only kind with a GitOps step: it is
 added to day1's list of MCEs. Designed with the operator 2026-11-27: the team's
 bootstrap-installer stays the ONE install implementation, run as Kubernetes Jobs
-on the hub by the upi-provisioning limb; the operator's runbook ("Creation MCE
+on the hub by the upi-cluster-worker; the operator's runbook ("Creation MCE
 4.20") is what it automates.
 
 Shape of the run:

@@ -1,4 +1,4 @@
-"""UPI-provisioning activities — the hub limb of the upi-lifecycle domain (`upi-provisioning-worker`). Thin.
+"""UPI-provisioning activities — the hub limb of the upi-lifecycle domain (`upi-cluster-worker`). Thin.
 
 Settings, `activity.logger`, and calls into installer_job.py (the Jobs, pure),
 hub_api.py (the hub's API), spoke_api.py (the installed cluster's API, as its
@@ -228,7 +228,7 @@ async def await_upi_cluster_ready(request: ClusterReadyRequest) -> UpiClusterSta
             csrs = await spoke_api.call(creds, cluster, "a list of CSRs", spoke_api.list_csrs) or []
             for csr in cluster_ready.to_approve(csrs):
                 await spoke_api.call(creds, cluster, "a CSR approval", lambda api, c=csr: spoke_api.approve_csr(
-                    api, c, "UpiProvisioningApprove", "approved by create-upi-cluster for a new node"))
+                    api, c, "UpiClusterApprove", "approved by create-upi-cluster for a new node"))
                 approved.append(csr["metadata"]["name"])
                 activity.logger.info("approved CSR %s (%s)", csr["metadata"]["name"], csr["spec"].get("username"))
             nodes = [cluster_ready.node_view(n) for n in

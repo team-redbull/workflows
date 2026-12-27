@@ -1,7 +1,7 @@
 """UPI-provisioning activity signatures — the HUB limb of the upi-lifecycle domain.
 
 Implemented in activities/upi_provisioning/activities.py, registered on
-UPI_PROVISIONING_ACTIVITY_QUEUE by the `upi-provisioning-worker` on the hub. The
+UPI_PROVISIONING_ACTIVITY_QUEUE by the `upi-cluster-worker` on the hub. The
 worker acts as its own ServiceAccount on the hub: it runs bootstrap-installer as
 Jobs in its namespace, reads the installed cluster's admin kubeconfig from the
 Secret the prepare Job stored, and writes Argo CD's cluster Secret.

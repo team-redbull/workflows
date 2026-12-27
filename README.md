@@ -144,7 +144,7 @@ The prod charts are vendored into the Argo CD repo, not this one:
 | `redbull-platform/gitops/charts/cluster-upgrade-worker/`, `.../upgrade-agent-worker/` | cluster-upgrade's per-MCE limbs, copied from `deploy/charts/` here by CI (`sync-upgrade-charts`) on every `main` push that changes them — no `gitops/services/` entry yet |
 | `redbull-platform/gitops/charts/vm-lifecycle-worker/` | the `vm-lifecycle-worker` limb (create-vm, delete-vm) — one release INSIDE each KV cluster, no Secret; copied from `deploy/charts/vm-lifecycle-worker/` here by the same CI job. No `gitops/services/` entry: each KV cluster gets it through day2. (Until 2026-11-20 this was a hub chart reaching each cluster through two HTTP agents) |
 | `redbull-platform/gitops/charts/upgrade-gitops-worker/` | cluster-upgrade's hub limb (its only copy) — no `gitops/services/` entry yet |
-| `deploy/charts/upi-provisioning-worker/` | upi-lifecycle's HUB limb (create-upi-cluster): runs bootstrap-installer as Jobs, keeps each cluster's work volume and admin kubeconfig Secret, writes Argo CD's cluster Secret. To vendor into redbull-platform with its `gitops/services/` entry |
+| `deploy/charts/upi-cluster-worker/` | upi-lifecycle's HUB limb (create-upi-cluster): runs bootstrap-installer as Jobs, keeps each cluster's work volume and admin kubeconfig Secret, writes Argo CD's cluster Secret. To vendor into redbull-platform with its `gitops/services/` entry |
 | `deploy/charts/upi-server-worker/` | upi-lifecycle's limb INSIDE each UPI cluster (add-server-to-upi): node-image ISOs served by an nginx sidecar, Redfish virtual media, CSRs, Nodes. One release per UPI cluster |
 
 Every image built on `main` is tagged `vX.Y.Z` by the shared build workflow, which writes the
@@ -1403,10 +1403,10 @@ would hide which segments actually got a workflow.
 | `SERVER_SCAN_URL`/`_API_TOKEN` | as above | the provisioning worker reads it too (a viewer token) |
 | `KV_CLUSTER` | `vm-lifecycle-config` (in each KV cluster) | the KV cluster this worker runs in: EXACTLY its day1 file name (`ocp4-<lifecycle>-kv-<site>-<zone>-<id>`), never abbreviated — it names the queue; the site and the zone are read from it |
 | `VM_STORAGE_CLASS_NAME` | `vm-lifecycle-config` | the root disk's storage class; must bind Immediately and allow RWX + Filesystem |
-| `INSTALLER_IMAGE` | `upi-provisioning-config` | bootstrap-installer's image (`main`, vSphere) the create-upi-cluster Jobs run |
-| `NAMESPACE` | downward API (upi-provisioning-worker) | where the Jobs, work volumes and kubeconfig Secrets live |
-| `INSTALLER_SECRET_NAME`, `INSTALLER_SITES_CONFIGMAP`, `INSTALLER_SERVICE_ACCOUNT` | `upi-provisioning-config` | the Jobs' install Secret (pull secret, SSH key, vSphere password, optional trust bundle), site profiles and identity |
-| `VM_NETWORK_TEMPLATE`, `ARGOCD_NAMESPACE`, `WORK_VOLUME_SIZE`, `WORK_STORAGE_CLASS`, `INSTALLER_ACTIVE_DEADLINE_SECONDS`, `INSTALLER_CSR_TIMEOUT_MINUTES` | `upi-provisioning-config` | the port group from the segment, Argo CD's namespace, the work volume, the Jobs' bounds |
+| `INSTALLER_IMAGE` | `upi-cluster-config` | bootstrap-installer's image (`main`, vSphere) the create-upi-cluster Jobs run |
+| `NAMESPACE` | downward API (upi-cluster-worker) | where the Jobs, work volumes and kubeconfig Secrets live |
+| `INSTALLER_SECRET_NAME`, `INSTALLER_SITES_CONFIGMAP`, `INSTALLER_SERVICE_ACCOUNT` | `upi-cluster-config` | the Jobs' install Secret (pull secret, SSH key, vSphere password, optional trust bundle), site profiles and identity |
+| `VM_NETWORK_TEMPLATE`, `ARGOCD_NAMESPACE`, `WORK_VOLUME_SIZE`, `WORK_STORAGE_CLASS`, `INSTALLER_ACTIVE_DEADLINE_SECONDS`, `INSTALLER_CSR_TIMEOUT_MINUTES` | `upi-cluster-config` | the port group from the segment, Argo CD's namespace, the work volume, the Jobs' bounds |
 | `UPI_CLUSTER` | `upi-server-config` (in each UPI cluster) | the cluster this worker runs in, EXACTLY as create-upi-cluster was given it — it names the queue |
 | `ISO_BASE_URL`, `ISO_DIR` | `upi-server-config` | where the BMCs fetch the node ISOs (the chart's Route), and where the worker writes them |
 | `NODE_IMAGE_REGISTRY_CONFIG`, `NODE_IMAGE_INSECURE` | `upi-server-config` | `oc adm node-image create`'s registry auth and `--insecure` |

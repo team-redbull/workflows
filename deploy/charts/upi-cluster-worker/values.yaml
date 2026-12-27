@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/team-redbull/upi-provisioning-worker
+  repository: ghcr.io/team-redbull/upi-cluster-worker
   tag: ""            # defaults to the chart's appVersion
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -12,11 +12,11 @@ installer:
   # REQUIRED: bootstrap-installer's image (`main`, vSphere), built with
   # bin/openshift-install-4.20 and bin/oc (its Dockerfile says how).
   image: ""
-  serviceAccount: upi-provisioning-installer
+  serviceAccount: upi-cluster-installer
   # An EXISTING Secret (nothing secret in Git) with: pull-secret.json (it must
   # include the registry nodes are later added from — the runbook's Artifactory),
   # ssh.pub, vsphere-password, and only for a private CA additional-trust-bundle.pem.
-  secretName: upi-provisioning-install
+  secretName: upi-cluster-install
   # bootstrap-installer site profiles, one per site, rendered into the ConfigMap
   # the Jobs mount as config/sites/. Each is config/sites/<site>.yaml's content:
   # vcenter, vcenter_user, vcenter_password_env: VSPHERE_PASSWORD, datacenter,

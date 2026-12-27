@@ -1,1 +1,1 @@
-"""The upi-provisioning limb: bootstrap-installer Jobs on the hub (upi-lifecycle domain)."""
+"""The upi-cluster-worker: bootstrap-installer Jobs on the hub (upi-lifecycle domain)."""

@@ -46,12 +46,17 @@ def _affected(*paths: str) -> list[str]:
 # --- the images, and their names ----------------------------------------------------------
 
 
+def _folder(limb: str) -> str:
+    """activities/<folder>/ of a limb's image; upi-cluster-worker kept its old folder (2026-12-27)."""
+    return {"upi-cluster-worker": "upi_provisioning"}.get(limb, limb.removesuffix("-worker").replace("-", "_"))
+
+
 def test_every_image_of_the_repo_is_found():
     assert sorted(BY_NAME) == sorted([BRAIN, DOCS, *LIMBS])
     assert len(LIMBS) == len(list((REPO_ROOT / "activities").glob("*/Dockerfile"))) == 10
     assert BY_NAME[BRAIN].entrypoints == ("workflow_domains.main_worker_init", "workflow_domains.api")
     for limb in LIMBS:
-        folder = limb.removesuffix("-worker").replace("-", "_")
+        folder = _folder(limb)
         assert BY_NAME[limb].entrypoints == (f"activities.{folder}.worker_init",)
         assert BY_NAME[limb].copied_files == (f"activities/{folder}/requirements.txt",)
         assert set(BY_NAME[limb].copied_dirs) == {"shared/", "activities/"}
@@ -320,7 +325,7 @@ _ALSO_LOADED_BY = {"cluster-upgrade-worker": ["server-lifecycle-worker"]}
 
 @pytest.mark.parametrize("limb", LIMBS)
 def test_a_workers_own_files_build_that_worker_only(limb):
-    folder = limb.removesuffix("-worker").replace("-", "_")
+    folder = _folder(limb)
     assert _affected(f"shared/settings/{folder}.py") == sorted([limb, *_ALSO_LOADED_BY.get(limb, [])])
     assert _affected(f"activities/{folder}/Dockerfile") == [limb]
     assert _affected(f"activities/{folder}/requirements.txt") == [limb]
@@ -352,7 +357,7 @@ def test_a_workers_own_files_build_that_worker_only(limb):
     # upi-lifecycle's models carry its MergeRequestRef (the MCE folder's merge request), and
     # every upi-lifecycle limb loads them.
     ("shared/models/cluster_lifecycle.py", ["cluster-lifecycle-worker",
-                                            "upi-provisioning-worker", "upi-server-worker",
+                                            "upi-cluster-worker", "upi-server-worker",
                                             "workflows-orchestrator"]),
     # an interface is the BRAIN's stub: the limb registers its implementation by
     # name and never imports it (tests/test_contract.py keeps the two equal)

@@ -1,4 +1,4 @@
-"""The upi-provisioning limb's Jobs: the script run by a real `sh`, the activities over a fake hub API.
+"""The upi-cluster-worker's Jobs: the script run by a real `sh`, the activities over a fake hub API.
 
 The script runs in a temp dir standing in for the Job's pod: /work, /cluster, /app and
 /tmp are folders of it, `bootstrap.py` leaves what bootstrap-installer leaves (its log,
@@ -202,7 +202,7 @@ class _Hub:
                  metadata={"labels": {installer_job.CLUSTER_LABEL: CLUSTER}, "creationTimestamp": created})
 
     def install_secret(self, *keys: str) -> None:
-        self.put("secrets", "upi-provisioning-install", data={k: base64.b64encode(b"x").decode() for k in keys})
+        self.put("secrets", "upi-cluster-install", data={k: base64.b64encode(b"x").decode() for k in keys})
 
 
 def _handler(hub: _Hub) -> type[BaseHTTPRequestHandler]:
@@ -240,7 +240,7 @@ def _handler(hub: _Hub) -> type[BaseHTTPRequestHandler]:
 @pytest.fixture
 def hub(monkeypatch):
     fake = _Hub()
-    fake.put("configmaps", "upi-provisioning-sites", data={"tlv.yaml": "site_name: tlv"})
+    fake.put("configmaps", "upi-cluster-sites", data={"tlv.yaml": "site_name: tlv"})
     fake.install_secret("pull-secret.json", "ssh.pub", "vsphere-password")
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(fake))
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()

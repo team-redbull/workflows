@@ -88,7 +88,7 @@ KUBECONFIG_KEY = "kubeconfig"
 NODES_KEY = "nodes.yaml"
 
 APP_LABEL = "app.kubernetes.io/managed-by"
-APP_VALUE = "upi-provisioning-worker"
+APP_VALUE = "upi-cluster-worker"
 CLUSTER_LABEL = "redbull.io/upi-cluster"
 STEP_LABEL = "redbull.io/installer-step"
 # On the kubeconfig Secret: "false" from the prepare Job, "true" once an install Job finished.
@@ -161,7 +161,7 @@ def cluster_yaml(request: InstallerStepRequest, *, vm_network: str) -> str:
         "terraform_dir": f"{WORK_MOUNT}/{request.cluster}/vsphere",
     })
     header = (
-        f"# Written by the upi-provisioning worker for create-upi-cluster ({request.cluster}).\n"
+        f"# Written by the upi-cluster-worker for create-upi-cluster ({request.cluster}).\n"
         "# Layers: config/defaults.yaml -> config/sites/<site>.yaml -> this file.\n"
     )
     return header + yaml.safe_dump(document, sort_keys=True, default_flow_style=False)

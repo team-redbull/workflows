@@ -61,7 +61,7 @@ app.include_router(vm_lifecycle_router)
 # the cluster-lifecycle limb until it is deployed, then on a person's merge.
 app.include_router(cluster_lifecycle_router)
 # create-upi-cluster and add-server-to-upi: a run's activities wait, visible as
-# pending, on the upi-provisioning limb (hub) and each cluster's upi-server worker.
+# pending, on the upi-cluster-worker (hub) and each cluster's upi-server worker.
 app.include_router(upi_lifecycle_router)
 app.include_router(runs_router)
 # The temporary cluster-upgrade page, on the routes above.

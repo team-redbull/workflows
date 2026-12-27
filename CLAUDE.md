@@ -231,19 +231,26 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   no git token and no git binary back — and release-pflex-segment's two (2026-12-10, §4):
   `inspect_csi_removal` (the `block` sig) and `remove_nncp_folders` (the `redbull` sig). Which
   sig each reaches is a constant (`shared/day2_paths.py`), never a request field.
-- **upi-lifecycle has TWO limbs: `upi-provisioning` on the hub and `upi-server` INSIDE each UPI
+- **upi-lifecycle has TWO limbs: `upi-cluster-worker` on the hub and `upi-server-worker` INSIDE each UPI
   cluster** (2026-11-27, with the operator). The domain builds and grows the layer UNDER the
   hosted clusters: OpenShift UPI `platform: none` clusters on vSphere, an MCE being one KIND.
   `create-upi-cluster` (queue `create-upi-cluster-workflow`, id `create-upi-cluster-<cluster>`)
   runs on the HUB limb (`activities/upi_provisioning/`, queue `upi-provisioning-activity`, chart
-  `deploy/charts/upi-provisioning-worker/`): bootstrap-installer as Jobs in its namespace, each
+  `deploy/charts/upi-cluster-worker/`): bootstrap-installer as Jobs in its namespace, each
   cluster's admin kubeconfig in a hub Secret, Argo CD's cluster Secret. `add-server-to-upi`
   (queue `add-server-to-upi-workflow`, id `add-server-to-upi-<cluster>_<server>`) runs on the
   worker INSIDE the target cluster (`activities/upi_server/`,
   `upi_server_activity_queue(<cluster>)`, chart `deploy/charts/upi-server-worker/`) — the per-MCE
   server-lifecycle pattern: its own ServiceAccount, BMC credentials and server-scan token, nothing
   on the hub holding a credential for the cluster. The MCE's day1 folder is the cluster-lifecycle
-  limb's (`publish_mce_folder`: it holds the day1 token), the segments allocate-segment's (children).
+  limb's (`check_mce_folder`, `publish_mce_folder`): it is the one hub limb with git and
+  `redbull-git-token`, and it stays there (the operator, 2026-12-27: no second limb gets them for two
+  activities). The segments are allocate-segment's (children).
+  **The hub limb's image, chart and Kubernetes names were `upi-provisioning-worker` until 2026-12-27**
+  (the operator: the pair now says what each builds, a cluster or a server in it). Its code folder
+  `activities/upi_provisioning/`, its `shared/` modules and its queue `upi-provisioning-activity` keep
+  the old name ON PURPOSE: a renamed path or an edit to `shared/consts.py` rebuilds every image
+  (`RENAMED_LIMB_IMAGES` in `scripts/image_changes.py` maps the folder to the image).
   add-server-to-upi's boot step, the child `boot-from-iso` (queue `boot-from-iso-workflow`, id
   `boot-from-iso-<server>`, no route), boots a server by Redfish OR — a UCS-managed CISCO server —
   over its KVM, BOTH on the cluster's upi-server worker: the UCS code is the folder
@@ -3173,7 +3180,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   the operator's request 2026-11-02): on every `main` push that changes them, the whole chart,
   keeping the image tag and chart version the build jobs wrote there, rendered, committed and
   pushed before the image jobs run. Edit them HERE only; a hand edit there is overwritten. Since
-  2026-12-27 the sync also copies upi-server-worker (per UPI cluster) and upi-provisioning-worker
+  2026-12-27 the sync also copies upi-server-worker (per UPI cluster) and upi-cluster-worker
   (a hub limb with no redbull-platform chart of its own): their image builds write the tag into
   `gitops/charts/<image>/values.yaml` there like every image's, and failed on #34's merge
   because no chart was there yet. The

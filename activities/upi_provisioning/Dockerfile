@@ -1,6 +1,6 @@
 # UPI-provisioning activity worker "limb" image (the upi-lifecycle HUB limb).
 # Build from the REPO ROOT so shared/ is in context:
-#   docker build -f activities/upi_provisioning/Dockerfile -t upi-provisioning-worker:dev .
+#   docker build -f activities/upi_provisioning/Dockerfile -t upi-cluster-worker:dev .
 #
 # No installer binaries here: openshift-install, terraform and oc run in the
 # bootstrap-installer image (INSTALLER_IMAGE), as Jobs this worker creates. This

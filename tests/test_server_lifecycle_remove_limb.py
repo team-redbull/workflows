@@ -43,12 +43,13 @@ LEGACY_NMSTATE = f"nmstate-config-{BMH}"
 
 
 class _FakeCluster:
-    def __init__(self, *, bmh=True, nmstate=True, agents=(), nmstate_name=None):
+    def __init__(self, *, bmh=True, nmstate=True, agents=(), nmstate_name=None, bmc_address=None):
         self.objects: dict[tuple[str, str], dict] = {}
         if bmh:
             self.objects[("baremetalhosts", BMH)] = {
                 "spec": {"bootMACAddress": "00:25:B5:00:00:01", "online": True,
-                         "bmc": {"credentialsName": f"cisco-ucs-{BMH}"}},
+                         "bmc": {"credentialsName": f"cisco-ucs-{BMH}",
+                                 **({"address": bmc_address} if bmc_address else {})}},
                 "status": {"poweredOn": True},
             }
         if nmstate:
@@ -108,6 +109,20 @@ class TestInspect:
         assert state.bmh_found and state.nmstate_found and state.powered_on is True
         assert sorted(a.name for a in state.agents) == ["by-label", "by-mac"]
         assert state.bound_agents == []
+
+    async def test_the_bmh_bmc_address_is_reported_for_the_power_on(self, cluster):
+        address = "idrac-virtualmedia://10.11.1.229/redfish/v1/Systems/System.Embedded.1"
+        cluster(_FakeCluster(bmc_address=address))
+        state = await activities.inspect_inventory_host(REF)
+        assert state.bmc_address == address
+
+    async def test_no_bmh_or_no_address_reports_none_but_always_emits_the_key(self, cluster):
+        # The workflow keys on the key's PRESENCE (CLAUDE.md §5): a null is still sent.
+        for fake in (_FakeCluster(bmh=False), _FakeCluster()):
+            cluster(fake)
+            state = await activities.inspect_inventory_host(REF)
+            assert state.bmc_address is None
+            assert "bmc_address" in state.model_fields_set
 
     async def test_a_bound_agent_reports_its_cluster(self, cluster):
         cluster(_FakeCluster(agents=[_agent("a1", label=BMH, bound_to="hc-01")]))

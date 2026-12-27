@@ -328,6 +328,37 @@
         </div>
       </div>
 
+      <!-- 8 -->
+      <div class="step">
+        <div class="marker">8</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>power_on_server</h3>
+            <span class="phase">phase <b>powering-on</b></span>
+          </div>
+          <p>Last, once nothing of the server is left, a <b>DELL</b> host is powered <b>on</b> through its iDRAC
+          (the operator, 2026-12-27). metal3 left it off, and an iDRAC whose host stays off does not learn the
+          host&rsquo;s NICs and ports: server-scan reads it incomplete and the switch port shows down. The
+          activity takes the iDRAC from the BareMetalHost&rsquo;s own <code>spec.bmc.address</code>, read in
+          step 1 before the host was deleted (<code>idrac-virtualmedia://</code> is a DELL, and the address
+          names its host, port and system); a host with no address falls back to server-scan&rsquo;s vendor
+          and BMC by name. It reads <code>PowerState</code>, POSTs <code>ComputerSystem.Reset</code>
+          <code>{"ResetType": "On"}</code> only when it is Off, and reads it back. The run goes on once the
+          iDRAC reports On; the hardware inventory the iDRAC collects during POST (CSIOR) is its own.
+          The host boots its disk: the InfraEnv&rsquo;s ignition override wipes every disk before an install, so
+          nothing old is there, and its PXE entries were cleared in step 6.</p>
+          <div class="calls">
+            <div class="call sm"><span class="verb">GET</span><span class="path">/servers?search=&lt;name&gt; <em>&middot; server-scan, only when the host had no BMC address</em></span></div>
+            <div class="call sm"><span class="verb">POST</span><span class="path">/redfish/v1/Systems/System.Embedded.1/Actions/ComputerSystem.Reset <em>&middot; the iDRAC</em></span></div>
+          </div>
+          <p class="note"><b>Best effort.</b> Any other BMC driver, a VM&rsquo;s host, or (on the fallback) a server
+          server-scan does not know is skipped and says why in <code>power_on_detail</code>. A refused iDRAC login (never retried: iDRAC9
+          locks an address out after repeated failures), no <code>DELL_BMC_*</code> pair on the worker, or an iDRAC
+          unreachable for <b>10 minutes</b> goes into <code>power_on_failed</code> &mdash; the run still completes.
+          Runs started before this step end at the final check and report <code>powered_on: false</code>.</p>
+        </div>
+      </div>
+
       <!-- done -->
       <div class="step done">
         <div class="marker">&#10003;</div>
@@ -344,7 +375,8 @@
           and <code>vm_storage_left</code>; <code>vm_removed</code> is set on every result (false for bare metal),
           which is how a cancelled add-server-to-mce knows not to delete the VM a second time.
           <code>lock_released</code> / <code>lock_detail</code> stay <code>false</code> / <code>null</code>:
-          no lock is touched (<a href="#lock">below</a>).</p>
+          no lock is touched (<a href="#lock">below</a>). <code>powered_on</code>, <code>power_on_failed</code>
+          and <code>power_on_detail</code> report the last step (step 8).</p>
         </div>
       </div>
 
@@ -517,6 +549,8 @@
         <ul>
           <li><b>The PXE cleanup</b>: every failure goes into <code>pxe_failed</code>, and the run completes.
             A PXE VM unreachable for 10 min is given up on.</li>
+          <li><b>The power-on</b>: every failure goes into <code>power_on_failed</code>, and the run completes.
+            An iDRAC unreachable for 10 min is given up on; a refused login is not retried.</li>
         </ul>
       </div>
     </div>
@@ -648,6 +682,9 @@
     "pxe_cleared": [ "bat-yam/0025b5000001", "bat-yam/0025b5000002" ],
     "pxe_kept":    [],                            <span class="c">// MACs that chain to another MCE</span>
     "pxe_failed":  [],                            <span class="c">// why the PXE cleanup could not be done</span>
+    "powered_on":  true,                          <span class="c">// a DELL host powered on through its iDRAC</span>
+    "power_on_failed": null,                      <span class="c">// why that could not be done</span>
+    "power_on_detail": "powered on (PowerState On)",
     "lock_released": false,                       <span class="c">// no lock is touched since 2026-11-17</span>
     "lock_detail": null,
     "vm_removed": false,                          <span class="c">// always set; true once a VM's host's VM is gone</span>
@@ -699,6 +736,7 @@
           <tr><td class="k">removing-agent</td><td class="muted">The Agents, each re-checked unbound &mdash; only with Agents</td><td class="muted">seconds</td></tr>
           <tr><td class="k">removing-pxe-boot</td><td class="muted">The host&rsquo;s MACs off its own site&rsquo;s PXE VM &mdash; only with known MACs; best effort</td><td class="muted">&le; 10 min per call</td></tr>
           <tr><td class="k">verifying</td><td class="muted">Re-inspect every 10 s until nothing is left</td><td class="muted">&le; 5 min</td></tr>
+          <tr><td class="k">powering-on</td><td class="muted">A DELL host powered on through its iDRAC &mdash; best effort; other vendors and a VM&rsquo;s host skipped</td><td class="muted">&le; 10 min</td></tr>
           <tr><td class="k">releasing-server</td><td class="muted">Only on a run started 2026-10-31 &ndash; 2026-11-17: server-scan&rsquo;s lock, released when it is add-server-to-mce&rsquo;s for this MCE</td><td class="muted">seconds</td></tr>
           <tr><td class="k">completed</td><td class="muted">Nothing of the server is left on the MCE (or nothing was there)</td><td class="muted">&mdash;</td></tr>
         </tbody>

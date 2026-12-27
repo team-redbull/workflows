@@ -530,6 +530,31 @@ class PxeHostEntriesRemoval(BaseModel):
     detail: str | None = None
 
 
+class PowerOnRequest(BaseModel):
+    """remove-server-from-mce's last step: power one removed server's host on.
+
+    The BMC comes from the BareMetalHost's address, captured before the host was
+    deleted; a host with none falls back to server-scan, asked by name.
+    """
+
+    server_name: str = Field(min_length=1)
+    # The BareMetalHost's `spec.bmc.address`, read before the host was deleted. When
+    # set it IS the target (its scheme names the vendor); when None the activity
+    # asks server-scan instead.
+    bmc_address: str | None = None
+
+
+class PowerOnResult(BaseModel):
+    """What the power-on did. `skipped` says why it tried nothing (a vendor that is
+    not DELL, a server server-scan does not know); `power_state` is what the iDRAC
+    read back, and `changed` False means it was already On."""
+
+    attempted: bool = False
+    changed: bool = False
+    power_state: str | None = None
+    skipped: str | None = None
+
+
 class InfraEnvRef(BaseModel):
     """One InfraEnv on the target MCE: the one this run fills."""
 
@@ -751,6 +776,13 @@ class InventoryHostState(BaseModel):
     # `model_fields_set` (CLAUDE.md §5).
     vm_kv_cluster: str | None = None
     vm_created_by: str | None = None
+    # The BareMetalHost's `spec.bmc.address` — the URL Ironic drove the BMC by
+    # (`idrac-virtualmedia://<host>/redfish/v1/Systems/System.Embedded.1` for a Dell).
+    # remove-server-from-mce reads it BEFORE the host is deleted, to power the host
+    # back on at the end. None when there is no BareMetalHost. Always emitted by the
+    # limb; absent from a limb predating it, which the workflow tells apart by
+    # `model_fields_set` (CLAUDE.md §5).
+    bmc_address: str | None = None
 
     @property
     def bound_agents(self) -> list[AgentBinding]:
@@ -891,6 +923,14 @@ class RemoveServerFromMceResult(BaseModel):
     vm_name: str | None = None
     delete_vm_workflow_id: str | None = None
     vm_storage_left: str | None = None
+    # remove-server-from-mce's last step (`remove-server-powers-on`, 2026-12-27): a DELL
+    # host powered ON through its iDRAC so it learns its hardware and the port comes up.
+    # BEST EFFORT, like the PXE cleanup: `power_on_failed` names why it could not be
+    # done and the removal still completes. `power_on_detail` says what was found
+    # or why nothing was tried. All False/None on a run recorded before it.
+    powered_on: bool = False
+    power_on_failed: str | None = None
+    power_on_detail: str | None = None
 
 
 class PublishInfraEnvToPxeServerInput(BaseModel):

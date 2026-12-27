@@ -32,6 +32,8 @@ from shared.exceptions import (
     InventorySegmentNotFoundError,
     PxeMapAuthError,
     PxeMapError,
+    RedfishAuthError,
+    RedfishError,
     ServerScanAuthError,
 )
 from shared.models.segment_lifecycle import SegmentEntry, SegmentType
@@ -46,6 +48,8 @@ from shared.models.server_lifecycle import (
     HostDeletion,
     HostPowerRequest,
     InventoryHostState,
+    PowerOnRequest,
+    PowerOnResult,
     PxeHostEntriesRef,
     PxeHostEntriesRemoval,
     ReleaseServerRequest,
@@ -117,6 +121,8 @@ def make_mocks(
     legacy_membership: bool = False,
     release_detail: str | None = None,
     release_error: Exception | None = None,
+    power_on: PowerOnResult | None = None,
+    power_on_error: Exception | None = None,
 ):
     """`state` is what the first inspection finds; `after` what every later
     one finds (the final check) — gone by default. After the delete, metal3
@@ -143,6 +149,9 @@ def make_mocks(
             "get_inventory_segment",
             "lookup_server_membership",
             "release_server",
+            "power_on_server",
+            # What the run had done when the power-on came (a copy of `order`).
+            "before_power_on",
             "order",
         )
     }
@@ -261,8 +270,18 @@ def make_mocks(
             kept=[f"{site}/{k}: chains to ocp4-mce-other" for k in keys if k in kept],
         )
 
+    @activity.defn
+    async def power_on_server(request: PowerOnRequest) -> PowerOnResult:
+        # NOT in `order`: the tests that read order[-1] pin the final check.
+        calls["power_on_server"].append(request)
+        calls["before_power_on"].append(list(calls["order"]))
+        if power_on_error is not None:
+            raise power_on_error
+        return power_on or PowerOnResult(attempted=True, changed=True, power_state="On")
+
     return calls, {
         QUEUE: [
+            power_on_server,
             inspect_inventory_host,
             delete_host_resources,
             delete_bmc_secret,
@@ -850,3 +869,85 @@ async def test_an_uninstall_lock_under_either_name_is_left_to_it(holder):
 
     assert not result.lock_released
     assert result.lock_detail.startswith("left to uninstall-server-from-hc")
+
+
+class TestThePowerOnStep:
+    """The last step (2026-12-27): a DELL host powered on through its iDRAC, best effort."""
+
+    async def test_the_host_is_powered_on_after_everything_is_gone_and_the_result_says_so(self):
+        calls, acts = make_mocks()
+        async with _Harness(acts) as client:
+            result = await _execute(client)
+
+        assert calls["power_on_server"] == [PowerOnRequest(server_name=SERVER)]
+        # After the Agent delete, the PXE cleanup and the final check - not before.
+        assert calls["before_power_on"][0][-1] == "verify"
+        assert result.powered_on is True
+        assert result.power_on_failed is None
+        assert result.power_on_detail == "powered on (PowerState On)"
+
+    async def test_an_already_on_host_is_success_and_says_so(self):
+        _, acts = make_mocks(power_on=PowerOnResult(attempted=True, changed=False, power_state="On"))
+        async with _Harness(acts) as client:
+            result = await _execute(client)
+        assert result.powered_on is True
+        assert result.power_on_detail == "already On (PowerState On)"
+
+    async def test_a_vendor_that_is_not_dell_is_skipped_and_the_removal_completes(self):
+        why = "the BMC vendor is CISCO, only DELL is powered on"
+        _, acts = make_mocks(power_on=PowerOnResult(skipped=why))
+        async with _Harness(acts) as client:
+            result = await _execute(client)
+        assert result.found and result.powered_on is False
+        assert result.power_on_failed is None and result.power_on_detail == why
+
+    async def test_a_nothing_to_remove_run_powers_nothing_on(self):
+        calls, acts = make_mocks(state=InventoryHostState())
+        async with _Harness(acts) as client:
+            result = await _execute(client)
+        assert result.found is False and calls["power_on_server"] == []
+
+    async def test_a_refused_idrac_login_is_reported_once_and_the_removal_completes(self):
+        # Permanent: iDRAC9 locks an address out after repeated failures.
+        calls, acts = make_mocks(power_on_error=RedfishAuthError("refused the login"))
+        async with _Harness(acts) as client:
+            result = await _execute(client)
+
+        assert result.found and result.agents_removed == ["agent-1"]
+        assert result.powered_on is False
+        assert result.power_on_failed.startswith("RedfishAuthError: ")
+        assert len(calls["power_on_server"]) == 1
+
+    async def test_an_unreachable_idrac_is_retried_then_given_up_on(self):
+        calls, acts = make_mocks(power_on_error=RedfishError("connection refused"))
+        async with _Harness(acts) as client:
+            result = await _execute(client)
+
+        assert result.found and result.powered_on is False
+        assert result.power_on_failed.startswith("RedfishError: ")
+        # Transient - retried, but bounded by the step's own deadline, not forever.
+        assert len(calls["power_on_server"]) > 1
+
+    async def test_the_bmh_address_the_inspection_read_is_what_the_power_on_is_given(self):
+        address = "idrac-virtualmedia://10.11.1.229/redfish/v1/Systems/System.Embedded.1"
+        calls, acts = make_mocks(state=FULL.model_copy(update={"bmc_address": address}))
+        async with _Harness(acts) as client:
+            await _execute(client)
+        assert calls["power_on_server"] == [PowerOnRequest(server_name=SERVER, bmc_address=address)]
+
+    async def test_a_limb_that_predates_the_address_sends_none_so_server_scan_is_asked(self):
+        # `FULL` was built with no `bmc_address` key: key ABSENT, the value never read.
+        assert "bmc_address" not in FULL.model_fields_set
+        calls, acts = make_mocks()
+        async with _Harness(acts) as client:
+            await _execute(client)
+        assert calls["power_on_server"] == [PowerOnRequest(server_name=SERVER, bmc_address=None)]
+
+    async def test_a_null_address_the_limb_did_send_also_falls_back_to_server_scan(self):
+        state = FULL.model_copy(update={"bmc_address": None})
+        # model_copy(update=) records the key as set, as the limb's explicit None does.
+        assert "bmc_address" in state.model_fields_set
+        calls, acts = make_mocks(state=state)
+        async with _Harness(acts) as client:
+            await _execute(client)
+        assert calls["power_on_server"][0].bmc_address is None

@@ -53,6 +53,19 @@ Shape of the run:
                         ServerStillPresentError naming it — typically an Agent
                         re-registered by a host that had no BMH to power it
                         off through.
+  7. powering-on      — a DELL bare-metal host is powered ON through its iDRAC
+                        (the operator, 2026-12-27; gated `remove-server-powers-on`).
+                        metal3 left it off, and an iDRAC whose host stays off
+                        does not learn its NICs and ports: server-scan reads it
+                        incomplete and the switch port shows down. The host boots
+                        its disk — the InfraEnv's ignition override wipes every
+                        disk before an install, so nothing old is there — and
+                        the iDRAC collects its inventory (CSIOR) during POST.
+                        Returns once the iDRAC reports On. BEST EFFORT, like the
+                        PXE cleanup: any other vendor, a VM's host, a server
+                        server-scan does not know, or an iDRAC unreachable for
+                        10 min is reported in `power_on_detail` /
+                        `power_on_failed` — the removal still completes.
 
 Runs recorded before `remove-server-delete-without-power-off` (2026-11-24)
 replay their own steps 3-4 instead: `powering-off` — `spec.online: false`,
@@ -188,11 +201,13 @@ with workflow.unsafe.imports_passed_through():
         BmhDeletionTimeoutError,
         BmhPrerequisiteMissingError,
         BmhRequestInvalidError,
+        BmcCredentialsMissingError,
         HostPowerOffTimeoutError,
         InvalidServerNameError,
         InventorySegmentNotFoundError,
         PxeMapAuthError,
         PxeMapRequestRejectedError,
+        RedfishAuthError,
         SegmentsManagerAuthError,
         ServerScanAuthError,
         ServerScanRequestInvalidError,
@@ -208,6 +223,7 @@ with workflow.unsafe.imports_passed_through():
         get_baremetal_host,
         inspect_inventory_host,
         lookup_server_membership,
+        power_on_server,
         release_server,
         remove_host_pxe_entries,
         set_host_online,
@@ -222,6 +238,7 @@ with workflow.unsafe.imports_passed_through():
         HostDeletion,
         HostPowerRequest,
         InventoryHostState,
+        PowerOnRequest,
         PxeHostEntriesRef,
         ReleaseServerRequest,
         RemoveServerFromMceInput,
@@ -306,6 +323,28 @@ _PXE_OWN_SITE_PATCH = "remove-server-pxe-own-site"
 # to its final check. (CLAUDE.md §5's unbounded retries out-wait outages the
 # RUN depends on; nothing about this removal depends on the PXE VM.)
 _PXE_CLEANUP_DEADLINE = timedelta(minutes=10)
+
+# Gates the last step: a DELL host powered ON through its iDRAC (the operator,
+# 2026-12-27). A run recorded before it ends at the final check.
+_POWERS_ON_PATCH = "remove-server-powers-on"
+# BEST EFFORT, like the PXE cleanup: the host is already off the MCE, so an
+# iDRAC unreachable this long is reported in `power_on_failed` and the run
+# completes. Permanent, as CLASSES: the iDRAC refused the login (iDRAC9 locks an
+# address out after repeated failures), this worker holds no DELL pair, or
+# server-scan refused us / holds two machines of the name.
+_PERMANENT_POWER_ON_ERRORS: tuple[type[Exception], ...] = (
+    RedfishAuthError,
+    BmcCredentialsMissingError,
+    ServerScanAuthError,
+    AmbiguousServerNameError,
+)
+_POWER_ON_DEADLINE = timedelta(minutes=10)
+_POWER_ON_RETRY_POLICY = RetryPolicy(
+    initial_interval=timedelta(seconds=2),
+    backoff_coefficient=2.0,
+    maximum_interval=timedelta(minutes=1),
+    non_retryable_error_types=[error.__name__ for error in _PERMANENT_POWER_ON_ERRORS],
+)
 
 # Retires the power-off step and add-server-to-mce's rollback teardown here (the
 # operator, 2026-11-24): the NMStateConfig and the BMH are deleted with no
@@ -736,7 +775,20 @@ class RemoveServerFromMceWorkflow:
                 type=vm.failure_type,
             )
 
-        # Step 7, on a run recorded before it was retired only — add-server-to-mce's
+        # Step 7 — a DELL host powered on (best effort; the removal is done).
+        powered_on = False
+        power_on_failed: str | None = None
+        power_on_detail: str | None = None
+        if vm is None and workflow.patched(_POWERS_ON_PATCH):
+            self._phase = "powering-on"
+            # The BareMetalHost's own address when the inspection reported one (a limb
+            # predating the field sends no key: server-scan is asked instead).
+            bmc_address = state.bmc_address if "bmc_address" in state.model_fields_set else None
+            powered_on, power_on_failed, power_on_detail = await self._power_on(
+                request.server_name, bmc_address, activity_queue
+            )
+
+        # Step 8, on a run recorded before it was retired only — add-server-to-mce's
         # hold on the host for THIS MCE given back. A lock is its holder's now.
         lock_released = False
         lock_detail: str | None = None
@@ -764,6 +816,9 @@ class RemoveServerFromMceWorkflow:
             pxe_failed=pxe_failed,
             lock_released=lock_released,
             lock_detail=lock_detail,
+            powered_on=powered_on,
+            power_on_failed=power_on_failed,
+            power_on_detail=power_on_detail,
             **(vm.result_fields() if vm is not None else {}),
         )
 
@@ -936,6 +991,35 @@ class RemoveServerFromMceWorkflow:
         if removal.detail:
             workflow.logger.info("PXE map cleanup: %s", removal.detail)
         return list(removal.cleared), list(removal.kept), []
+
+    async def _power_on(
+        self, server_name: str, bmc_address: str | None, task_queue: str
+    ) -> tuple[bool, str | None, str | None]:
+        """(powered_on, failed, detail) for the host's iDRAC power-on.
+
+        BEST EFFORT: the removal is done by now, so an iDRAC that refuses the
+        login or cannot be reached for the whole deadline is `failed`, never a
+        failed run.
+        """
+        try:
+            outcome = await workflow.execute_activity(
+                power_on_server,
+                PowerOnRequest(server_name=server_name, bmc_address=bmc_address),
+                task_queue=task_queue,
+                start_to_close_timeout=_ACTIVITY_TIMEOUT,
+                schedule_to_start_timeout=_SCHEDULE_TO_START_TIMEOUT,
+                schedule_to_close_timeout=_POWER_ON_DEADLINE,
+                retry_policy=_POWER_ON_RETRY_POLICY,
+            )
+        except ActivityError as err:
+            reason = _cause(err)
+            workflow.logger.warning("Power-on of %s failed, it may be left off — %s", server_name, reason)
+            return False, reason, None
+        if not outcome.attempted:
+            workflow.logger.info("Power-on of %s skipped — %s", server_name, outcome.skipped)
+            return False, None, outcome.skipped
+        detail = "already On" if not outcome.changed else "powered on"
+        return True, None, f"{detail} (PowerState {outcome.power_state})"
 
     async def _call(self, activity_fn, arg, task_queue: str):
         """One cluster call on the target MCE's queue, under the domain's budget.

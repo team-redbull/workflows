@@ -75,6 +75,7 @@ from activities.server_lifecycle.activities import (
     lookup_server_membership,
     mark_agents_uninstalling,
     mark_machines_for_deletion,
+    power_on_server,
     publish_infra_env_boot,
     put_server_in_maintenance,
     read_day1_nodepools,
@@ -141,6 +142,7 @@ async def main() -> None:
             delete_bmc_secret,
             set_host_online,
             delete_agents,
+            power_on_server,
             remove_host_pxe_entries,
             # uninstall-server-from-hc (plus reserve_server and get_baremetal_host above)
             lookup_server_membership,

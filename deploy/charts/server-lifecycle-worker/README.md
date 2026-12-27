@@ -607,3 +607,16 @@ temporal task-queue describe \
 | `rbac.hostedClusters` | | The hosted-cluster ClusterRole (Machines, AgentMachines, HostedClusters, NodePools, Secrets get) and the Argo CD Role; default `true` |
 | `image.repository` / `image.tag` | | Mirror path and tag in a disconnected environment |
 | `replicaCount` | | Pods polling the same queue (load sharing + failover) |
+
+## Powering a removed DELL host on (remove-server-from-mce, 2026-12-27)
+
+remove-server-from-mce ends by powering a **DELL** host back on through its iDRAC, so
+the iDRAC learns the host's NICs and the switch port comes up (metal3 left it off).
+Unlike everything above, **this worker calls the BMC itself**:
+
+| what | needs |
+| --- | --- |
+| network | **TCP 443** from this worker's pod to each Dell iDRAC (the BareMetalHost's `spec.bmc.address`; server-scan's BMC host for a host with none). Without it the step times out after 10 min and is reported in `power_on_failed`; the removal still completes |
+| credentials | the `DELL_BMC_USERNAME` / `DELL_BMC_PASSWORD` pair the install already uses; no new key |
+| RBAC | nothing new (no Kubernetes call) |
+| other vendors | skipped; only DELL is powered on |

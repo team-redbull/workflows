@@ -48,6 +48,7 @@ from activities.server_lifecycle import (
     hosted_resources,
     machine_selection,
     pxe_map,
+    redfish_power,
     server_scan,
 )
 from activities.server_lifecycle.bmh_resources import (
@@ -165,6 +166,8 @@ from shared.models.server_lifecycle import (
     NmStateConfigReplaceRequest,
     PxeBootRegistration,
     PxeBootRequest,
+    PowerOnRequest,
+    PowerOnResult,
     PxeHostEntriesRef,
     PxeHostEntriesRemoval,
     PxeMapRef,
@@ -492,6 +495,7 @@ async def inspect_inventory_host(ref: BmhRef) -> InventoryHostState:
         macs=macs,
         vm_kv_cluster=labels.get(KV_CLUSTER_LABEL) or None,
         vm_created_by=labels.get(CREATED_BY_LABEL) or None,
+        bmc_address=(((bmh or {}).get("spec") or {}).get("bmc") or {}).get("address") or None,
     )
     activity.logger.info(
         "%s in %s: bmh=%s nmstate=%s poweredOn=%s agents=%s server-scan macs=%d vm=%s/%s",
@@ -1311,6 +1315,59 @@ async def teardown_bmh_resources(ref: BmhRef) -> TeardownResult:
 # --- uninstall-server-from-hc ---------------------------------------------------------
 
 _INFRAENV_LABEL = "infraenvs.agent-install.openshift.io"
+
+
+async def _server_scan_target(server_name: str) -> redfish_power.Target | str:
+    """The iDRAC server-scan holds for the server, or why there is none to power on.
+
+    The fallback for a host with no BareMetalHost address (a partial leftover).
+    """
+    server = await server_scan.bmc_by_name(
+        _settings.server_scan_url, _settings.server_scan_api_token, server_name
+    )
+    if server is None:
+        return "server-scan does not know the server, so its BMC is unknown"
+    if (server.bmc_vendor or "").upper() != "DELL":
+        return f"the BMC vendor is {server.bmc_vendor or 'unknown'}, only DELL is powered on"
+    if not server.bmc.host:
+        return "server-scan holds no BMC host for the server"
+    return redfish_power.Target(
+        url=redfish_power.base_url(server.bmc.host, server.bmc.port),
+        system_path=redfish_power.system_path_for(server.bmc.path),
+    )
+
+
+@activity.defn
+async def power_on_server(request: PowerOnRequest) -> PowerOnResult:
+    """Power a removed DELL server's host on through its iDRAC (see the interface)."""
+    if request.bmc_address:
+        # The address Ironic installed the host by: its scheme names the vendor.
+        target = redfish_power.target_from_bmh_address(request.bmc_address)
+        source = "BareMetalHost"
+    else:
+        target = await _server_scan_target(request.server_name)
+        source = "server-scan"
+    if isinstance(target, str):
+        activity.logger.info("%s: power-on skipped — %s", request.server_name, target)
+        return PowerOnResult(skipped=target)
+
+    username, password = await _bmc_credentials("DELL", request.server_name)
+    outcome = await redfish_power.power_on(
+        url=target.url,
+        username=username,
+        password=password,
+        system_path=target.system_path,
+    )
+    activity.logger.info(
+        "%s: iDRAC %s (from %s) was %s, now %s (changed=%s)",
+        request.server_name,
+        target.url,
+        source,
+        outcome.found or "unknown",
+        outcome.power_state,
+        outcome.changed,
+    )
+    return PowerOnResult(attempted=True, changed=outcome.changed, power_state=outcome.power_state)
 
 
 @activity.defn

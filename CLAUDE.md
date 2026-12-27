@@ -871,6 +871,26 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   after the host's delete starts delete-vm on its way out (which takes metal3's slow path if the
   host is still deleting); one label without the other refused; the host delete is marked "made"
   only once its call returned, so a cancel cutting that very call off is the one window left.
+- **remove-server-from-mce ENDS BY POWERING A DELL HOST ON** (the operator, 2026-12-27; gated
+  `remove-server-powers-on`, phase `powering-on`, `power_on_server` on the MCE's limb). metal3 powers a host
+  off when it lets the BareMetalHost go, and an iDRAC whose host stays off does not learn the host-side
+  hardware (Collect System Inventory on Restart runs during POST): server-scan read the NICs incomplete and
+  the ACI port showed down. After the final check, `ComputerSystem.Reset` `On` is POSTed only when
+  `PowerState` is Off and read back (already On is success). DELL ONLY, and the call returns once the iDRAC
+  reports On — never waits for the inventory (the operator). The TARGET is the BareMetalHost's own
+  `spec.bmc.address` (the URL Ironic installed the host by), read in the inspection BEFORE the host is deleted
+  and carried in `InventoryHostState.bmc_address` (always emitted, null without a BMH; the workflow trusts it
+  only when the key is present, §5a): an `idrac-virtualmedia://` scheme IS the vendor, so a DELL needs no
+  lookup and nothing depends on server-scan's 6-hourly data (the operator, 2026-12-28: BareMetalHost first,
+  server-scan as the fallback). A host with no address falls back to server-scan by exact name
+  (`server_scan.bmc_by_name`: vendor DELL, host, port, path). The login is the worker's own
+  `DELL_BMC_USERNAME` / `_PASSWORD`, no new setting or RBAC. BEST EFFORT like the PXE cleanup: another vendor, a VM's host or an unknown server is a
+  `power_on_detail` (any other driver included), a refused login (`RedfishAuthError`, never retried: iDRAC9 lockout), missing credentials
+  or an iDRAC unreachable for 10 min (`schedule_to_close_timeout`) is `power_on_failed`, and the removal
+  completes. Why booting the disk is safe: the InfraEnv's ignition override wipes every disk before an
+  install (the operator), and the PXE entries were cleared first. Not for other vendors: HP and Intersight
+  would be the same Redfish `On`, deliberately not added. Deploy order: the brain, then the limb (a brain
+  ahead of its limb retries "not registered" inside the step's 10 minutes, then moves on).
 - **uninstall-server-from-hc takes ONE server out of its hosted cluster and ENDS AT A
   FREE AGENT, whatever its Agent's state** (`workflow_domains/server_lifecycle/uninstall_server_from_hc.py`, own
   queue `uninstall-server-from-hc-workflow`, id `uninstall-server-from-hc-<server lowercased>`,

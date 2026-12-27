@@ -30,6 +30,12 @@ with workflow.unsafe.imports_passed_through():
 # cannot reach the BMC.
 BMH_DELETION_DEADLINE = timedelta(minutes=15)
 BMH_DELETION_POLL_INTERVAL = timedelta(seconds=15)
+# A VM's host is never given up on (remove-server-from-mce, 2026-11-30): its
+# BareMetalHost is the only record on the MCE of where its VM lives, so a run
+# that failed while metal3 still held it could lose the VM if metal3 finished
+# before the re-run. Past the deadline it is read every five minutes instead,
+# for as long as it takes: about 2,300 history events a day.
+BMH_DELETION_STUCK_POLL_INTERVAL = timedelta(minutes=5)
 # metal3's errorMessage goes into a failure as its first characters only.
 _METAL3_ERROR_CHARS = 300
 

@@ -1,7 +1,8 @@
 """remove-server-from-mce — takes one server out of an MCE's inventory.
 
 The reverse of add-server-to-mce's end state: the BareMetalHost `<server>`, its
-NMStateConfig `nmstate-config-<server>` and the server's Agent are deleted, so
+NMStateConfig (`<server>`; `nmstate-config-<server>` for a host installed before
+2026-11-25) and the server's Agent are deleted, so
 the machine no longer sits in that MCE's InfraEnv. ONLY for a server that is
 just inventory: if its Agent is bound to a cluster, the run fails having
 changed nothing.
@@ -29,7 +30,10 @@ Shape of the run:
                         there after 15 min fails the run with
                         BmhDeletionTimeoutError, the Agent untouched — usually a
                         BMC that does not answer. metal3 finishes once it does,
-                        and a re-run waits for the same delete.
+                        and a re-run waits for the same delete. A VM's host is
+                        NEVER given up on (below).
+  4b. deleting-vm     — a VM's host only: delete-vm, started the moment metal3
+                        let the host go (below).
   5. removing-agent   — the Agent(s), each re-checked as unbound right before
                         its delete.
      removing-pxe-boot — every MAC the host is known by is cleared from the
@@ -77,6 +81,41 @@ still end with step 7:
                         the removal is done; `lock_released` / `lock_detail`
                         say what was found.
 
+A VM'S HOST TAKES ITS VM WITH IT (the operator, 2026-11-26 … 2026-11-30;
+gated `remove-server-deletes-vm`, asked only for a host that carries the labels,
+so a bare-metal host and every run recorded before replay unchanged). Its
+BareMetalHost is labelled by add-server-to-mce with `redbull.io/kv-cluster` and
+`redbull.io/created-by` — the ONLY record on the MCE of which KV cluster holds
+the VM and which VM there. So:
+
+  checking-vm  — BEFORE anything is written, delete-vm's own read-only
+                 inspection on the KV cluster's worker: the VM must be the one
+                 create-vm made for this MCE, with that run id, or the run
+                 fails (VmIdentityConflictError, KvClusterMismatchError) with
+                 nothing changed and a re-run works. A worker that is away is
+                 waited for. A host with ONE of the two labels is refused
+                 (VmHostLabelsIncompleteError), nothing changed.
+  deleting-vm  — delete-vm as an AWAITED child, ABANDON, started the moment
+                 metal3 let the host go: metal3 releases a host in about 40 s
+                 while its VM (its BMC, through kubevirt-redfish) still
+                 answers, and in about 13 min, through error states, once the
+                 VM is gone (measured 2026-11-30) — so host first, VM second,
+                 then the Agent, the PXE map and the check.
+
+From the check on, NOTHING MAY FAIL IN A WAY THAT NEEDS THE LABELS AGAIN: a
+re-run after the BareMetalHost is gone could not know a VM exists. So every MCE
+call of such a run carries no schedule-to-start limit, metal3 is waited on for
+as long as it takes (every 5 min past the usual 15), delete-vm never gives up
+on its cluster, and this run's CANCEL is kept off the child (it is awaited
+through `workflow.wait`, as add-server-to-mce awaits create-vm: a cancelled
+removal leaves delete-vm running). What delete-vm cannot finish is reported,
+never retried here: storage left in the array (a Retain volume, a snapshot)
+is listed in `vm_storage_left` and the removal COMPLETES; any other failure of
+the child lets the MCE half finish and then fails the run
+(DeleteVmFailedError, DeleteVmAlreadyRunningError) naming the KV cluster,
+the VM and its label. `vm_removed` says whether the VM is gone — always set,
+which is how add-server-to-mce's cancel rollback knows not to delete it twice.
+
 WHY THE AGENT GOES LAST, AND WHY METAL3 POWERS THE HOST OFF. The host is still
 running the discovery image, and its agent re-registers with assisted-service
 when its Agent disappears — a fresh Agent would be back within a minute. So the
@@ -118,20 +157,32 @@ releases are recognised under both spellings, old and new.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, ChildWorkflowError, WorkflowAlreadyStartedError
+from temporalio.workflow import ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
+    from shared.bmc_address import k8s_resource_name
     from shared.cluster_names import canonical_mce_cluster
     from shared.consts import (
+        DELETE_VM_WORKFLOW_QUEUE,
         SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
         server_lifecycle_activity_queue,
+        vm_lifecycle_activity_queue,
     )
     from shared.exceptions import (
         AgentBoundToClusterError,
+        DeleteVmAlreadyRunningError,
+        DeleteVmFailedError,
+        KvClusterMismatchError,
+        VmHostLabelsIncompleteError,
+        VmIdentityConflictError,
+        VmRequestRejectedError,
+        VmVolumesLeftInStorageError,
         AmbiguousInventorySegmentError,
         AmbiguousServerNameError,
         BmhDeletionTimeoutError,
@@ -147,7 +198,9 @@ with workflow.unsafe.imports_passed_through():
         ServerScanRequestInvalidError,
         ServerStillPresentError,
     )
+    from shared.infraenv_names import CREATED_BY_LABEL, KV_CLUSTER_LABEL
     from shared.interfaces.segment_lifecycle import get_inventory_segment
+    from shared.interfaces.vm_lifecycle import inspect_vm_for_deletion
     from shared.interfaces.server_lifecycle import (
         delete_agents,
         delete_bmc_secret,
@@ -179,11 +232,21 @@ with workflow.unsafe.imports_passed_through():
         ServerMembershipRequest,
         ServerReservation,
     )
+    from shared.models.vm_lifecycle import (
+        DeleteVmInput,
+        DeleteVmResult,
+        DeleteVmRunArgs,
+        VmDeletionState,
+        VmRemovalRequest,
+    )
+    from shared.workflow_ids import delete_vm_workflow_id
     from workflow_domains.server_lifecycle.bmh_deletion import (
         BMH_DELETION_DEADLINE,
         BMH_DELETION_POLL_INTERVAL,
+        BMH_DELETION_STUCK_POLL_INTERVAL,
         describe_metal3,
     )
+    from workflow_domains.vm_lifecycle.delete_vm import DeleteVmWorkflow
 
 _ACTIVITY_TIMEOUT = timedelta(seconds=90)
 # How long a cluster call may wait for the MCE's worker to pick it up before
@@ -257,6 +320,30 @@ _RELEASE_LOCK_PATCH = "remove-server-release-own-mce-lock"
 # at the final check and reads no lock. A run recorded with the patch above and
 # without this one still releases.
 _NO_LOCK_RELEASE_PATCH = "remove-server-no-lock-release"
+# Gates deleting a VM host's VM (delete-vm as a child) and everything around it.
+# Asked only when the inspection reports one of the VM labels, so a bare-metal
+# host — and every run recorded before it — records no marker.
+_DELETES_VM_PATCH = "remove-server-deletes-vm"
+# The VM's identity check on its KV cluster's worker: one read, then four at
+# once (delete-vm's own inspection), and NO schedule-to-start limit.
+_VM_CHECK_TIMEOUT = timedelta(minutes=3)
+# What no retry fixes on the KV cluster, as CLASSES: the VM is not the one the
+# host's labels name, the worker is another cluster's, the request is refused.
+# A 403 is waited out (delete-vm's rule, 2026-11-30).
+_PERMANENT_VM_ERRORS: tuple[type[Exception], ...] = (
+    KvClusterMismatchError,
+    VmIdentityConflictError,
+    VmRequestRejectedError,
+)
+_VM_RETRY_POLICY = RetryPolicy(
+    initial_interval=timedelta(seconds=2),
+    backoff_coefficient=2.0,
+    maximum_interval=timedelta(minutes=1),
+    non_retryable_error_types=[error.__name__ for error in _PERMANENT_VM_ERRORS],
+)
+# A failure message from the child stays a message.
+_CHILD_MESSAGE_CHARS = 1500
+
 # The holders server-scan's lock may name: add_server_to_mce's and
 # uninstall_server_from_hc's _RESERVATION_HOLDER, plus the _LEGACY_ one each
 # kept for runs started before the renames (a test keeps them in step; this
@@ -286,22 +373,178 @@ def _describe_leftover(state: InventoryHostState) -> str:
     return ", ".join(parts)
 
 
+class _VmOfHost:
+    """A VM's host: where its VM lives (its BareMetalHost's labels), and delete-vm's run.
+
+    `labelled`: the inspection reported at least one of the two labels (a limb
+    predating them reports neither key). Built in workflow code; the child is
+    started as a task of its own and awaited through `workflow.wait`, which
+    leaves it alone when the removal is cancelled: delete-vm must outlive a
+    cancelled removal, since the host — and its labels — may be gone already.
+    """
+
+    def __init__(self, request: RemoveServerFromMceInput, state: InventoryHostState) -> None:
+        reported = "vm_kv_cluster" in state.model_fields_set
+        self.labelled = reported and bool(state.vm_kv_cluster or state.vm_created_by)
+        self.kv_cluster = state.vm_kv_cluster or ""
+        self.created_by = state.vm_created_by or ""
+        self.request = request
+        self.name = k8s_resource_name(request.server_name)
+        self.child_id = delete_vm_workflow_id(self.kv_cluster, self.name) if self.kv_cluster else ""
+        self.found = True
+        # The host's delete was made: from here the labels may go at any moment.
+        self.host_delete_sent = False
+        self._start: asyncio.Future | None = None
+        self.removed = False
+        self.storage_left: str | None = None
+        self.failure: str | None = None
+        self.failure_type = DeleteVmFailedError.__name__
+        if self.labelled and not (self.kv_cluster and self.created_by):
+            missing = KV_CLUSTER_LABEL if not self.kv_cluster else CREATED_BY_LABEL
+            raise ApplicationError(
+                f"BareMetalHost {self.name} on MCE {request.mce_cluster} carries "
+                f"{CREATED_BY_LABEL if not self.kv_cluster else KV_CLUSTER_LABEL} but not {missing}: "
+                "it is a VM's host whose VM cannot be found from it, and removing it would lose the only "
+                "record of the VM. NOTHING was changed — set the missing label (add-server-to-mce writes "
+                "both: the KV cluster's day1 file name and the create-vm run id the VM carries), then re-run",
+                type=VmHostLabelsIncompleteError.__name__,
+            )
+
+    def removal_request(self) -> VmRemovalRequest:
+        return VmRemovalRequest(
+            kv_cluster=self.kv_cluster, namespace=self.request.namespace, name=self.name,
+            mce=self.request.mce_cluster, created_by=self.created_by,
+        )
+
+    def start(self) -> None:
+        """delete-vm, started now and awaited in finish(): ABANDON, never cancelled by this run."""
+        self._start = asyncio.ensure_future(self._start_child())
+
+    @property
+    def needs_start(self) -> bool:
+        """The host's delete was sent and delete-vm is not started: the labels may be lost."""
+        return self.found and self.host_delete_sent and self._start is None
+
+    async def start_on_the_way_out(self) -> None:
+        """The run is ending (a failure, or its own cancel) after the host's delete was sent:
+        delete-vm is started all the same — ABANDON, so it outlives this run — and the run ends.
+        metal3 then lets the host go the slow way (through error states) if it had not yet."""
+        try:
+            await self._start_child()
+        except WorkflowAlreadyStartedError:
+            pass  # one is running: it deletes the VM
+        workflow.logger.warning(
+            "removal of %s ended before its VM was deleted: started %s to delete VM %s on %s",
+            self.request.server_name, self.child_id, self.name, self.kv_cluster,
+        )
+
+    def _start_child(self):
+        return workflow.start_child_workflow(
+                DeleteVmWorkflow.run,
+                DeleteVmRunArgs(
+                    input=DeleteVmInput(
+                        kv_cluster=self.kv_cluster,
+                        namespace=self.request.namespace,
+                        vm_name=self.name,
+                        mce_cluster=self.request.mce_cluster,
+                        created_by=self.created_by,
+                        why=(
+                            f"its host {self.request.server_name} left MCE {self.request.mce_cluster} "
+                            f"({workflow.info().workflow_id})"
+                        ),
+                    )
+                ),
+                id=self.child_id,
+                task_queue=DELETE_VM_WORKFLOW_QUEUE,
+                parent_close_policy=ParentClosePolicy.ABANDON,
+            )
+
+    async def finish(self) -> None:
+        """Wait for delete-vm; what it did is kept here, never raised (the MCE half goes on)."""
+        where = f"VM {self.name} on KV cluster {self.kv_cluster} (label {CREATED_BY_LABEL}={self.created_by})"
+        if not self.found:
+            self.removed = True  # the check found nothing of it: already gone
+            return
+        if self._start is None:
+            # metal3 never let the host go in a run that is not a VM's: nothing started.
+            return
+        await workflow.wait([self._start])
+        try:
+            handle = self._start.result()
+        except WorkflowAlreadyStartedError:
+            self.failure_type = DeleteVmAlreadyRunningError.__name__
+            self.failure = (
+                f"delete-vm is already running as {self.child_id}, started by hand or by an earlier "
+                f"removal: it deletes {where} by itself — watch that run"
+            )
+            return
+        await workflow.wait([handle])
+        try:
+            deleted: DeleteVmResult = handle.result()
+        except ChildWorkflowError as err:
+            cause = err.cause.cause if isinstance(err.cause, ActivityError) else err.cause
+            if isinstance(cause, ApplicationError) and cause.type == VmVolumesLeftInStorageError.__name__:
+                # The VM, its DataVolumes and its claims are deleted; the array is not clean.
+                self.removed = True
+                self.storage_left = str(cause.message)[:_CHILD_MESSAGE_CHARS]
+                workflow.logger.warning("%s deleted; storage left: %s", where, self.storage_left)
+                return
+            said = (
+                f"{cause.type}: {cause.message}" if isinstance(cause, ApplicationError)
+                else f"{type(cause or err).__name__}: {cause or err}"
+            )
+            self.failure = (
+                f"{self.child_id} failed — {said[:_CHILD_MESSAGE_CHARS]}. {where} may remain: start delete-vm "
+                f"again with kv_cluster={self.kv_cluster}, namespace={self.request.namespace}, "
+                f"vm_name={self.name}, mce_cluster={self.request.mce_cluster}, created_by={self.created_by}"
+            )
+            workflow.logger.error("delete-vm of %s: %s", self.name, self.failure)
+            return
+        self.removed = True
+        workflow.logger.info(
+            "%s deleted by %s: %s", where, self.child_id,
+            "nothing was there" if not deleted.found else f"{len(deleted.volumes_released)} volume(s) released",
+        )
+
+    def result_fields(self) -> dict:
+        return {
+            "vm_removed": self.removed,
+            "vm_kv_cluster": self.kv_cluster,
+            "vm_name": self.name,
+            "delete_vm_workflow_id": self.child_id if self.found else None,
+            "vm_storage_left": self.storage_left,
+        }
+
+
 @workflow.defn
 class RemoveServerFromMceWorkflow:
     def __init__(self) -> None:
         self._phase = "pending"
+        self._run_id: str | None = None
         self._activity_queue: str | None = None
         self._pxe_cleanup = False
         self._pxe_own_site = False
         self._delete_without_power_off = False
+        # A VM's host: no MCE call of the run may fail for want of a worker.
+        self._schedule_to_start: timedelta | None = _SCHEDULE_TO_START_TIMEOUT
+        self._vm_kv_cluster: str | None = None
+        self._delete_vm_id: str | None = None
+        self._waiting_on: str | None = None
 
     @workflow.query
     def progress(self) -> RemoveServerFromMceProgress:
-        return RemoveServerFromMceProgress(phase=self._phase, activity_queue=self._activity_queue)
+        return RemoveServerFromMceProgress(
+            phase=self._phase,
+            activity_queue=self._activity_queue,
+            vm_kv_cluster=self._vm_kv_cluster,
+            delete_vm_workflow_id=self._delete_vm_id,
+            waiting_on=self._waiting_on,
+        )
 
     @workflow.run
     async def run(self, run_args: RemoveServerFromMceRunArgs) -> RemoveServerFromMceResult:
         request = run_args.input
+        self._run_id = workflow.info().run_id
         activity_queue = server_lifecycle_activity_queue(request.mce_cluster)
         self._activity_queue = activity_queue
         self._pxe_cleanup = workflow.patched(_PXE_CLEANUP_PATCH)
@@ -310,6 +553,8 @@ class RemoveServerFromMceWorkflow:
         ref = BmhRef(server_name=request.server_name, namespace=request.namespace)
 
         def result(**fields) -> RemoveServerFromMceResult:
+            # `vm_removed` is always SET, so a caller tells an older removal apart.
+            fields.setdefault("vm_removed", False)
             return RemoveServerFromMceResult(
                 server_name=request.server_name,
                 namespace=request.namespace,
@@ -346,11 +591,32 @@ class RemoveServerFromMceWorkflow:
 
         powered_off = False
         resources_removed: list[str] = []
+        vm = _VmOfHost(request, state) if self._delete_without_power_off else None
+        if vm is not None and not vm.labelled:
+            vm = None
+        if vm is not None and workflow.patched(_DELETES_VM_PATCH):
+            # A VM's host: its VM must be the one its labels name, checked before
+            # anything is written; from here on no MCE call may fail for want of
+            # a worker (the labels are about to go with the host).
+            self._vm_kv_cluster = vm.kv_cluster
+            await self._check_vm(vm)
+            self._schedule_to_start = None
+        else:
+            vm = None
         if self._delete_without_power_off:
             # Steps 3-4 — the NMStateConfig and the BMH deleted, and metal3 left
-            # to deprovision the host: its delete powers the host off.
+            # to deprovision the host: its delete powers the host off. A VM's
+            # delete-vm starts the moment metal3 let the host go.
             if state.bmh_found or state.nmstate_found:
-                resources_removed = await self._delete_host(request, ref, agent_names, activity_queue)
+                try:
+                    resources_removed = await self._delete_host(request, ref, agent_names, activity_queue, vm)
+                except BaseException as err:
+                    # The host's delete was sent and delete-vm is not running: it is
+                    # started on the way out, or the VM could be left with no record.
+                    # Only on a failure or on THIS run's own cancel (WF017).
+                    if vm is not None and vm.needs_start and (isinstance(err, Exception) or self._cancel_requested()):
+                        await vm.start_on_the_way_out()
+                    raise
         else:
             # A run recorded before `remove-server-delete-without-power-off`:
             # step 3, power off, so the host cannot re-register its Agent ...
@@ -381,6 +647,11 @@ class RemoveServerFromMceWorkflow:
                 self._phase = "removing-host"
                 teardown = await self._call(teardown_bmh_resources, ref, activity_queue)
                 resources_removed = list(teardown.removed)
+
+        # Step 4b — a VM's host: its VM, by delete-vm, started once the host was let go.
+        if vm is not None:
+            self._phase = "deleting-vm"
+            await vm.finish()
 
         # Step 5 — the Agent, last, once nothing can bring it back.
         agents_removed: list[str] = []
@@ -453,8 +724,16 @@ class RemoveServerFromMceWorkflow:
                 )
             raise ApplicationError(
                 f"{request.server_name} is still on MCE {request.mce_cluster} in "
-                f"{request.namespace} {_GONE_DEADLINE} after the deletes: {remaining}.{hint}",
+                f"{request.namespace} {_GONE_DEADLINE} after the deletes: {remaining}.{hint}"
+                + (f" Its VM: {vm.failure}" if vm is not None and vm.failure else ""),
                 type=ServerStillPresentError.__name__,
+            )
+        if vm is not None and vm.failure:
+            # The MCE half is done; the VM is not deleted, for a reason no wait fixes.
+            raise ApplicationError(
+                f"{request.server_name} is out of MCE {request.mce_cluster} (agents {agents_removed}, "
+                f"resources {resources_removed}), but its VM was NOT deleted: {vm.failure}",
+                type=vm.failure_type,
             )
 
         # Step 7, on a run recorded before it was retired only — add-server-to-mce's
@@ -485,6 +764,39 @@ class RemoveServerFromMceWorkflow:
             pxe_failed=pxe_failed,
             lock_released=lock_released,
             lock_detail=lock_detail,
+            **(vm.result_fields() if vm is not None else {}),
+        )
+
+    def _own_task(self) -> bool:
+        """Whether this code runs inside THIS run's own workflow task (create_vm.py, WF017)."""
+        return workflow.in_workflow() and workflow.info().run_id == self._run_id
+
+    def _cancel_requested(self) -> bool:
+        """A cancel asked of THIS run — never a dropped cache entry, never another run's."""
+        return self._own_task() and workflow.cancellation_reason() is not None
+
+    async def _check_vm(self, vm: _VmOfHost) -> None:
+        """The VM the host's labels name, checked on its KV cluster BEFORE anything is written.
+
+        delete-vm's own read-only inspection: a VM that is not create-vm's for
+        this MCE with this run id fails the run here — VmIdentityConflictError,
+        or KvClusterMismatchError from a worker of another cluster — with
+        nothing changed, so a re-run works once the cause is fixed. A worker
+        that is away is waited for, a 403 retried: nothing is held meanwhile.
+        """
+        self._phase = "checking-vm"
+        kv_queue = vm_lifecycle_activity_queue(vm.kv_cluster)
+        checked: VmDeletionState = await workflow.execute_activity(
+            inspect_vm_for_deletion,
+            vm.removal_request(),
+            task_queue=kv_queue,
+            start_to_close_timeout=_VM_CHECK_TIMEOUT,
+            retry_policy=_VM_RETRY_POLICY,
+        )
+        vm.found = checked.found
+        workflow.logger.info(
+            "VM %s on KV cluster %s: %s", vm.name, vm.kv_cluster,
+            "is the host's, to delete once metal3 lets the host go" if checked.found else "already gone",
         )
 
     async def _release_own_mce_lock(
@@ -626,13 +938,17 @@ class RemoveServerFromMceWorkflow:
         return list(removal.cleared), list(removal.kept), []
 
     async def _call(self, activity_fn, arg, task_queue: str):
-        """One cluster call on the target MCE's queue, under the domain's budget."""
+        """One cluster call on the target MCE's queue, under the domain's budget.
+
+        No schedule-to-start limit once a VM's host is being removed: a run
+        that failed for want of a worker could lose the VM's only record.
+        """
         return await workflow.execute_activity(
             activity_fn,
             arg,
             task_queue=task_queue,
             start_to_close_timeout=_ACTIVITY_TIMEOUT,
-            schedule_to_start_timeout=_SCHEDULE_TO_START_TIMEOUT,
+            schedule_to_start_timeout=self._schedule_to_start,
             retry_policy=_RETRY_POLICY,
         )
 
@@ -664,11 +980,15 @@ class RemoveServerFromMceWorkflow:
         ref: BmhRef,
         agent_names: list[str],
         task_queue: str,
+        vm: _VmOfHost | None = None,
     ) -> list[str]:
         """Steps 3-4: delete the NMStateConfig and the BMH, wait for metal3, then the Secret.
 
         What was deleted, as `Kind/name`. metal3's finalizer is never touched:
-        a BMH still there at the deadline fails the run, the Agent untouched.
+        a BMH still there at the deadline fails the run, the Agent untouched —
+        except a VM's host, which is waited on for as long as it takes. A VM's
+        delete-vm is STARTED the moment metal3 let the host go, before anything
+        else (the Secret's delete included), and awaited by the caller.
         """
         self._phase = "removing-host"
         deletion: HostDeletion = await self._call(
@@ -680,10 +1000,19 @@ class RemoveServerFromMceWorkflow:
             ),
             task_queue,
         )
+        if vm is not None:
+            # Recorded once the delete is known to have been made — never on a refusal
+            # (an Agent bound since the inspection deletes nothing): delete-vm must not
+            # take the VM of a host that is still there. A cancel that cuts this very
+            # call off is the one window left (seconds).
+            vm.host_delete_sent = True
         removed = list(deletion.removed)
 
         self._phase = "awaiting-bmh-deletion"
-        stuck = await self._await_bmh_deleted(ref, task_queue)
+        stuck = await self._await_bmh_deleted(ref, task_queue, forever=vm is not None)
+        if vm is not None and vm.found:
+            self._delete_vm_id = vm.child_id
+            vm.start()
         if stuck is not None:
             raise ApplicationError(
                 f"BareMetalHost {request.server_name} in {request.namespace} on MCE "
@@ -706,15 +1035,28 @@ class RemoveServerFromMceWorkflow:
             removed.append(f"Secret/{deletion.bmc_secret}")
         return removed
 
-    async def _await_bmh_deleted(self, ref: BmhRef, task_queue: str) -> BmhState | None:
-        """Poll the BMH until metal3 has let it go: None, or its last read at the deadline."""
+    async def _await_bmh_deleted(self, ref: BmhRef, task_queue: str, *, forever: bool = False) -> BmhState | None:
+        """Poll the BMH until metal3 has let it go: None, or its last read at the deadline.
+
+        `forever` (a VM's host): past the deadline it is read every five minutes
+        instead, for as long as it takes, `progress.waiting_on` saying why.
+        """
         started_at = workflow.now()
         while True:
             bmh: BmhState = await self._call(get_baremetal_host, ref, task_queue)
             if not bmh.found:
+                self._waiting_on = None
                 return None
             if workflow.now() - started_at >= BMH_DELETION_DEADLINE:
-                return bmh
+                if not forever:
+                    return bmh
+                self._waiting_on = (
+                    f"BareMetalHost {ref.server_name} still deleting (metal3: {describe_metal3(bmh)}): its VM "
+                    "is deleted only once metal3 lets the host go — usually it cannot reach the VM's "
+                    "kubevirt-redfish"
+                )
+                await workflow.sleep(BMH_DELETION_STUCK_POLL_INTERVAL)  # durable, replay-safe
+                continue
             await workflow.sleep(BMH_DELETION_POLL_INTERVAL)  # durable, replay-safe
 
 

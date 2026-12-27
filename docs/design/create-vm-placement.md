@@ -100,16 +100,17 @@ sites/<site>/mces/ocp4-<lifecycle>-seed-<site>-<zone>-<id>/hostedClusters/ocp4-<
 sites/five/mces/ocp4-prod-seed-five-az1-a/hostedClusters/ocp4-prod-kv-five-az1-a.yaml
 sites/five/mces/ocp4-prod-seed-five-az1-a/hostedClusters/ocp4-prod-kv-five-az1-b.yaml
 sites/five/mces/ocp4-prod-seed-five-az1-b/hostedClusters/ocp4-prod-kv-five-az1-c.yaml
-sites/five/mces/ocp4-test-seed-five-az1-a/hostedClusters/ocp4-test-kv-five-az1-a.yaml   (test: not for a prod MCE)
+sites/five/mces/ocp4-test-seed-five-az1-a/hostedClusters/ocp4-test-kv-five-az1-a.yaml   (not prod: never read)
 sites/five/mces/ocp4-prod-mce-five-a/hostedClusters/…                                    (an MCE: never KV clusters)
 ```
 
-- **The zone's clusters are the files of every seed folder of that zone and the MCE's
-  lifecycle.** A folder is a seed when its name parses as one; its site, zone and lifecycle are
-  read from that name. A prod MCE's VMs go on prod KV clusters only (the operator, 2026-11-22),
-  so the run asks for its MCE's lifecycle and the other lifecycles' seeds are not listed. The
-  zone's lock is still one per (site, zone): runs of two lifecycles choose among different
-  clusters, and only wait for each other.
+- **The zone's clusters are the files of every PROD seed folder of that zone.** A folder is a
+  seed when its name parses as one; its site, zone and lifecycle are read from that name. Seeds
+  and KV clusters are always prod (the operator, 2026-12-19), so the run asks for `prod` whatever
+  its MCE's lifecycle, and a prep, test or dev MCE's VMs go on the prod KV clusters too. (From
+  2026-11-22 the run asked for its MCE's lifecycle, so a prep MCE looked for `ocp4-prep-seed-*`
+  folders, which do not exist.) The zone's lock is one per (site, zone): every MCE's runs choose
+  among the same clusters, one at a time.
 - **What is `kv` is decided by FOLDER, never by name or platform.** Only a file under a seed
   folder is a KV cluster. A file under any other folder, an MCE's, is an ordinary hosted
   cluster, even one whose name says `kubevirt` (day1 has `ocp4-test-kubevirt-site4` under an

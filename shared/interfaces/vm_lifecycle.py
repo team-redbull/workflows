@@ -111,9 +111,11 @@ async def inspect_vm_for_deletion(request: VmRemovalRequest) -> VmDeletionState:
     claims are the VM's is one rule, activities/vm_lifecycle/vm_volumes.py;
     it finds what is left when the VirtualMachine itself is already gone.
     `found` False is a normal answer: nothing of the VM is there. Also
-    KvClusterMismatchError, KvClusterAccessError (403: the chart's
-    ClusterRole predates delete-vm), VmRequestRejectedError — permanent — and
-    the retryable KvClusterApiError.
+    KvClusterMismatchError and VmRequestRejectedError — permanent — and the
+    retried KvClusterApiError and KvClusterAccessError (403: the chart's
+    ClusterRole predates delete-vm; delete-vm and remove-server-from-mce retry
+    it until the chart is synced, 2026-11-30 — create-vm's calls do not). Also
+    remove-server-from-mce's check of a VM's host, before the host is touched.
     """
     ...
 
@@ -147,7 +149,7 @@ async def await_vm_gone(request: VmRemovalRequest) -> VmGoneOutcome:
     finds. `done`, `left` (only `Retain` PersistentVolumes remain: they never
     go) or `deadline`, each naming what remains, its finalizers and the pods
     holding it — the deadline is a result, never an exception. Deletes
-    nothing. Raises KvClusterMismatchError and KvClusterAccessError
-    (permanent), the retryable KvClusterApiError.
+    nothing. Raises KvClusterMismatchError (permanent), and KvClusterApiError
+    and KvClusterAccessError (403), which delete-vm retries.
     """
     ...

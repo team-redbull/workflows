@@ -55,12 +55,18 @@
     uninstall no longer runs it as its last step).</p>
     <p class="lede">A server with <b>nothing</b> on the MCE is not an error: the run completes at once with
     <code>found: false</code> and touches nothing else.</p>
+    <p class="lede"><b>A VM&rsquo;s host takes its VM with it</b> (since 2026-11-30). add-server-to-mce labels a
+    VM&rsquo;s BareMetalHost with the KV cluster its VM lives on and the create-vm run that made it. The removal
+    checks that VM on its KV cluster <b>before</b> anything is written, deletes the host, and the moment metal3
+    has let the host go it runs <a href="/vm-lifecycle/delete-vm.html">delete-vm</a> as its child &mdash; the VM,
+    its disks and their volumes &mdash; and only then the Agent. <a href="#vm">How, and why in that order</a>.</p>
     <div class="facts">
       <div class="fact"><span class="k">Trigger</span><span class="v">POST /workflows/server-lifecycle/remove-server-from-mce</span></div>
       <div class="fact"><span class="k">Workflow id</span><span class="v">one per server: remove-server-from-mce-&lt;server, lowercased&gt;</span></div>
       <div class="fact"><span class="k">Also run as</span><span class="v">a cancelled add-server-to-mce&rsquo;s rollback (since 2026-11-09), same id &mdash; and the awaited child of an uninstall-server-from-hc started before 2026-11-19</span></div>
       <div class="fact"><span class="k">Workflow queue</span><span class="v">remove-server-from-mce-workflow</span></div>
-      <div class="fact"><span class="k">Activity queue</span><span class="v">server-lifecycle-activity-&lt;mce_cluster&gt; (one lookup on segment-lifecycle-activity)</span></div>
+      <div class="fact"><span class="k">Activity queue</span><span class="v">server-lifecycle-activity-&lt;mce_cluster&gt; (one lookup on segment-lifecycle-activity; a VM&rsquo;s check on vm-lifecycle-activity-&lt;kv cluster&gt;)</span></div>
+      <div class="fact"><span class="k">Starts</span><span class="v">a VM&rsquo;s host only: delete-vm, as an awaited child, id delete-vm-&lt;kv cluster&gt;_&lt;vm&gt;</span></div>
     </div>
     <p class="note">Named <b>remove-server</b> until 2026-11-01. <code>POST
     /workflows/server-lifecycle/remove-server</code> now answers <b>410</b> naming this route and starts
@@ -77,7 +83,7 @@
   <!-- ============================================================== FLOW -->
   <section id="flow">
     <div class="sec-head">
-      <div class="eyebrow">Eight steps, in order</div>
+      <div class="eyebrow">Eight steps, in order &mdash; ten for a VM&rsquo;s host</div>
       <h2>What the run does</h2>
       <p class="lede" style="margin-bottom:24px">Each card carries a <code>phase</code>, read live off the
       running workflow through its <code>progress</code> query, together with <code>activity_queue</code>,
@@ -95,15 +101,17 @@
             <h3>inspect_inventory_host</h3>
             <span class="phase">phase <b>inspecting</b></span>
           </div>
-          <p>Reads only. The BareMetalHost <code>&lt;server&gt;</code> and the NMStateConfig
-          <code>nmstate-config-&lt;server&gt;</code> (both lowercased) in <code>namespace</code>, and the
+          <p>Reads only. The BareMetalHost and the NMStateConfig, both named
+          <code>&lt;server&gt;</code> (lowercased) in <code>namespace</code> &mdash; the NMStateConfig also
+          under <code>nmstate-config-&lt;server&gt;</code>, its name until 2026-11-25, which a host
+          installed then still has &mdash; and the
           host&rsquo;s <b>Agents</b>. An Agent is matched by BMAC&rsquo;s
           <code>agent-install.openshift.io/bmh</code> label, or by <b>any MAC</b> of the machine: the
           BMH&rsquo;s, the NMStateConfig&rsquo;s, and every MAC server-scan holds for the server&rsquo;s name.
           server-scan&rsquo;s MACs are what still find an Agent whose BMH is already gone.</p>
           <div class="calls">
             <div class="call sm"><span class="verb">GET</span><span class="path">baremetalhosts/&lt;server&gt;</span></div>
-            <div class="call sm"><span class="verb">GET</span><span class="path">nmstateconfigs/nmstate-config-&lt;server&gt;</span></div>
+            <div class="call sm"><span class="verb">GET</span><span class="path">nmstateconfigs/&lt;server&gt; <em>&middot; and nmstate-config-&lt;server&gt;</em></span></div>
             <div class="call sm"><span class="verb">LIST</span><span class="path">agents <em>&middot; matched by bmh label or MAC</em></span></div>
             <div class="call sm"><span class="verb">GET</span><span class="path">/servers?search=&lt;name&gt; <em>&middot; server-scan, confirmed by exact name</em></span></div>
           </div>
@@ -129,6 +137,32 @@
         </div>
       </div>
 
+      <!-- 2b -->
+      <div class="step">
+        <div class="marker">2b</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>inspect_vm_for_deletion</h3>
+            <span class="phase">phase <b>checking-vm</b> &middot; a VM&rsquo;s host only</span>
+          </div>
+          <p>Only when the BareMetalHost carries <code>redbull.io/kv-cluster</code> and
+          <code>redbull.io/created-by</code>. delete-vm&rsquo;s own <b>read-only</b> inspection, on the worker inside
+          that KV cluster: the VirtualMachine named after the server must be one create-vm made, for
+          <b>this MCE</b> (<code>redbull.io/mce</code>), by <b>that run</b> (<code>redbull.io/created-by</code>).
+          Anything else fails the run with <b>nothing changed</b> &mdash; a re-run works once the cause is fixed.</p>
+          <div class="calls">
+            <div class="call sm"><span class="verb">GET</span><span class="path">virtualmachines/&lt;server&gt; <em>&middot; on the KV cluster, by its own worker</em></span></div>
+          </div>
+          <p class="note"><b>Waited for, never given up on.</b> No limit on how long the KV cluster&rsquo;s worker
+          may take to pick it up, and a 403 (its ClusterRole predating delete-vm) is retried until the chart is
+          synced. Nothing is held meanwhile; the run sits in <code>checking-vm</code>.</p>
+          <p class="note">A host with <b>one</b> of the two labels is refused,
+          <code>VmHostLabelsIncompleteError</code>, nothing changed: its VM could not be found from it, and
+          removing the host would lose the only record of it. A VM already gone is fine: nothing is started for
+          it later. From here on, every MCE call of the run waits for its worker with <b>no limit</b> either.</p>
+        </div>
+      </div>
+
       <!-- 3 -->
       <div class="step">
         <div class="marker">3</div>
@@ -143,7 +177,7 @@
           <b>nothing else</b>: no power-off of its own, no <code>detached</code> annotation, no finalizer
           touched.</p>
           <div class="calls">
-            <div class="call sm"><span class="verb">DELETE</span><span class="path">nmstateconfigs/nmstate-config-&lt;server&gt;</span></div>
+            <div class="call sm"><span class="verb">DELETE</span><span class="path">nmstateconfigs/&lt;server&gt; <em>&middot; and nmstate-config-&lt;server&gt;</em></span></div>
             <div class="call sm"><span class="verb">DELETE</span><span class="path">baremetalhosts/&lt;server&gt;</span></div>
           </div>
           <p class="note"><b>metal3 powers the host off.</b> On the delete, metal3 deprovisions the host
@@ -187,6 +221,36 @@
           on its own, and a re-run waits for the same delete.</p>
           <p class="note">What was actually deleted is reported in <code>resources_removed</code>, as
           <code>Kind/name</code>. A resource already gone is success.</p>
+          <p class="note"><b>A VM&rsquo;s host is never given up on.</b> Past the 15 minutes it is read every
+          <b>5 minutes</b>, for as long as it takes, and <code>progress.waiting_on</code> names metal3&rsquo;s state:
+          a run that failed here could lose the VM, if metal3 finished before the re-run.</p>
+        </div>
+      </div>
+
+      <!-- 4b -->
+      <div class="step">
+        <div class="marker">4b</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>delete-vm, as a child</h3>
+            <span class="phase">phase <b>deleting-vm</b> &middot; a VM&rsquo;s host only</span>
+          </div>
+          <p>Started the <b>moment</b> metal3 let the host go, before anything else, and awaited:
+          <a href="/vm-lifecycle/delete-vm.html">delete-vm</a> deletes the VirtualMachine, its DataVolumes and its
+          claims on the KV cluster, and waits until their PersistentVolumes are gone. It never gives up on that
+          cluster. Its id is <code>delete-vm-&lt;kv cluster&gt;_&lt;vm&gt;</code>
+          (<code>progress.delete_vm_workflow_id</code>).</p>
+          <p class="note"><b>Host first, VM second.</b> metal3 releases a host by powering it off through its BMC
+          &mdash; for a VM, the VM&rsquo;s own kubevirt-redfish. Measured 2026-11-30 on cluster-qcl8n: 39 s with
+          the VM still there, 12 min 49 s through error states once it was gone.</p>
+          <p class="note"><b>Storage left in the array</b> &mdash; a <code>Retain</code> volume, a snapshot, a
+          volume its driver had not removed &mdash; does not fail the removal: the VM is deleted, the run
+          completes, and delete-vm&rsquo;s account is in <code>vm_storage_left</code>. Any <b>other</b> failure of
+          delete-vm lets the Agent, the PXE map and the check go ahead, then fails the run
+          (<code>DeleteVmFailedError</code>) naming the KV cluster, the VM and its label.</p>
+          <p class="note"><b>A cancel never stops it.</b> The removal waits for its child without handing it its own
+          cancel: a cancelled removal ends CANCELED and delete-vm runs to its end. One cancelled while metal3 still
+          held the host starts delete-vm on its way out.</p>
         </div>
       </div>
 
@@ -275,7 +339,10 @@
           <p><code>found</code>, <code>powered_off</code> (false since 2026-11-24: metal3&rsquo;s delete powers the
           host off, not the run),
           <code>agents_removed</code>, <code>resources_removed</code>, <code>pxe_cleared</code>,
-          <code>pxe_kept</code> and <code>pxe_failed</code> &mdash; <a href="#api">example below</a>.
+          <code>pxe_kept</code> and <code>pxe_failed</code> &mdash; <a href="#api">example below</a>. For a
+          VM&rsquo;s host also <code>vm_kv_cluster</code>, <code>vm_name</code>, <code>delete_vm_workflow_id</code>
+          and <code>vm_storage_left</code>; <code>vm_removed</code> is set on every result (false for bare metal),
+          which is how a cancelled add-server-to-mce knows not to delete the VM a second time.
           <code>lock_released</code> / <code>lock_detail</code> stay <code>false</code> / <code>null</code>:
           no lock is touched (<a href="#lock">below</a>).</p>
         </div>
@@ -298,10 +365,13 @@
           <li>the BareMetalHost <code>&lt;server&gt;</code> &mdash; metal3 powers the host off and deletes its
             ironic node before it lets it go;</li>
           <li>its BMC <b>Secret</b> &mdash; with the BMH, or explicitly if it outlives it;</li>
-          <li>the NMStateConfig <code>nmstate-config-&lt;server&gt;</code>;</li>
+          <li>the NMStateConfig <code>&lt;server&gt;</code> (and <code>nmstate-config-&lt;server&gt;</code>,
+            the name until 2026-11-25);</li>
           <li>every <b>unbound</b> Agent of the host;</li>
           <li>the host&rsquo;s MACs on its own site&rsquo;s PXE VM, where they chain to this MCE (best
-            effort).</li>
+            effort);</li>
+          <li>a VM&rsquo;s host: its <b>VM</b> on its KV cluster, with its DataVolumes and claims, and their
+            PersistentVolumes once their driver lets them go &mdash; through delete-vm.</li>
         </ul>
       </div>
       <div class="panel">
@@ -361,6 +431,31 @@
     (<code>not read: the server-lifecycle worker predates the lock read</code>).</p>
   </section>
 
+  <!-- =============================================================== VM -->
+  <section id="vm">
+    <div class="sec-head">
+      <div class="eyebrow">A VM&rsquo;s host</div>
+      <h2>The VM goes too &mdash; and nothing may lose track of it</h2>
+      <p class="lede">The BareMetalHost&rsquo;s two labels are the <b>only</b> record on the MCE of which KV
+      cluster holds the VM and which VM there, and the removal deletes that BareMetalHost. A run that stopped
+      after the delete could not be re-run to find the VM. So, decided with the operator on 2026-11-30:</p>
+    </div>
+    <ul>
+      <li><b>Everything that can refuse, refuses first.</b> The VM&rsquo;s identity is checked on its KV
+        cluster before the host is touched.</li>
+      <li><b>After that, nothing gives up.</b> No pick-up limit on any call, metal3 waited on for as long as it
+        takes, delete-vm waiting for its KV cluster (an outage, a 403) and for its disks for as long as they
+        take.</li>
+      <li><b>The child outlives the parent.</b> delete-vm is ABANDON on parent close and never handed the
+        removal&rsquo;s cancel; a removal cancelled or failing after the host&rsquo;s delete but before the child
+        started starts it on its way out.</li>
+      <li><b>What stays is reported, not waited on.</b> Storage the array keeps (a Retain volume, a snapshot)
+        is listed in <code>vm_storage_left</code> and the removal completes.</li>
+    </ul>
+    <p class="note">The cost, accepted: a VM on a KV cluster that never comes back keeps its removal RUNNING
+    &mdash; and the host&rsquo;s Agent undeleted &mdash; until a person terminates it.</p>
+  </section>
+
   <!-- ========================================================= FAILURES -->
   <section id="failures">
     <div class="sec-head">
@@ -380,6 +475,9 @@
           <tr><td class="k">ServerScanAuthError</td><td class="muted">server-scan rejected the worker&rsquo;s token during the inspection, which reads server-scan&rsquo;s MACs.</td></tr>
           <tr><td class="k">InvalidServerNameError</td><td class="muted">The server name cannot be a Kubernetes resource name, even lowercased.</td></tr>
           <tr><td class="k">BmhPrerequisiteMissingError</td><td class="muted">The MCE refused a read or the delete with 403 (the worker&rsquo;s ServiceAccount lacks the verb) or a 404 meaning the resource type is not installed. Fix the worker&rsquo;s RBAC or the MCE, then re-run.</td></tr>
+          <tr><td class="k">VmIdentityConflictError</td><td class="muted">A VM&rsquo;s host: the VirtualMachine on the KV cluster is not the one its labels name &mdash; made by hand, for another MCE, or by another create-vm run. Nothing changed, on the MCE or the KV cluster.</td></tr>
+          <tr><td class="k">KvClusterMismatchError</td><td class="muted">A VM&rsquo;s host: the worker that answered on that KV cluster&rsquo;s queue is deployed for another cluster. Nothing changed.</td></tr>
+          <tr><td class="k">VmHostLabelsIncompleteError</td><td class="muted">The BareMetalHost carries one of <code>redbull.io/kv-cluster</code> / <code>redbull.io/created-by</code> without the other. Nothing changed; set the missing one, then re-run.</td></tr>
         </tbody>
       </table>
     </div>
@@ -393,6 +491,8 @@
           <tr><td class="k">AgentBoundToClusterError</td><td class="muted">An Agent was bound between the BMH delete and its own delete. The BMH and NMStateConfig are gone; the bound Agent is left alone.</td></tr>
           <tr><td class="k">BmhPrerequisiteMissingError</td><td class="muted">A delete refused with 403 &mdash; typically the Agent delete, when the worker has no <code>delete</code> on agents. The BMH and NMStateConfig are already gone; grant the verb, then re-run.</td></tr>
           <tr><td class="k">ServerStillPresentError</td><td class="muted">After the deletes, a BMH, NMStateConfig or Agent of the server was still there 5 min on; the message names it. An Agent that came back on a host still on (no BMH, or one metal3 let go without powering it off): power the host off through its BMC, then re-run.</td></tr>
+          <tr><td class="k">DeleteVmFailedError</td><td class="muted">A VM&rsquo;s host: delete-vm failed for a reason no wait fixes (the VM changed hands since the check). The host is out of the MCE &mdash; Agent, PXE map and check done &mdash; and the VM is <b>not</b> deleted: the message names the KV cluster, the VM and its label, to start delete-vm again with.</td></tr>
+          <tr><td class="k">DeleteVmAlreadyRunningError</td><td class="muted">A VM&rsquo;s host: a delete-vm of that VM was already running (started by hand, or by an earlier removal). The MCE half is done; that run deletes the VM.</td></tr>
         </tbody>
       </table>
     </div>
@@ -407,6 +507,10 @@
         <p class="note">No worker polling the MCE&rsquo;s queue shows the same way: the call times out after
         5 minutes waiting to be picked up and is tried again. The <code>progress</code> query names the queue
         it is waiting on (<code>activity_queue</code>).</p>
+        <p class="note"><b>A VM&rsquo;s host waits for everything.</b> After its VM check, no call has a
+        pick-up limit, metal3 is waited on past 15 min, and delete-vm never gives up on its KV cluster
+        (the operator, 2026-11-30): once the host&rsquo;s delete is sent, its labels &mdash; the only record of
+        where the VM lives &mdash; may go at any moment, so no failure may need them again.</p>
       </div>
       <div class="panel">
         <h3>Best effort &mdash; recorded, never failed</h3>
@@ -437,6 +541,8 @@
           <tr><td class="k">after <code>HostPowerOffTimeoutError</code> (a run started before 2026-11-24)</td><td class="muted">deletes the BMH and waits for metal3, like any new run</td></tr>
           <tr><td class="k">after <code>ServerStillPresentError</code></td><td class="muted">removes what it finds now &mdash; power a re-registering host off through its BMC first, or the Agent comes back again</td></tr>
           <tr><td class="k">after <code>AgentBoundToClusterError</code></td><td class="muted">refused again while the Agent is bound</td></tr>
+          <tr><td class="k">a VM&rsquo;s host, after <code>VmIdentityConflictError</code> or <code>VmHostLabelsIncompleteError</code></td><td class="muted">nothing was changed: checks the VM again and goes on once it matches</td></tr>
+          <tr><td class="k">a VM&rsquo;s host, after <code>DeleteVmFailedError</code></td><td class="muted">the host is gone, so it is <code>found: false</code> and <b>cannot</b> find the VM: start delete-vm again with the values the failure names</td></tr>
           <tr><td class="k">after a PXE cleanup failure</td><td class="muted">the host is gone from the MCE, so it is <code>found: false</code> and the PXE map is <b>not</b> retried &mdash; clear the entries on the PXE VM by hand if needed</td></tr>
         </tbody>
       </table>
@@ -461,27 +567,48 @@
         <div class="endpoint-head">
           <span class="method">POST</span>
           <span class="path">/workflows/server-lifecycle/remove-server-from-mce</span>
-          <span class="ret">202 &middot; 409 if that server is already being removed &middot; 422 on a bad body</span>
+          <span class="ret">202 &middot; 409 if that one server is already being removed &middot; 422 on a bad body</span>
         </div>
         <div class="endpoint-body">
-          <p>One server, on one MCE. <code>server_name</code> is the server&rsquo;s name;
-          <code>mce_cluster</code> is accepted with or without <code>ocp4-</code> (the run always uses the
-          prefixed name) and is needed because it names the activity queue of the worker inside that MCE;
-          <code>namespace</code>, where the BMH, NMStateConfig and Agent live, defaults to
-          <code>inventory</code>.</p>
-          <pre><span class="c">// request</span>
+          <p>Servers on one MCE, <b>each its own run</b>. <code>server_names</code> is one server&rsquo;s
+          name or a list of 1&ndash;20, each once (case-insensitively), as add-server-to-mce and
+          uninstall-server-from-hc take it (since 2026-11-26); <code>mce_cluster</code> is accepted with or
+          without <code>ocp4-</code> (the run always uses the prefixed name) and is needed because it names
+          the activity queue of the worker inside that MCE; <code>namespace</code>, where the BMH,
+          NMStateConfig and Agent live, defaults to <code>inventory</code>. The reply follows what was sent:
+          one name is one run, a list is a per-run report &mdash; even a list of one.</p>
+          <pre><span class="c">// request — one server</span>
 {
-  "server_name": "ocp-cisco-m6-bat-yam-64c-512gb-WZP12345",
-  "mce_cluster": "mce-bat-yam-01",
-  "namespace":   "inventory"                    <span class="c">// optional, default "inventory"</span>
+  "server_names": "ocp-cisco-m6-bat-yam-64c-512gb-WZP12345",
+  "mce_cluster":  "mce-bat-yam-01",
+  "namespace":    "inventory"                   <span class="c">// optional, default "inventory"</span>
 }
 
 <span class="c">// 202 response</span>
 { "workflow_id": "remove-server-from-mce-ocp-cisco-m6-bat-yam-64c-512gb-wzp12345", "run_id": "…" }
 
 <span class="c">// 409 response — a removal of that server is still running</span>
-{ "detail": "A remove-server-from-mce run is already in flight for ocp-cisco-m6-bat-yam-64c-512gb-WZP12345" }</pre>
+{ "detail": "A remove-server-from-mce run is already in flight for server ocp-cisco-m6-bat-yam-64c-512gb-WZP12345" }
+
+<span class="c">// request — several servers</span>
+{
+  "server_names": [ "ocp-cisco-m6-bat-yam-64c-512gb-WZP12345",
+                    "ocp-cisco-m6-bat-yam-64c-512gb-WZP12346" ],
+  "mce_cluster":  "mce-bat-yam-01"
+}
+
+<span class="c">// 202 response — a server already being removed is "already_running", not a 409</span>
+{ "started": 1, "already_running": 1, "failed": 0,
+  "results": [ { "server_name": "ocp-cisco-m6-bat-yam-64c-512gb-WZP12345",
+                 "workflow_id": "remove-server-from-mce-ocp-cisco-m6-bat-yam-64c-512gb-wzp12345",
+                 "status": "started", "run_id": "…" },
+               { "server_name": "ocp-cisco-m6-bat-yam-64c-512gb-WZP12346",
+                 "workflow_id": "remove-server-from-mce-ocp-cisco-m6-bat-yam-64c-512gb-wzp12346",
+                 "status": "already_running" } ] }</pre>
           <p class="note">The body <b>forbids unknown fields</b> (422), and every field must be non-empty.
+          The old <code>server_name</code> field is a 422 pointing at <code>server_names</code>. A start
+          Temporal refuses is a 502 for one name and a <code>failed</code> item, which stops none of the
+          others, in a list.
           The id is the machine, lowercased, so one server is one removal however its serial was typed &mdash;
           and the same id whether it was started here or as another run&rsquo;s child.</p>
           <p class="note"><code>POST /workflows/server-lifecycle/remove-server</code>, the name before
@@ -516,13 +643,18 @@
     "found": true,                                <span class="c">// false: nothing of it was on the MCE</span>
     "powered_off": false,                         <span class="c">// metal3's delete powered it off</span>
     "agents_removed": [ "…" ],
-    "resources_removed": [ "NMStateConfig/nmstate-config-ocp-cisco-m6-bat-yam-64c-512gb-wzp12345",
+    "resources_removed": [ "NMStateConfig/ocp-cisco-m6-bat-yam-64c-512gb-wzp12345",
                            "BareMetalHost/ocp-cisco-m6-bat-yam-64c-512gb-wzp12345" ],
     "pxe_cleared": [ "bat-yam/0025b5000001", "bat-yam/0025b5000002" ],
     "pxe_kept":    [],                            <span class="c">// MACs that chain to another MCE</span>
     "pxe_failed":  [],                            <span class="c">// why the PXE cleanup could not be done</span>
     "lock_released": false,                       <span class="c">// no lock is touched since 2026-11-17</span>
-    "lock_detail": null
+    "lock_detail": null,
+    "vm_removed": false,                          <span class="c">// always set; true once a VM's host's VM is gone</span>
+    "vm_kv_cluster": null,                        <span class="c">// a VM's host: where its VM lived …</span>
+    "vm_name": null,
+    "delete_vm_workflow_id": null,                <span class="c">// … and the delete-vm that removed it</span>
+    "vm_storage_left": null                       <span class="c">// what delete-vm says stayed in the storage array</span>
   }
 }</pre>
           <p class="note">Run as the child of an uninstall-server-from-hc started before 2026-11-19, this whole
@@ -545,7 +677,7 @@
       <table>
         <thead><tr><th>field</th><th>required</th><th>meaning</th></tr></thead>
         <tbody>
-          <tr><td class="k">server_name</td><td class="muted">yes</td><td class="muted">The server&rsquo;s name. Lowercased for the BMH name, the NMStateConfig name and the workflow id.</td></tr>
+          <tr><td class="k">server_names</td><td class="muted">yes</td><td class="muted">One server&rsquo;s name, or a list of 1&ndash;20, each once &mdash; one run per server, each started with its own <code>server_name</code>. Lowercased for the BMH name, the NMStateConfig name and the workflow id.</td></tr>
           <tr><td class="k">mce_cluster</td><td class="muted">yes</td><td class="muted">The MCE, with or without <code>ocp4-</code>. Picks the queue <code>server-lifecycle-activity-&lt;mce_cluster&gt;</code>.</td></tr>
           <tr><td class="k">namespace</td><td class="muted">no &mdash; <code>inventory</code></td><td class="muted">The InfraEnv&rsquo;s namespace on the MCE. The recorded run always carries it.</td></tr>
         </tbody>
@@ -559,8 +691,10 @@
         <tbody>
           <tr><td class="k">pending</td><td class="muted">Run accepted, nothing read yet</td><td class="muted">&mdash;</td></tr>
           <tr><td class="k">inspecting</td><td class="muted">BMH, NMStateConfig and Agents &mdash; reads only; a bound Agent stops the run here</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">checking-vm</td><td class="muted">A VM&rsquo;s host: its VM checked on its KV cluster &mdash; reads only</td><td class="muted">none: its worker is waited for</td></tr>
           <tr><td class="k">removing-host</td><td class="muted">The NMStateConfig and the BMH deleted, no finalizer touched &mdash; only with a BMH or NMStateConfig</td><td class="muted">seconds</td></tr>
-          <tr><td class="k">awaiting-bmh-deletion</td><td class="muted">The BMH every 15 s until metal3 lets it go (it powers the host off first), then the BMC Secret if it outlived it</td><td class="muted">&le; 15 min</td></tr>
+          <tr><td class="k">awaiting-bmh-deletion</td><td class="muted">The BMH every 15 s until metal3 lets it go (it powers the host off first), then the BMC Secret if it outlived it</td><td class="muted">&le; 15 min; a VM&rsquo;s host none</td></tr>
+          <tr><td class="k">deleting-vm</td><td class="muted">A VM&rsquo;s host: delete-vm, started the moment metal3 let the host go</td><td class="muted">none: delete-vm never gives up</td></tr>
           <tr><td class="k">powering-off</td><td class="muted">Only on a run started before 2026-11-24: <code>spec.online: false</code>, then <code>status.poweredOn</code> every 15 s &mdash; only with a BMH</td><td class="muted">&le; 10 min</td></tr>
           <tr><td class="k">removing-agent</td><td class="muted">The Agents, each re-checked unbound &mdash; only with Agents</td><td class="muted">seconds</td></tr>
           <tr><td class="k">removing-pxe-boot</td><td class="muted">The host&rsquo;s MACs off its own site&rsquo;s PXE VM &mdash; only with known MACs; best effort</td><td class="muted">&le; 10 min per call</td></tr>
@@ -579,6 +713,8 @@
           <tr><td class="k">workflow</td><td class="muted"><code>RemoveServerFromMceWorkflow</code> on <code>remove-server-from-mce-workflow</code>, in the <code>workflows-orchestrator</code> brain</td></tr>
           <tr><td class="k">cluster and server-scan calls</td><td class="muted"><code>server-lifecycle-activity-&lt;mce_cluster&gt;</code>, polled by the <code>server-lifecycle-worker</code> running inside that MCE</td></tr>
           <tr><td class="k">inventory-segment lookup</td><td class="muted"><code>segment-lifecycle-activity</code>, the segment-lifecycle worker</td></tr>
+          <tr><td class="k">a VM&rsquo;s check</td><td class="muted"><code>vm-lifecycle-activity-&lt;kv cluster&gt;</code>, the <code>vm-lifecycle-worker</code> inside that KV cluster</td></tr>
+          <tr><td class="k">a VM&rsquo;s delete</td><td class="muted"><code>DeleteVmWorkflow</code> on <code>delete-vm-workflow</code>, as this run&rsquo;s child</td></tr>
           <tr><td class="k">runs from before 2026-11-01</td><td class="muted"><code>RemoveServerWorkflow</code> on <code>remove-server-workflow</code>, ids <code>remove-server-&lt;server&gt;</code> &mdash; kept only until no such run is open</td></tr>
         </tbody>
       </table>
@@ -594,7 +730,9 @@
     </div>
 
     <h3 style="margin:28px 0 10px">Runs recorded before a change</h3>
-    <p class="note">Five changes are gated so runs already in flight replay unchanged:
+    <p class="note">Six changes are gated so runs already in flight replay unchanged:
+    <code>remove-server-deletes-vm</code> (asked only for a host with the VM labels: before it, a VM&rsquo;s host
+    was removed like bare metal and its VM left on its KV cluster),
     <code>remove-server-pxe-cleanup</code> (before it, no PXE cleanup),
     <code>remove-server-pxe-own-site</code> (before it, every PXE VM the worker knows was swept, and the first
     refusal failed the run), <code>remove-server-release-own-mce-lock</code> (from it, the run released
@@ -613,6 +751,8 @@
       <li>No removal of the InfraEnv&rsquo;s shared boot entry, or of another MCE&rsquo;s PXE entry.</li>
       <li>No read or release of server-scan&rsquo;s install lock &mdash; it is its holder&rsquo;s.</li>
       <li>No undo &mdash; a failure leaves everything as it is, and a re-run carries on.</li>
+      <li>No VM deleted before its host: metal3 needs the VM to power the host off.</li>
+      <li>No VM that is not the one its host&rsquo;s labels name &mdash; a hand-made VM, another MCE&rsquo;s.</li>
     </ul>
   </section>
 

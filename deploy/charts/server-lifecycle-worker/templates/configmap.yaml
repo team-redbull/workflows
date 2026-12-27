@@ -18,8 +18,14 @@ data:
   TEMPORAL_TLS_CA: /etc/temporal-tls/ca.crt
   TEMPORAL_TLS_SERVER_NAME: {{ .Values.temporal.tls.serverName | default (first (splitList ":" .Values.temporal.host)) | quote }}
   {{- end }}
+  {{- if include "slw.standaloneBmcSecret" . }}
+  STANDALONE_BMC_CREDENTIALS_DIR: /etc/standalone-bmc
+  {{- end }}
   {{- with .Values.pxeMap.urls }}
   PXE_MAP_URLS: {{ toJson . | quote }}
+  {{- end }}
+  {{- with .Values.kubevirt.bmcHostTemplate }}
+  KUBEVIRT_BMC_HOST_TEMPLATE: {{ . | quote }}
   {{- end }}
   {{- with .Values.day1.repoUrl }}
   DAY1_REPO_URL: {{ . | quote }}
@@ -27,5 +33,6 @@ data:
   {{- with .Values.day1.validateCommand }}
   DAY1_VALIDATE_COMMAND: {{ . | quote }}
   {{- end }}
+  ASSISTED_SERVICE_NAMESPACE: {{ .Values.assistedService.namespace | quote }}
   ARGO_NAMESPACE: {{ .Values.argo.namespace | quote }}
   ARGO_VALUES_REF: {{ .Values.argo.valuesRef | quote }}

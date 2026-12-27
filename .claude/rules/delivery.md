@@ -18,8 +18,12 @@ Checker ids in brackets.
   (`activities/<limb>/Dockerfile`, CMD `activities.<limb>.worker_init`), and the docs
   site (`docs/Dockerfile`). [DL001]
 - **`build.yml`**: the `test` job runs the whole suite on every push and every image job
-  needs it, so a red test builds nothing and bumps nothing. `changes` decides which images
-  a push touches: `scripts/image_changes.py` builds an image only when a file IT LOADS
+  needs it, so a red test builds nothing and bumps nothing. Before the suite it runs the
+  dead-code gates (CLAUDE.md §9): `ruff check .` (F401, F841), `vulture` and
+  `scripts/check_image_dependencies.py` (deptry per image), pinned in
+  `requirements-dev.txt`, configured in `pyproject.toml`. A finding is deleted; only what a
+  framework or another project reaches is named there, with its reason. `changes` decides
+  which images a push touches: `scripts/image_changes.py` builds an image only when a file IT LOADS
   changed (the imports followed from its entrypoint; its Dockerfile and requirements),
   measured since the last fully successful run on the branch, and builds WIDE whenever it
   cannot tell (a data file, a deletion, `.dockerignore`). What only decides how CI runs is
@@ -59,7 +63,9 @@ Checker ids in brackets.
   every REQUIRED settings key of its limb (a field without a default); none templates a
   Namespace. [DL005]
 - **Requirements**: `shared/` adds nothing beyond temporalio + pydantic; each limb's deps in
-  its own `requirements.txt`, all pulled into `requirements-dev.txt` for the tests.
+  its own `requirements.txt`, all pulled into `requirements-dev.txt` for the tests. Each
+  image's file declares what the files that image loads import, and nothing more
+  (`scripts/check_image_dependencies.py`, deptry over `image_changes.py`'s set).
 - **Docs follow the code in the same change** (the skill's step 3): one page per workflow
   the API starts, `docs/site/<domain>/<workflow>.html` (copy an existing page's `<head>`
   and topbar, set `data-page`), its CATALOGUE entry in `docs/site/assets/nav.js` (`href:

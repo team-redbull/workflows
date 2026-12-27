@@ -53,7 +53,7 @@
     deadline &mdash; the run <b>deletes everything it may and then FAILS</b>, naming each volume. It is
     never a success with a note.</p>
     <div class="facts">
-      <div class="fact"><span class="k">Trigger</span><span class="v">none &mdash; a child workflow (remove-server-from-mce is to start it)</span></div>
+      <div class="fact"><span class="k">Trigger</span><span class="v">none &mdash; the awaited child of remove-server-from-mce, for a VM&rsquo;s host</span></div>
       <div class="fact"><span class="k">Workflow id</span><span class="v">delete-vm-&lt;kv cluster&gt;_&lt;vm name&gt;</span></div>
       <div class="fact"><span class="k">Workflow queue</span><span class="v">delete-vm-workflow</span></div>
       <div class="fact"><span class="k">Activity queue</span><span class="v">vm-lifecycle-activity-&lt;kv cluster&gt; (the worker inside that KV cluster)</span></div>
@@ -61,9 +61,14 @@
     <p class="note"><b>It has no route on purpose</b> (decided 2026-11-26). delete-vm holds no credential for
     an MCE, so it cannot check that the VM&rsquo;s BareMetalHost is gone &mdash; and metal3 needs the VM&rsquo;s
     Redfish to release a host. <a href="/server-lifecycle/remove-server-from-mce.html">remove-server-from-mce</a>
-    stays the one public way to remove a VM, and is to start this run as its child once the host is gone;
-    <b>that integration is a later change</b>. Until then nothing starts delete-vm but a person with the
-    Temporal CLI.</p>
+    is the one public way to remove a VM: since 2026-11-30 it checks the VM with this run&rsquo;s own
+    inspection before it touches the host, and starts this run as its child the moment metal3 has let the host
+    go. A person may still start it with the Temporal CLI (below).</p>
+    <p class="note"><b>It never gives up on its cluster</b> (the operator, 2026-11-30: &ldquo;wait
+    forever&rdquo;). Its parent has deleted the VM&rsquo;s BareMetalHost &mdash; the only record on the MCE of
+    where the VM lives &mdash; so a failed run could not be re-run from there. A worker that is away is waited
+    for, a 403 is retried until the chart is synced, and a VM, DataVolume or claim that does not go is
+    waited on, round after round, the progress naming what holds it.</p>
   </div>
 </header>
 
@@ -98,9 +103,9 @@
           PersistentVolumes behind them &mdash; each with its reclaim policy, CSI driver and volume handle
           &mdash; VolumeSnapshots of them, and the pods mounting them. All of it is recorded in the
           run&rsquo;s history. <b>Nothing of the VM anywhere: the run COMPLETES</b>, <code>found: false</code>.</p>
-          <p class="muted">Observe-only. The one call with a schedule-to-start limit (5 min): nothing is
-          written yet, so a KV cluster with no worker fails the run here
-          (<code>KvClusterWorkerAbsentError</code>, naming the queue).</p>
+          <p class="muted">Observe-only, and with no pick-up limit: a KV cluster with no worker is waited for,
+          the run sitting in <code>inspecting</code>. (A run started before 2026-11-30 failed after 5 min,
+          <code>KvClusterWorkerAbsentError</code>.)</p>
         </div>
       </div>
 
@@ -145,6 +150,13 @@
           polls that both answered, kept in the heartbeat details. An outage of the cluster&rsquo;s API, or a
           worker that was away, adds nothing: a cluster that comes back after twenty minutes gets its whole
           deadline to finish what it was doing.</p>
+          <p><b>Still there at the deadline: another round, for as long as it takes.</b> While the
+          VirtualMachine, a DataVolume or a claim stands, the run waits another <b>60 minutes</b> of watching,
+          then another, and <code>progress.remaining</code> names what holds it &mdash; its finalizers, the pods
+          mounting a claim; <code>progress.rounds</code> counts them. Once it goes, the run carries on. Six
+          history events an hour: a year of waiting before history&rsquo;s limit. A PersistentVolume alone is
+          not waited on past the first round: that is its driver&rsquo;s to finish, and a snapshot may keep it
+          for good on some drivers &mdash; it is reported, below.</p>
         </div>
       </div>
 
@@ -159,8 +171,7 @@
           lists the PersistentVolumes that went with the VM, each with its CSI driver and volume handle
           &mdash; the record of what left the array.</p>
           <p><b>Failed, after the deletes</b> &mdash; <code>VmVolumesLeftInStorageError</code> when the storage
-          is not provably clean, <code>VmDeletionTimeoutError</code> when the VM, a DataVolume or a claim is
-          still there. Both below.</p>
+          is not provably clean, below. remove-server-from-mce then completes the removal and lists it.</p>
         </div>
       </div>
 
@@ -201,8 +212,9 @@
     <div class="sec-head">
       <div class="eyebrow">When it stops</div>
       <h2>Delete, then fail; everything else is out-waited</h2>
-      <p class="lede">Every error below is a <b>FAILED run</b>. Two of the three the workflow raises come
-      <b>after</b> every delete was sent; the worker&rsquo;s fail the run after one attempt.</p>
+      <p class="lede">Every error below is a <b>FAILED run</b>. The one the workflow raises today comes
+      <b>after</b> every delete was sent; the worker&rsquo;s fail the run after one attempt. The other two are
+      raised only by runs started before 2026-11-30.</p>
     </div>
 
     <h3 style="margin:0 0 10px">Raised by the workflow itself</h3>
@@ -210,9 +222,9 @@
       <table>
         <thead><tr><th>error</th><th>when</th><th>what a person does</th></tr></thead>
         <tbody>
-          <tr><td class="k">KvClusterWorkerAbsentError</td><td class="muted"><b>inspecting</b>: nothing polled <code>vm-lifecycle-activity-&lt;kv cluster&gt;</code> for 5 minutes. Nothing was read and nothing was deleted.</td><td class="muted">The worker inside that KV cluster is not running, cannot reach Temporal, or is deployed under another <code>kvCluster</code> than the day1 file name. Bring it up, then run again.</td></tr>
+          <tr><td class="k">KvClusterWorkerAbsentError</td><td class="muted">Only a run started before 2026-11-30. <b>inspecting</b>: nothing polled <code>vm-lifecycle-activity-&lt;kv cluster&gt;</code> for 5 minutes. Nothing was read and nothing was deleted.</td><td class="muted">The worker inside that KV cluster is not running, cannot reach Temporal, or is deployed under another <code>kvCluster</code> than the day1 file name. Bring it up, then run again.</td></tr>
           <tr><td class="k">VmVolumesLeftInStorageError</td><td class="muted">The VM, its DataVolumes and its claims are gone, and one of these stands: a PersistentVolume with reclaim policy <code>Retain</code> (now <code>Released</code>; its volume is kept by design); a PersistentVolume of another policy still there after the 15 minutes (the CSI driver has not deleted the volume); a VolumeSnapshot of one of the VM&rsquo;s disks (the storage keeps the volume under a snapshot even after its PersistentVolume is gone); a look-alike claim. The message names each PersistentVolume with its CSI driver and volume handle, each snapshot and each such claim.</td><td class="muted">Delete the volume in the array by its handle and then its PersistentVolume; or the snapshot, if nobody needs it; or see the CSI provisioner&rsquo;s log. Then run again.</td></tr>
-          <tr><td class="k">VmDeletionTimeoutError</td><td class="muted">The VirtualMachine, a DataVolume or a claim was still there after the 15 minutes. The message names each with its finalizers and the pods mounting it.</td><td class="muted">Something holds the object: a guest that does not shut down, a pod still mounting a claim, a finalizer nobody removes. Fix that, then run again.</td></tr>
+          <tr><td class="k">VmDeletionTimeoutError</td><td class="muted">Only a run started before 2026-11-30 (newer runs wait on). The VirtualMachine, a DataVolume or a claim was still there after the 15 minutes. The message names each with its finalizers and the pods mounting it.</td><td class="muted">Something holds the object: a guest that does not shut down, a pod still mounting a claim, a finalizer nobody removes. Fix that, then run again.</td></tr>
         </tbody>
       </table>
     </div>
@@ -223,7 +235,6 @@
         <thead><tr><th>error</th><th>when</th></tr></thead>
         <tbody>
           <tr><td class="k">VmIdentityConflictError</td><td class="muted">The VirtualMachine of that name is not the one asked for: no <code>redbull.io/created-by</code> label, another MCE, another run id, another MAC, or another cluster&rsquo;s <code>redbull.io/kv-cluster</code>. The message says which. Checked at the inspection and again at the delete. Nothing was deleted.</td></tr>
-          <tr><td class="k">KvClusterAccessError</td><td class="muted">The cluster&rsquo;s API refused the worker&rsquo;s ServiceAccount (403): its ClusterRole predates delete-vm. <b>The chart ships before the image</b> (below).</td></tr>
           <tr><td class="k">KvClusterMismatchError</td><td class="muted">The worker on that queue is deployed for another KV cluster.</td></tr>
           <tr><td class="k">VmRequestRejectedError</td><td class="muted">The cluster&rsquo;s API refused a request as sent (400/422).</td></tr>
         </tbody>
@@ -231,9 +242,10 @@
     </div>
     <p class="note" style="margin-top:10px">Everything else is <b>retried without bound</b>, backing off from 2 s
     to at most 1 min: the cluster&rsquo;s API failing or unreachable (<code>KvClusterApiError</code>: 5xx, 401,
-    429, a timeout, a dropped connection). The run stays RUNNING in its phase, the failure showing on the
-    activity in the Temporal UI. The delete and the wait carry <b>no</b> schedule-to-start limit: once a
-    delete was sent, a worker pod away for five minutes must not fail a run that only has to wait for it.</p>
+    429, a timeout, a dropped connection) and, since 2026-11-30, a <b>403</b> (<code>KvClusterAccessError</code>:
+    the ClusterRole predates delete-vm, retried until the chart is synced). The run stays RUNNING in its phase,
+    the failure showing on the activity in the Temporal UI. No call carries a schedule-to-start limit: a worker
+    that is away is waited for.</p>
     <p class="note"><b>A cancel</b> ends the run CANCELED and undoes nothing &mdash; a delete has no rollback.
     Nothing runs on an exit path.</p>
   </section>
@@ -250,8 +262,8 @@
       &mdash; found by the same rule, whether or not the VirtualMachine still exists.</li>
       <li>After a <b>delete, then fail</b>, a re-run fails the same way, deleting nothing, until a person has
       removed the snapshot or the Released volume. Then it completes, <code>found: false</code>.</li>
-      <li>After a <code>VmDeletionTimeoutError</code>, a re-run finds what is left and waits for it again,
-      with a fresh 15 minutes.</li>
+      <li>After a <code>VmDeletionTimeoutError</code> (a run from before 2026-11-30), a re-run finds what is
+      left and waits for it, for as long as it takes.</li>
       <li>Inside one run every activity is idempotent: the delete reads the cluster again on each attempt,
       and the wait resumes its watching from its last heartbeat.</li>
       <li>No zone lock is taken: freeing room only makes a concurrent create-vm run&rsquo;s figures err on the
@@ -264,9 +276,12 @@
     <div class="sec-head">
       <div class="eyebrow">Child only</div>
       <h2>How it is started and how you watch it</h2>
-      <p class="lede">No HTTP route starts it. Its parent starts it as an awaited child on
-      <code>delete_vm_workflow_id(kv_cluster, vm_name)</code>, queue <code>delete-vm-workflow</code>. By hand,
-      for a VM whose host is already out of its MCE:</p>
+      <p class="lede">No HTTP route starts it. remove-server-from-mce starts it as an awaited child, ABANDON on
+      parent close and never handed the parent&rsquo;s cancel, on
+      <code>delete_vm_workflow_id(kv_cluster, vm_name)</code>, queue <code>delete-vm-workflow</code>, with
+      <code>created_by</code> from the host&rsquo;s <code>redbull.io/created-by</code> label. By hand, for a VM
+      whose host is already out of its MCE (a removal&rsquo;s <code>DeleteVmFailedError</code> names these
+      values):</p>
     </div>
 <pre>temporal workflow start --type DeleteVmWorkflow --task-queue delete-vm-workflow \
   --workflow-id delete-vm-ocp4-prod-kv-five-az1-a_ocp-c200-kv32-five-k7q2m9xd \
@@ -328,11 +343,11 @@
         <thead><tr><th>phase</th><th>Meaning</th><th>Normal duration</th></tr></thead>
         <tbody>
           <tr><td class="k">pending</td><td class="muted">Run accepted, nothing read yet</td><td class="muted">instant</td></tr>
-          <tr><td class="k">inspecting</td><td class="muted">The identity check, and what is there</td><td class="muted">seconds; fails after 5 min with no worker</td></tr>
+          <tr><td class="k">inspecting</td><td class="muted">The identity check, and what is there</td><td class="muted">seconds; with no worker, as long as it is away</td></tr>
           <tr><td class="k">deleting</td><td class="muted">The VM, its DataVolumes, its claims</td><td class="muted">seconds</td></tr>
-          <tr><td class="k">awaiting-release</td><td class="muted">Polling every 8 s until nothing is left &mdash; <b>bounded, &le; 15 min of watching</b></td><td class="muted">seconds for a Halted VM; minutes when a guest shuts down</td></tr>
+          <tr><td class="k">awaiting-release</td><td class="muted">Polling every 8 s until nothing is left &mdash; 15 min of watching, then 60-min rounds while the VM, a DataVolume or a claim stays</td><td class="muted">seconds for a Halted VM; minutes when a guest shuts down</td></tr>
           <tr><td class="k">completed</td><td class="muted">Nothing of the VM is left, or nothing was there</td><td class="muted">&mdash;</td></tr>
-          <tr><td class="k">failed</td><td class="muted">Deleted, and something is left: see the failure</td><td class="muted">&mdash;</td></tr>
+          <tr><td class="k">failed</td><td class="muted">Deleted, and storage is left in the array: see the failure</td><td class="muted">&mdash;</td></tr>
         </tbody>
       </table>
     </div>
@@ -346,7 +361,8 @@
     PersistentVolume or a snapshot.</p>
     <p class="note"><b>Deploy order: the chart (its RBAC) on every KV cluster &rarr; the brain &rarr; the
     vm-lifecycle image.</b> An old image answers &ldquo;not registered&rdquo; and the run waits; a new image on
-    an old ClusterRole answers 403, which is permanent &mdash; so the chart goes first.</p>
+    an old ClusterRole answers 403, which the run now retries &mdash; it waits too, but every VM removal on
+    that cluster stalls until the chart is synced, so the chart still goes first.</p>
 
     <h3 style="margin:28px 0 10px">Known limits</h3>
     <ul>
@@ -367,7 +383,8 @@
       deleted like a boot ISO&rsquo;s, and listed in <code>import_sources_deleted</code>.</li>
       <li>A VolumeImportSource whose claim is already gone is not found again (its name was on the claim).
       It is a small object, not storage.</li>
-      <li>Nothing starts delete-vm yet: wiring it into remove-server-from-mce is a later change.</li>
+      <li>A VM whose host was removed by hand, or before 2026-11-30, has no removal to start delete-vm:
+      start it by hand.</li>
     </ul>
   </section>
 

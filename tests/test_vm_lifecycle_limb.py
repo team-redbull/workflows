@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import dataclasses
 import json
 import os
 from datetime import UTC, datetime, timedelta
@@ -785,7 +784,7 @@ class TestKubevirtApiReads:
         assert len(await api.list_vms("redfish-enabled=true")) == 2
         assert len(await api.list_vms()) == 2
         assert len(await api.list_vmis()) == 1
-        first, second, third, fourth, fifth = custom.calls
+        first, second, third, _, fifth = custom.calls
         assert first[1] == ("kubevirt.io", "v1", "virtualmachines") and first[2]["label_selector"] == "redfish-enabled=true"
         assert second[2]["_continue"] == "1"
         assert "label_selector" not in third[2]

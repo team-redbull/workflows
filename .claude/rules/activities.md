@@ -41,6 +41,14 @@ CLAUDE.md §1, §2, §5, §6, §7. Checker ids in brackets.
   `day1_repo.main_snapshot`), which asks the remote for its head every time and clones only
   when it moved, and returns the `revision` it read. The limb's module keeps only its file
   and its "already done" rule. No generic git activities (CLAUDE.md §5). [AC008]
+  A read of a SHORT-LIVED branch (a caller's feature branch, a branch per cluster) takes
+  `git_repo.read_once`: a throwaway clone whose `BranchTree` cannot push, where a
+  snapshot would keep one clone per branch for the pod's life. Never a marked
+  read-only `fresh_clone` (retired 2026-12-06).
+- **The day2 sig tree is spelled in `shared/day2_paths.py`** (a cluster's folder, its csi
+  file, its nncp-pf values): a limb module builds a sig path with its helpers and
+  re-validates the typed parts it is handed (`sig_tree.location`,
+  `Day2PathInvalidError`), never from a literal. [AC009]
 - **day1 is read only through `Day1`** (`activities/day1_repo.py`): no day1 path literal
   (`sites/`, `mces/`, `hostedClusters`) in any other module of `activities/` or
   `workflow_domains/`; a write builds its path with `day1_repo.mce_dir` /

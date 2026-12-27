@@ -64,6 +64,8 @@ from temporalio.worker import Replayer
 from shared.consts import ADD_SERVER_TO_MCE_WORKFLOW_QUEUE
 from shared.exceptions import (
     AgentNeverAppearedError,
+    AgentServiceConfigMissingError,
+    BmcCredentialsMissingError,
     BmhConflictError,
     BmhDeletionTimeoutError,
     InfraEnvAgentLabelsError,
@@ -78,6 +80,7 @@ from shared.models.server_lifecycle import (
     ServerLockRecord,
 )
 from tests.test_add_server_to_mce_workflow import (
+    AGENT_LABELS,
     INPUT,
     SERVER_NAME,
     _application_error,
@@ -89,6 +92,7 @@ from tests.test_add_server_to_mce_workflow import (
     make_mock_activities,
     one_nic_up_server,
     scan_record,
+    standalone_ipmi_server,
     standalone_server,
     ucs_server,
 )
@@ -156,7 +160,8 @@ SCENARIOS: dict[str, Callable[[], Scenario]] = {
         input=_named(SERVER_NAME),
         fails_with=ServerNotAvailableError.__name__,
     ),
-    # allow_unhealthy: /servers/available refuses the named one-NIC server,
+    # allow_unhealthy (replaced by max_health 2026-11-26; a run recorded with it
+    # still does this): /servers/available refuses the named one-NIC server,
     # its stored record is read, the health refusals waived.
     "allow-unhealthy-one-nic": lambda: Scenario(
         mocks={"acquire_error": _refused(), "record": scan_record(one_nic_up_server())},
@@ -260,6 +265,49 @@ SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "rollback-bmh-still-deleting": lambda: Scenario(
         mocks={"agent_never_for": {SERVER_NAME}, "bmh_stays_deleting": {SERVER_NAME}},
         fails_with=BmhDeletionTimeoutError.__name__,
+    ),
+    # Since 2026-11-26 `max_health` (which replaced allow_unhealthy) goes to the
+    # allocation: a WARNING server accepted at MAJOR, installed and recorded.
+    "max-health-warning-server": lambda: Scenario(
+        mocks={
+            "candidates": [bondable_server().model_copy(update={"health_overall": "WARNING"})]
+        },
+        input=INPUT.model_copy(update={"max_health": "MAJOR"}),
+    ),
+    # Since 2026-12-07 (`bmc-credentials-precheck`) the BMC login is checked
+    # right after the lock: a STANDALONE server, driven over IPMI like a UCS
+    # blade, installed through the PXE VM ...
+    "standalone-ipmi-install": lambda: Scenario(
+        mocks={"candidates": [standalone_ipmi_server()]},
+    ),
+    # ... or, with no entry of its own in the standalone Secret, its lock given
+    # back and the run failed with nothing written.
+    "standalone-without-login": lambda: Scenario(
+        mocks={
+            "candidates": [standalone_ipmi_server()],
+            "no_bmc_login": {standalone_ipmi_server().name},
+        },
+        fails_with=BmcCredentialsMissingError.__name__,
+    ),
+    # Since 2026-12-13 (`add-server-draws-by-zone`) a pool draw on an InfraEnv
+    # labelled `topology.kubernetes.io/zone` asks server-scan for that zone only
+    # (every golden above, zoned labels included, draws from every zone) ...
+    "zoned-pool-install": lambda: Scenario(),
+    # ... and a zone label that is no `az<N>` fails before the draw.
+    "infraenv-zone-not-a-zone": lambda: Scenario(
+        mocks={"agent_labels": {**AGENT_LABELS, "topology.kubernetes.io/zone": "zone-a"}},
+        fails_with=InfraEnvAgentLabelsError.__name__,
+    ),
+    # Since 2026-12-14 (`add-server-assisted-service-precheck`) the MCE's
+    # Assisted Installer is checked before anything: an image service coming
+    # up is waited for (15 s polls) ...
+    "assisted-service-waited-for": lambda: Scenario(
+        mocks={"assisted_ready_after_polls": 3},
+    ),
+    # ... and no AgentServiceConfig fails the run at once.
+    "no-agentserviceconfig": lambda: Scenario(
+        mocks={"assisted_config_missing": True},
+        fails_with=AgentServiceConfigMissingError.__name__,
     ),
 }
 

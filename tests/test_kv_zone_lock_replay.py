@@ -158,8 +158,13 @@ def _replayer() -> Replayer:
     return Replayer(workflows=[KvZoneLockWorkflow], data_converter=pydantic_data_converter)
 
 
+# Hundreds of grants and releases crossing each other, and no jump of the clock: on a real dev
+# server, since the time-skipping one can hang or lose the lock there (Harness says how).
+_ON_A_REAL_SERVER = {"continue-as-new"}
+
+
 async def _record(name: str) -> WorkflowHistory:
-    async with Harness() as h:
+    async with Harness(real_time=name in _ON_A_REAL_SERVER) as h:
         run_id = await SCENARIOS[name](h)
         # The lock never completes: its history is fetched as it stands (or, of a run that
         # continued as new, the run that ended in the continue).

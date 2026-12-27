@@ -226,3 +226,45 @@ class TestFreshClone:
 
     async def test_the_default_branch_is_read_from_the_remote(self, remote):
         assert await git_repo.default_branch(repo_url=str(remote), token="", repo="day1") == "main"
+
+
+class TestReadOnce:
+    """git_repo.read_once: a short-lived branch cloned for one read, gone afterwards, no way to push."""
+
+    async def test_it_reads_the_branch_at_its_head_and_removes_the_clone(self, remote, tmp_path):
+        seed = tmp_path / "repo.git-seed"
+        _git("checkout", "-q", "-b", "feature/x", cwd=seed)
+        (seed / "csi.yaml").write_text("extraValuesFile: values-a.yaml\n")
+        _git("add", "-A", cwd=seed)
+        _git("-c", "user.name=seed", "-c", "user.email=seed@test", "commit", "-q", "-m", "csi", cwd=seed)
+        _git("push", "-q", "origin", "feature/x", cwd=seed)
+        head = _git("rev-parse", "feature/x", cwd=remote).strip()
+
+        async with git_repo.read_once(
+            repo_url=HOST + "repo.git", token=SECRET, repo="block", prefix="t-", branch="feature/x"
+        ) as tree:
+            assert (tree.path / "csi.yaml").read_text() == "extraValuesFile: values-a.yaml\n"
+            assert (tree.revision, tree.branch) == (head, "feature/x")
+            assert files_holding(tree.path, SECRET) == []
+            kept = tree.path
+        assert not kept.exists()
+
+    async def test_the_clone_is_removed_after_an_error(self, remote):
+        with pytest.raises(RuntimeError):
+            async with git_repo.read_once(repo_url=str(remote), token="", repo="block", prefix="t-", branch="main") as tree:
+                kept = tree.path
+                raise RuntimeError("the caller failed")
+        assert not kept.exists()
+
+    async def test_a_missing_branch_is_the_classified_error_with_the_callers_message(self, remote):
+        with pytest.raises(ValuesBranchNotFoundError, match="the request's branch"):
+            async with git_repo.read_once(
+                repo_url=str(remote), token="", repo="block", prefix="t-", branch="nope",
+                missing_message="no nope: the request's branch",
+            ):
+                pass
+
+    def test_what_it_yields_has_no_token_and_no_git_method(self, tmp_path):
+        tree = git_repo.BranchTree(path=tmp_path, revision="0" * 40, branch="b")
+        assert {f for f in vars(type(tree)) if not f.startswith("_")} <= {"path", "revision", "branch"}
+        assert not hasattr(tree, "token") and not hasattr(tree, "commit_and_push")

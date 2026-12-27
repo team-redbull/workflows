@@ -48,6 +48,8 @@ from activities.cluster_upgrade.activities import read_hosted_cluster, sync_argo
 from activities.server_lifecycle.activities import (
     acquire_servers,
     allocate_server,
+    check_assisted_service,
+    check_bmc_credentials,
     check_hosted_node,
     check_infra_env,
     clean_up_agent_machines,
@@ -87,6 +89,7 @@ from activities.server_lifecycle.activities import (
     set_host_online,
     teardown_bmh_resources,
     unmark_machines,
+    read_kubevirt_bmc_config,
     unregister_pxe_boot,
     watch_marked_machines,
 )
@@ -111,13 +114,16 @@ async def main() -> None:
         task_queue=_TASK_QUEUE,
         activities=[
             # add-server-to-mce (acquire_servers: runs recorded before allocate_server)
+            check_assisted_service,
             check_infra_env,
             allocate_server,
             acquire_servers,
             lookup_install_candidate,
             register_pxe_boot,
             publish_infra_env_boot,
+            read_kubevirt_bmc_config,
             unregister_pxe_boot,
+            check_bmc_credentials,
             create_bmc_secret,
             create_baremetal_host,
             create_nmstate_config,

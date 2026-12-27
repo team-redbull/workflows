@@ -64,6 +64,10 @@ from tests.test_remove_server_from_mce_workflow import (
     _Harness,
     make_mocks,
 )
+from tests.test_remove_server_from_mce_vm_workflow import CHILD as VM_CHILD
+from tests.test_remove_server_from_mce_vm_workflow import INPUT as VM_INPUT
+from tests.test_remove_server_from_mce_vm_workflow import _Harness as VmHarness
+from tests.test_remove_server_from_mce_vm_workflow import make_vm_mocks
 from workflow_domains.server_lifecycle.remove_server_from_mce import (
     RemoveServerFromMceWorkflow,
     RemoveServerWorkflow,
@@ -83,6 +87,9 @@ class Scenario:
     input: RemoveServerFromMceInput = field(default_factory=lambda: INPUT)
     # The ApplicationError type the run fails with; None = it completes.
     fails_with: str | None = None
+    # A VM's host (tests/test_remove_server_from_mce_vm_workflow.py): the stand-in
+    # delete-vm child's mode, and its harness; None = no VM.
+    vm_child: str | None = None
 
 
 SCENARIOS: dict[str, Callable[[], Scenario]] = {
@@ -125,6 +132,15 @@ SCENARIOS: dict[str, Callable[[], Scenario]] = {
         mocks={"state": WITH_MACS, "never_deleted": True},
         fails_with="BmhDeletionTimeoutError",
     ),
+    # Since 2026-11-30 (`remove-server-deletes-vm`): a VM's host — the VM checked,
+    # the host deleted, delete-vm as a child, then the Agent ...
+    "vm-host": lambda: Scenario(input=VM_INPUT, vm_child="ok"),
+    # ... metal3 holding the host past 15 min, waited on ...
+    "vm-host-metal3-slow": lambda: Scenario(input=VM_INPUT, vm_child="ok", mocks={"polls_until_gone": 70}),
+    # ... storage left in the array, listed, the removal completed ...
+    "vm-storage-left": lambda: Scenario(input=VM_INPUT, vm_child="storage"),
+    # ... and a delete-vm that fails for good: the MCE half, then the failure.
+    "vm-delete-failed": lambda: Scenario(input=VM_INPUT, vm_child="fail", fails_with="DeleteVmFailedError"),
 }
 
 
@@ -138,8 +154,14 @@ def _replayer() -> Replayer:
 
 async def _record(name: str) -> WorkflowHistory:
     scenario = SCENARIOS[name]()
-    _, acts = make_mocks(**scenario.mocks)
-    async with _Harness(acts) as client:
+    if scenario.vm_child is not None:
+        _, acts = make_vm_mocks(**scenario.mocks)
+        VM_CHILD["mode"] = scenario.vm_child
+        harness = VmHarness(acts)
+    else:
+        _, acts = make_mocks(**scenario.mocks)
+        harness = _Harness(acts)
+    async with harness as client:
         handle = await client.start_workflow(
             RemoveServerFromMceWorkflow.run,
             RemoveServerFromMceRunArgs(input=scenario.input),

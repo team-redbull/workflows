@@ -22,7 +22,9 @@ CLASSIFICATION — everything a retry cannot fix is named, the rest is transient
   * 409 AlreadyExists on a create -> NameTaken: the caller draws another MAC.
   * 404 -> None / False / NotFound: each caller knows what an absent object means
     (a cluster that serves no VolumeSnapshots has none: an empty list).
-  * 403 -> KvClusterAccessError (permanent): the chart's ClusterRole lacks a verb.
+  * 403 -> KvClusterAccessError: the chart's ClusterRole lacks a verb. create-vm
+    treats it as permanent; delete-vm (and remove-server-from-mce's check) retry it
+    until the chart is synced (2026-11-30: their caller has deleted the host).
   * 400, 422 -> VmRequestRejectedError (permanent): the same body is refused again.
   * everything else — 5xx, 401 (a rotated ServiceAccount token), 429, 410, a
     timeout, a dropped connection — KvClusterApiError (retried).

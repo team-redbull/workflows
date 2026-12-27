@@ -45,6 +45,7 @@ from shared.consts import (
 from shared.models.server_lifecycle import (
     AddServerToMceInput,
     AddServerToMceRunArgs,
+    MaxHealth,
     PublishInfraEnvToPxeServerInput,
     PublishInfraEnvToPxeServerRunArgs,
     RemoveServerFromMceInput,
@@ -162,6 +163,20 @@ def _refuse_candidate_count(data: Any) -> Any:
     return data
 
 
+def _refuse_allow_unhealthy(data: Any) -> Any:
+    """`allow_unhealthy` was replaced by `max_health` on 2026-11-26 (the operator):
+    a health LEVEL, for a pool draw and named servers alike. A caller still
+    sending it is told so, whatever its value, rather than given a bare "extra
+    field"."""
+    if isinstance(data, dict) and "allow_unhealthy" in data:
+        raise ValueError(
+            "`allow_unhealthy` was removed: send `max_health` (WARNING, MAJOR or CRITICAL) "
+            "for the worst server-scan health tier to accept — the network must still be "
+            "HEALTHY at every tier"
+        )
+    return data
+
+
 def _refuse_keep_inventory(data: Any) -> Any:
     """`keep_inventory` was removed on 2026-11-02, and since 2026-11-19 every
     uninstall leaves the server in the MCE as a free Agent: there is nothing
@@ -203,9 +218,10 @@ def _count_statuses(results: list[Any]) -> dict[str, int]:
 class AddServerToMceRequest(BaseModel):
     """The add-server-to-mce request body: one shape for every way of asking.
 
-    Which servers: with none named, the InfraEnv's pool picks `count` healthy
-    ones (1 unless sent); `server_names` names the machines instead, one or a
-    list. Either way every server is a run of its own (`run_input`).
+    Which servers: with none named, the InfraEnv's pool picks `count` of them
+    (1 unless sent); `server_names` names the machines instead, one or a list.
+    Either way every server is a run of its own (`run_input`), at the
+    `max_health` asked (HEALTHY unless sent).
 
     Deliberately NOT AddServerToMceInput, nor a subclass of it: a request is no
     longer one run. That model is decoded from Temporal history on every
@@ -221,15 +237,16 @@ class AddServerToMceRequest(BaseModel):
     infra_env: str = Field(
         min_length=1,
         description=(
-            "The InfraEnv to fill. Its name states the hardware "
-            "(`cisco-m6-bat-yam-64c-512gb`), so it is also the pool: the healthy, "
-            "unclaimed servers server-scan lists as `ocp-<infra_env>-…`."
+            "The InfraEnv to fill. Its agentLabels (`redbull.io/flavor`, `size`, "
+            "`site`) state the hardware, so they are also the pool: the unclaimed "
+            "servers server-scan lists as `ocp-<flavor>-<size>-<site>-…`."
         ),
     )
     mce_cluster: str = Field(min_length=1, description=_MCE_CLUSTER_DESCRIPTION)
     # `namespace` and `labels` are HIDDEN from the OpenAPI schema and Swagger
     # (the operator, 2026-11-09): expert knobs, so a request is `infra_env` +
-    # `mce_cluster` + `count` or `server_names`. Sent anyway, each is validated
+    # `mce_cluster` + `count` or `server_names`, and `max_health` for a tier
+    # worse than HEALTHY. Sent anyway, each is validated
     # and used exactly as before, and unsent each keeps its default. Pinned by
     # TestTheHiddenExpertFields in test_server_lifecycle_api.py. (`candidate_count`
     # was the third, until each run was allocated one server: now a 422.)
@@ -260,28 +277,40 @@ class AddServerToMceRequest(BaseModel):
         ge=1,
         le=_MAX_INSTALLS_PER_REQUEST,
         description=(
-            "Let the pool pick this many healthy servers and install them IN "
-            "PARALLEL, one run each. Omitted, the pool picks one. Runs already "
+            "Let the pool pick this many servers (at `max_health`) and install them "
+            "IN PARALLEL, one run each. Omitted, the pool picks one. Runs already "
             "going on the pool are stepped over, so asking again — with or "
             "without `count` — adds installs rather than colliding."
+        ),
+    )
+    # Replaced the hidden `allow_unhealthy` (the operator, 2026-11-26): a level,
+    # shown in Swagger, for a pool draw and named servers alike. server-scan
+    # tries the best tier first and never hands out a server whose network is
+    # not HEALTHY, at any tier — so a server with one NIC up is not installable
+    # through any level.
+    max_health: MaxHealth = Field(
+        default="HEALTHY",
+        description=(
+            "The worst server-scan health tier a server may have, in any case "
+            "(`major` = `MAJOR`). `HEALTHY` (the "
+            "default) takes healthy servers only; `WARNING`, `MAJOR` or `CRITICAL` "
+            "also accept that tier and every better one, best first — for `MAJOR`, "
+            "a HEALTHY server, else a WARNING one, else a MAJOR one. For a pool draw "
+            "and `server_names` alike. The network must be HEALTHY at every tier "
+            "(two link-up NICs read). A server installed below HEALTHY is named in "
+            "the run's `allowed_unhealthy`."
         ),
     )
     labels: SkipJsonSchema[dict[str, str]] = Field(
         default_factory=dict, description="Extra labels for each BareMetalHost."
     )
-    # HIDDEN ON PURPOSE — the operator's "easter egg" (CLAUDE.md §4): out of the
-    # OpenAPI schema and Swagger (SkipJsonSchema; tests/test_server_lifecycle_api.py
-    # checks /openapi.json), the README, the docs site and every UI. Install the
-    # NAMED servers although their own condition fails a health check; never
-    # past a safety refusal. Each waiver lands in the run's progress and result.
-    # Not dead code: it is how an incident installs a server with one NIC up.
-    allow_unhealthy: SkipJsonSchema[bool] = False
 
     @model_validator(mode="before")
     @classmethod
     def _retired_fields(cls, data: Any) -> Any:
-        # The field was `server_name`, one machine; `candidate_count` is gone.
-        return _refuse_candidate_count(_refuse_server_name(data))
+        # The field was `server_name`, one machine; `candidate_count` is gone;
+        # `allow_unhealthy` is `max_health` now.
+        return _refuse_allow_unhealthy(_refuse_candidate_count(_refuse_server_name(data)))
 
     @field_validator("mce_cluster")
     @classmethod
@@ -289,6 +318,14 @@ class AddServerToMceRequest(BaseModel):
         """Canonical before the run starts: the name finds the VLAN in the
         Segments Manager and builds the queue only that MCE's worker polls."""
         return canonical_mce_cluster(value)
+
+    @field_validator("max_health", mode="before")
+    @classmethod
+    def _tier_in_any_case(cls, value: Any) -> Any:
+        """`major`, `Major` and `MAJOR` are one tier (the operator, 2026-11-26), and
+        the run always carries server-scan's spelling. Anything else is left for
+        the enum to refuse."""
+        return value.upper() if isinstance(value, str) else value
 
     @field_validator("server_names", mode="before")
     @classmethod
@@ -309,13 +346,6 @@ class AddServerToMceRequest(BaseModel):
                 "`count` only applies when the pool picks the servers, and "
                 "`server_names` installs exactly the machines named; send one or the other"
             )
-        if self.allow_unhealthy and self.server_names is None:
-            raise ValueError(
-                "`allow_unhealthy` only applies to servers named in `server_names`: it "
-                "waives health refusals for exactly those machines, and a draw from the "
-                "pool (with or without `count`) would hand out whichever unhealthy "
-                "server came first"
-            )
         return self
 
     def run_input(self, *, server_name: str | None = None) -> AddServerToMceInput:
@@ -326,7 +356,7 @@ class AddServerToMceRequest(BaseModel):
             namespace=self.namespace,
             server_name=server_name,
             labels=self.labels,
-            allow_unhealthy=self.allow_unhealthy,
+            max_health=self.max_health,
         )
 
 
@@ -387,11 +417,16 @@ async def start_add_server_to_mce(
     """Install servers into an InfraEnv — returns immediately (202).
 
     The body names the INFRAENV to fill and the MCE cluster it belongs to. The
-    InfraEnv's name states which hardware it is for
-    (`cisco-m6-bat-yam-64c-512gb` — vendor, model, site, cores, memory), so it
-    also selects the servers: the healthy, unclaimed machines server-scan lists
-    under that name. The VLAN is not an input: it is read from the MCE's own
-    inventory segment in the Segments Manager.
+    InfraEnv's agentLabels (`redbull.io/flavor`, `size`, `site`) state which
+    hardware it is for, so they also select the servers: the unclaimed
+    machines server-scan lists as `ocp-<flavor>-<size>-<site>-…`. The VLAN is
+    not an input: it is read from the MCE's own inventory segment in the
+    Segments Manager.
+
+    **`max_health`** is the worst server-scan health tier a server may have:
+    `HEALTHY` unless sent; `WARNING`, `MAJOR` or `CRITICAL` also accept that
+    tier and every better one, the best first (for `MAJOR`: HEALTHY, else
+    WARNING, else MAJOR). The network must be HEALTHY at every tier.
 
     EVERY SERVER IS ITS OWN WORKFLOW RUN, with its own id, status and failure;
     there is never one run for a batch. The body decides how many:
@@ -418,8 +453,8 @@ async def start_add_server_to_mce(
     server-scan's reasons); a named machine another run holds fails its own run.
 
     Poll GET /workflows/runs/{workflow_id} (one per run) for progress/result.
-    No healthy server matching, a server without two link-up NICs on distinct
-    physical ports, or a host that never registers an Agent all surface there
+    No server matching at `max_health`, a server without two link-up NICs on
+    distinct physical ports, or a host that never registers an Agent all surface there
     as a FAILED run — not as a 4xx here. A failed run has given its server
     back; asking again starts a new run with a new server.
     """
@@ -576,11 +611,27 @@ async def _start_named_installs(
     return AddServerToMceBatchResponse(**_count_statuses(results), results=results)
 
 
-class RemoveServerFromMceRequest(RemoveServerFromMceInput):
-    """The remove-server-from-mce request body: strict at the edge, namespace defaulted here."""
+class RemoveServerFromMceRequest(BaseModel):
+    """The remove-server-from-mce request body: which machines, on which MCE.
+
+    `server_names`, as add-server-to-mce and uninstall-server-from-hc take it
+    (the operator, 2026-11-26): one name or a list, each its own run. Its OWN
+    model, not a RemoveServerFromMceInput subclass, for add-server-to-mce's
+    reason: one request is many runs, each built by `run_input` with ONE
+    `server_name`.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
+    server_names: _ServerName | _ServerNameList = Field(
+        description=(
+            "The machines to take out of the MCE's inventory (server-scan names): one "
+            f"name, or a list of up to {_MAX_INSTALLS_PER_REQUEST}, each once. Each is "
+            "its own run."
+        ),
+    )
+    mce_cluster: str = Field(min_length=1, description=_MCE_CLUSTER_DESCRIPTION)
+    # Defaulted HERE, at the edge, for the reason AddServerToMceRequest gives.
     namespace: str = Field(
         default=_DEFAULT_NAMESPACE,
         min_length=1,
@@ -589,7 +640,12 @@ class RemoveServerFromMceRequest(RemoveServerFromMceInput):
             f"the MCE. Defaults to `{_DEFAULT_NAMESPACE}`."
         ),
     )
-    mce_cluster: str = Field(min_length=1, description=_MCE_CLUSTER_DESCRIPTION)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _retired_fields(cls, data: Any) -> Any:
+        # The field was `server_name`, one machine.
+        return _refuse_server_name(data)
 
     @field_validator("mce_cluster")
     @classmethod
@@ -598,36 +654,89 @@ class RemoveServerFromMceRequest(RemoveServerFromMceInput):
         that MCE's worker polls."""
         return canonical_mce_cluster(value)
 
+    @field_validator("server_names", mode="before")
+    @classmethod
+    def _one_name_or_a_list(cls, value: Any) -> Any:
+        return _check_server_names(value, empty_hint="")
 
-@router.post(_REMOVE_SERVER_FROM_MCE_PATH, response_model=StartWorkflowResponse, status_code=202)
-async def start_remove_server_from_mce(
-    remove_input: RemoveServerFromMceRequest,
-    client: Client = Depends(get_temporal_client),
-) -> StartWorkflowResponse:
-    """Take one server out of an MCE's inventory — returns immediately (202).
+    @field_validator("server_names")
+    @classmethod
+    def _each_server_once(cls, names: str | list[str]) -> str | list[str]:
+        return _check_each_server_once(names)
 
-    Deletes the server's Agent, its BareMetalHost (`<server>`) and its
-    NMStateConfig (`nmstate-config-<server>`) after powering the host off.
-    Only for a server that is just inventory: if its Agent is bound to a
-    cluster the run FAILS having changed nothing (`AgentBoundToClusterError`).
-    A server with nothing on the MCE completes as a no-op (`found: false`).
+    def run_input(self, server_name: str) -> RemoveServerFromMceInput:
+        """The input ONE run is started with: one server."""
+        return RemoveServerFromMceInput(
+            server_name=server_name,
+            mce_cluster=self.mce_cluster,
+            namespace=self.namespace,
+        )
 
-    Poll GET /workflows/runs/{workflow_id} for progress/result. One removal
-    per server at a time: a second trigger while one runs gets a 409.
+
+class RemoveServerFromMceBatchResponse(BaseModel):
+    """The answer to a `server_names` list: one item per server, in order.
+
+    Always 202 with a per-run report (see AddServerToMceBatchResponse); a name
+    already being removed is `already_running`, and a refused one does not stop
+    the rest.
     """
-    try:
-        handle = await client.start_workflow(
-            RemoveServerFromMceWorkflow.run,
-            RemoveServerFromMceRunArgs(input=remove_input),
-            id=remove_server_from_mce_workflow_id(remove_input.server_name),
-            task_queue=REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE,
+
+    started: int
+    already_running: int
+    failed: int
+    results: list[ServerRunItem]
+
+
+async def _start_removal(client: Client, run_input: RemoveServerFromMceInput):
+    return await client.start_workflow(
+        RemoveServerFromMceWorkflow.run,
+        RemoveServerFromMceRunArgs(input=run_input),
+        id=remove_server_from_mce_workflow_id(run_input.server_name),
+        task_queue=REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE,
+    )
+
+
+@router.post(
+    _REMOVE_SERVER_FROM_MCE_PATH,
+    response_model=StartWorkflowResponse | RemoveServerFromMceBatchResponse,
+    status_code=202,
+)
+async def start_remove_server_from_mce(
+    remove_request: RemoveServerFromMceRequest,
+    client: Client = Depends(get_temporal_client),
+) -> StartWorkflowResponse | RemoveServerFromMceBatchResponse:
+    """Take servers out of an MCE's inventory — returns immediately (202).
+
+    For each server: its NMStateConfig (`<server>`, or `nmstate-config-<server>`
+    from before 2026-11-25) and BareMetalHost (`<server>`) are deleted and metal3 deprovisions the host —
+    powers it off — before letting the BareMetalHost go; then its BMC Secret,
+    then its Agent, and its MACs are cleared from the site's PXE VM. Only for
+    a server that is just inventory: if its Agent is bound to a cluster the run
+    FAILS having changed nothing (`AgentBoundToClusterError`). A server with
+    nothing on the MCE completes as a no-op (`found: false`).
+
+    The reply follows what was sent: one name is `{workflow_id, run_id}` on
+    `remove-server-from-mce-<server>` and a 409 while that server is being
+    removed; a list (1-20, each once) is a per-run report, even for a list of
+    one, in which a server already being removed is `already_running`. The old
+    `server_name` field is a 422 pointing at `server_names`.
+
+    Poll GET /workflows/runs/{workflow_id} (one per server) for progress/result.
+    """
+    names = remove_request.server_names
+    if isinstance(names, list):
+        results = await _start_each_by_name(
+            names,
+            lambda name: _start_removal(client, remove_request.run_input(name)),
+            remove_server_from_mce_workflow_id,
+            ServerRunItem,
         )
-    except WorkflowAlreadyStartedError:
-        raise HTTPException(
-            status_code=409,
-            detail=f"A remove-server-from-mce run is already in flight for {remove_input.server_name}",
-        )
-    return StartWorkflowResponse(workflow_id=handle.id, run_id=handle.result_run_id or "")
+        return RemoveServerFromMceBatchResponse(**_count_statuses(results), results=results)
+    return await _start_one_by_name(
+        lambda: _start_removal(client, remove_request.run_input(names)),
+        remove_server_from_mce_workflow_id(names),
+        f"A remove-server-from-mce run is already in flight for server {names}",
+    )
 
 
 class UninstallServerFromHcRequest(BaseModel):
@@ -908,9 +1017,19 @@ class UpdateNodePoolRequest(UpdateNodePoolInput):
         compared with the MCE folder day1 keeps the cluster in."""
         return canonical_mce_cluster(value)
 
+    @field_validator("scale_down_policy", mode="before")
+    @classmethod
+    def _empty_policy_is_none(cls, value: Any) -> Any:
+        """`""` is not sent: the Swagger example offers the two optional fields
+        empty (the operator, 2026-11-26), and leaving them so must not be a 422."""
+        return None if value == "" else value
+
     @field_validator("server_names", mode="before")
     @classmethod
     def _one_name_or_a_list(cls, value: Any) -> Any:
+        # `""` is not sent, as for scale_down_policy (the Swagger example).
+        if value == "":
+            return None
         return _check_server_names(value, empty_hint="; omit it to let a policy or CAPI pick")
 
     @field_validator("server_names")
@@ -942,7 +1061,31 @@ async def _upgrade_running(client: Client, cluster: str) -> bool:
     return description.status == WorkflowExecutionStatus.RUNNING
 
 
-@router.post(_UPDATE_NODEPOOL_PATH, response_model=StartWorkflowResponse, status_code=202)
+# Swagger's Example Value and its "Try it out" body (the operator, 2026-11-26):
+# placeholders to overwrite, never values that look like a cluster. Swagger
+# would otherwise make up a random string matching `cluster`'s and `nodepool`'s
+# pattern. `replicas` says what it takes, so sending the example unedited is a
+# 422; the two optional fields are offered empty, which the request reads as
+# not sent.
+_UPDATE_NODEPOOL_EXAMPLE = {
+    "mce_cluster": "string",
+    "cluster": "string",
+    "nodepool": "string",
+    "replicas": "integer",
+    "scale_down_policy": "",
+    "server_names": "",
+}
+
+
+@router.post(
+    _UPDATE_NODEPOOL_PATH,
+    response_model=StartWorkflowResponse,
+    status_code=202,
+    # Merged into the generated requestBody: the schema stays the model's.
+    openapi_extra={
+        "requestBody": {"content": {"application/json": {"example": _UPDATE_NODEPOOL_EXAMPLE}}}
+    },
+)
 async def start_update_nodepool(
     update_request: UpdateNodePoolRequest,
     client: Client = Depends(get_temporal_client),

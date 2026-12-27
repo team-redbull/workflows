@@ -80,7 +80,7 @@ BOUND = AgentBinding(name="agent-1", cluster_deployment="clusters/hc-01")
 FULL = InventoryHostState(bmh_found=True, nmstate_found=True, powered_on=True, agents=[UNBOUND])
 # The BMC Secret the BMH names (`spec.bmc.credentialsName`).
 SECRET = f"cisco-ucs-{SERVER.lower()}"
-HOST_RESOURCES = [f"NMStateConfig/nmstate-config-{SERVER.lower()}", f"BareMetalHost/{SERVER.lower()}"]
+HOST_RESOURCES = [f"NMStateConfig/{SERVER.lower()}", f"BareMetalHost/{SERVER.lower()}"]
 
 # server-scan's record of the server: no live lock unless a test gives one.
 MEMBERSHIP = ServerMembership(
@@ -182,8 +182,9 @@ def make_mocks(
         calls["order"].append("inspect" if first else "verify")
         found = state if first else leftover
         if legacy_limb:
-            # A limb that predates `macs` sends a payload without the key.
-            return found.model_dump(exclude={"macs"})
+            # A limb that predates `macs` sends a payload without the key — nor the
+            # VM labels, which came after it.
+            return found.model_dump(exclude={"macs", "vm_kv_cluster", "vm_created_by"})
         return found
 
     @activity.defn
@@ -237,7 +238,7 @@ def make_mocks(
         calls["teardown_bmh_resources"].append(ref)
         calls["order"].append("teardown")
         return TeardownResult(
-            removed=[f"NMStateConfig/nmstate-config-{ref.server_name.lower()}",
+            removed=[f"NMStateConfig/{ref.server_name.lower()}",
                      f"BareMetalHost/{ref.server_name.lower()}"]
         )
 

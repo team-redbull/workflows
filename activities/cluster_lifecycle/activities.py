@@ -16,6 +16,13 @@ questions about day1, and list_kv_clusters gives create-vm a zone's KV
 clusters, oldest first, together with the placement buffer
 (HEADROOM_BUFFER_PERCENT: ONE value for every KV cluster, this worker's).
 
+Three more are allocate-pflex-segment's (the segment-lifecycle domain), here
+because this limb holds the day2 token: read_csi_folder reads a cluster's csi
+folder on a caller-named branch of the `block` sig (csi_folder.py), and
+inspect_nncp_target / publish_nncp_values check and write the same cluster's
+nncp-pf values in the `redbull` sig (nncp_values.py). Which sig each one
+reaches is a constant of shared/day2_paths.py, never a request field.
+
 Budgets, all under the workflow's timeouts (workflow_domains/cluster_lifecycle/
 provision_cluster.py): git under the 180 s start_to_close (git_repo's 150 s
 per command), GitLab's HTTP calls at 60 s under the 90 s start_to_close, the
@@ -28,8 +35,18 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from activities import day1_repo
-from activities.cluster_lifecycle import day1_clusters, day1_writer, day2_sigs, git_provider, mce_folder, shortcuts_api
+from activities.cluster_lifecycle import (
+    csi_folder,
+    day1_clusters,
+    day1_writer,
+    day2_sigs,
+    git_provider,
+    mce_folder,
+    nncp_values,
+    shortcuts_api,
+)
 from activities.cluster_lifecycle.dhcp_values import build_dhcp_values
+from shared.day2_paths import BLOCK_SIG, REDBULL_SIG
 from shared.exceptions import Day1QueryInvalidError
 from shared.models.cluster_lifecycle import (
     ClusterFilePublishRequest,
@@ -46,6 +63,18 @@ from shared.models.cluster_lifecycle import (
     MergeRequestRequest,
     MergeRequestState,
 )
+from shared.models.segment_lifecycle import (
+    CsiFolder,
+    CsiFolderRequest,
+    CsiRemoval,
+    CsiRemovalRequest,
+    NncpRemoval,
+    NncpRemovalRequest,
+    NncpTarget,
+    NncpTargetRequest,
+    NncpValuesPublication,
+    NncpValuesRequest,
+)
 from shared.models.upi_lifecycle import MceFolderPublishRequest, MceFolderRef
 from shared.models.vm_lifecycle import KvClusterList, KvClusterListRequest
 from shared.settings.cluster_lifecycle import ClusterLifecycleActivitySettings
@@ -61,7 +90,7 @@ def _provider() -> git_provider.GitLabProvider:
 async def inspect_cluster_target(request: ClusterTargetRequest) -> ClusterTarget:
     target = await day1_writer.inspect(
         repo_url=_settings.day1_repo_url, token=_settings.redbull_git_token,
-        cluster=request.cluster, mce=request.mce, values=request.values,
+        cluster=request.cluster, mce=request.mce, values=request.values, day2_sigs=_settings.day2_sigs,
     )
     activity.logger.info(
         "day1 %s: %s goes in %s (site %s, clusterName %s, mastertag %s, configs %s, day2 sigs %s)",
@@ -179,6 +208,81 @@ async def list_kv_clusters(request: KvClusterListRequest) -> KvClusterList:
         ", ".join(usable) or "none usable", len(listed.clusters) - len(usable),
     )
     return listed
+
+
+# --- shared with the segment-lifecycle domain: allocate-pflex-segment ---------------------
+
+
+@activity.defn
+async def read_csi_folder(request: CsiFolderRequest) -> CsiFolder:
+    folder = await csi_folder.read(
+        repo_url=_settings.day2_sig_repo_url(BLOCK_SIG), token=_settings.day2_token, request=request,
+    )
+    activity.logger.info(
+        "%s sig, branch %s at %s: %s names storage array %s",
+        BLOCK_SIG, folder.branch, folder.revision[:12], folder.path, folder.storage_name,
+    )
+    return folder
+
+
+@activity.defn
+async def inspect_nncp_target(request: NncpTargetRequest) -> NncpTarget:
+    target = await nncp_values.inspect(
+        repo_url=_settings.day2_sig_repo_url(REDBULL_SIG), token=_settings.day2_token, request=request,
+    )
+    activity.logger.info(
+        "%s sig, %s at %s: %s is there, %s %s, nncp-pf deploy config %s",
+        REDBULL_SIG, target.branch, target.revision[:12], target.registering_folder,
+        target.values_path, "exists" if target.values_exists else "is not there yet",
+        target.deploy_config or "not found",
+    )
+    return target
+
+
+@activity.defn
+async def publish_nncp_values(request: NncpValuesRequest) -> NncpValuesPublication:
+    publication = await nncp_values.publish(
+        repo_url=_settings.day2_sig_repo_url(REDBULL_SIG), token=_settings.day2_token, request=request,
+    )
+    activity.logger.info(
+        "%s sig, %s: %s %s%s",
+        REDBULL_SIG, publication.branch,
+        f"pushed {publication.commit_sha}" if publication.changed else "already records these values in",
+        publication.path,
+        f", with {publication.nmstate_path}" if publication.nmstate_path else "",
+    )
+    return publication
+
+
+# --- shared with the segment-lifecycle domain: release-pflex-segment ----------------------
+
+
+@activity.defn
+async def inspect_csi_removal(request: CsiRemovalRequest) -> CsiRemoval:
+    removal = await csi_folder.inspect_removal(
+        repo_url=_settings.day2_sig_repo_url(BLOCK_SIG), token=_settings.day2_token, request=request,
+    )
+    activity.logger.info(
+        "%s sig: %s is gone from branch %s at %s; the default branch %s at %s %s",
+        BLOCK_SIG, removal.path, removal.branch, removal.revision[:12], removal.default_branch,
+        removal.default_revision[:12],
+        f"names storage array {removal.storage_name}" if removal.storage_name else f"has no {removal.csi_file}",
+    )
+    return removal
+
+
+@activity.defn
+async def remove_nncp_folders(request: NncpRemovalRequest) -> NncpRemoval:
+    removal = await nncp_values.remove(
+        repo_url=_settings.day2_sig_repo_url(REDBULL_SIG), token=_settings.day2_token, request=request,
+    )
+    activity.logger.info(
+        "%s sig, %s: %s",
+        REDBULL_SIG, removal.branch,
+        f"pushed {removal.commit_sha}, removing {len(removal.removed)} file(s)" if removal.changed
+        else f"nothing to remove in {', '.join(removal.folders)}",
+    )
+    return removal
 
 
 # --- shared with the upi-lifecycle domain -------------------------------------------------

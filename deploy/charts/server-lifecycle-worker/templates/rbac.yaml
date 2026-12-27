@@ -50,6 +50,65 @@ subjects:
     name: {{ include "slw.serviceAccountName" $root }}
     namespace: {{ $root.Release.Namespace }}
 {{- end }}
+---
+# add-server-to-mce's check of the Assisted Installer, before anything is
+# allocated (check_assisted_service): the AgentServiceConfig is cluster-scoped,
+# so `get` on it needs a ClusterRole — on that one resource, by its one name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "slw.fullname" . }}-assisted-service
+  labels:
+    {{- include "slw.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [agent-install.openshift.io]
+    resources: [agentserviceconfigs]
+    resourceNames: [agent]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "slw.fullname" . }}-assisted-service
+  labels:
+    {{- include "slw.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "slw.fullname" . }}-assisted-service
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "slw.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# ... and its pods: list (by `app` label) in the Installer's namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "slw.fullname" . }}-assisted-service
+  namespace: {{ .Values.assistedService.namespace }}
+  labels:
+    {{- include "slw.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "slw.fullname" . }}-assisted-service
+  namespace: {{ .Values.assistedService.namespace }}
+  labels:
+    {{- include "slw.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "slw.fullname" . }}-assisted-service
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "slw.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
 {{- if .Values.rbac.hostedClusters }}
 ---
 # uninstall-server-from-hc's reads of a hosted cluster, and its writes there. Cluster-wide

@@ -11,12 +11,18 @@ segment-lifecycle's values_repo.py (DESIGN O15, since removed).
 Plain functions taking explicit parameters (never settings), so the offline
 tests drive them against a local bare repo with no network and no Temporal.
 
-TWO ways in, chosen by what the caller does (CLAUDE.md §5, checker AC008):
+THREE ways in, chosen by what the caller does (CLAUDE.md §5, checker AC008):
   * a WRITER opens ONE `fresh_clone` per activity attempt and works through
     the `Clone` it yields (head, blob, commit_and_push, run_command), so the
     repo URL and token are passed once. Its "already done" check shares the
     push's clone, and a retry starts from a clean tree.
-  * a READER takes `snapshot`: the remote is asked for its head EVERY time
+  * a READER of a SHORT-LIVED branch — one a caller names, one per cluster —
+    takes `read_once`: a clone into a TemporaryDirectory, removed on exit,
+    yielding a `BranchTree` (the path and the commit read) with NO git method,
+    so nothing can be pushed from it. A snapshot would keep one clone per
+    branch for the life of the pod, and a branch read once gains nothing
+    from a cache.
+  * any other READER takes `snapshot`: the remote is asked for its head EVERY time
     (`ls-remote`, the call every clone makes first anyway) and a clone is made
     only when that head is not the one this process already holds. Git is
     content-addressed, so the same commit is the same tree: the answer is a
@@ -47,7 +53,8 @@ Rules this module enforces (CLAUDE.md §5, "Git-subprocess activities"):
     ValuesRepoGitError (unreachable is not missing). The CALLER classifies a
     missing branch: the workflows retry it (a repo without `main` is fixed,
     not failed on; tests/test_error_classification.py), upgrade-gitops's
-    write_incident turns it into a note.
+    write_incident turns it into a note, and allocate-pflex-segment fails on
+    it for ONE call, its csi read, whose branch the caller named.
   * ONE clone per activity attempt of a writer: a rejected push raises the
     retryable ValuesRepoGitError and Temporal's retry re-clones.
     No retry loop runs inside an attempt — it could not fit the 180s.
@@ -378,6 +385,53 @@ async def fresh_clone(
             missing_message=missing_message or f"the {repo} repo has no `{branch}` branch",
         )
         yield Clone(path=dest, repo_url=repo_url, token=token, branch=branch)
+
+
+# --- reading a short-lived branch, once ----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BranchTree:
+    """The tree of `branch` at `revision`, cloned for ONE read (read_once).
+
+    Holds no URL and no token, and has no git method: a block that reads a
+    branch this way cannot push, which is what lets the checker take it as a
+    reader (AC008). The directory is this block's alone and goes with it."""
+
+    path: Path
+    revision: str
+    branch: str
+
+
+@asynccontextmanager
+async def read_once(
+    *,
+    repo_url: str,
+    token: str,
+    repo: str,
+    prefix: str,
+    branch: str,
+    missing_message: str | None = None,
+) -> AsyncIterator[BranchTree]:
+    """clone() of a SHORT-LIVED `branch` into a new TemporaryDirectory, for a read, removed on exit.
+
+    For a branch read once and never again — a caller's feature branch, a
+    branch per cluster — where `snapshot` would keep a clone per branch for
+    the life of the pod. The branch is checked first, as every clone's is: a
+    missing one is ValuesBranchNotFoundError (the caller classifies it), an
+    unreachable remote ValuesRepoGitError. `revision` is the commit the clone
+    holds, which may be newer than the head the check saw."""
+    with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
+        dest = Path(tmp) / "repo"
+        await clone(
+            repo_url=repo_url,
+            branch=branch,
+            token=token,
+            dest=dest,
+            missing_message=missing_message or f"the {repo} repo has no `{branch}` branch",
+        )
+        revision = (await run_git(["rev-parse", "HEAD"], cwd=dest, secrets=[token])).strip()
+        yield BranchTree(path=dest, revision=revision, branch=branch)
 
 
 # --- reading: a snapshot cached by commit ------------------------------------------------

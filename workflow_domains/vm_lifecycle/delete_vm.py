@@ -9,10 +9,17 @@ array, with no call to any storage system (CLAUDE.md §3, §4).
 
 It has NO ROUTE (the operator, 2026-11-26): it holds no MCE credential, so it
 cannot check that the VM's BareMetalHost is gone, and metal3 needs the VM's
-Redfish to release a host. remove-server-from-mce stays the one public way to
-remove a VM and is to start this as its child; until then it is started by
-tests and the Temporal CLI only. Every call goes to the KV cluster's OWN
-worker, on `vm_lifecycle_activity_queue(kv_cluster)`.
+Redfish to release a host. remove-server-from-mce is the one public way to
+remove a VM: it starts this as its child right after metal3 let the VM's host
+go (2026-11-30). Every call goes to the KV cluster's OWN worker, on
+`vm_lifecycle_activity_queue(kv_cluster)`.
+
+IT NEVER GIVES UP ON THE CLUSTER (the operator, 2026-11-30: "wait forever").
+Its caller has deleted the VM's BareMetalHost, the only record on the MCE of
+where the VM lives, so a failed run could not be re-run from there: a worker
+that is away is waited for (no schedule-to-start limit anywhere), a 403 — the
+chart's ClusterRole predating a verb — is retried until the chart is synced,
+and an object that does not go is waited on round after round.
 
   inspecting        inspect_vm_for_deletion. The VirtualMachine must be one
                     create-vm made for the caller's MCE (its labels; the run id
@@ -21,10 +28,9 @@ worker, on `vm_lifecycle_activity_queue(kv_cluster)`.
                     the VM, its DataVolumes, its claims, the PersistentVolumes
                     behind them (reclaim policy, CSI driver, volume handle),
                     VolumeSnapshots of them and the pods mounting them. Nothing
-                    of the VM anywhere: COMPLETED, `found` false. The only call
-                    with a schedule-to-start limit (5 min): nothing is written
-                    yet, so "no worker on that cluster" may fail the run —
-                    KvClusterWorkerAbsentError, naming the queue.
+                    of the VM anywhere: COMPLETED, `found` false. A run
+                    recorded before 2026-11-30 had a 5-minute schedule-to-start
+                    limit here (KvClusterWorkerAbsentError, naming the queue).
   deleting          delete_vm_and_volumes. Reads and checks everything again,
                     then deletes the VirtualMachine (by UID), its DataVolumes,
                     a boot ISO's VolumeImportSource and every claim of the VM.
@@ -33,7 +39,12 @@ worker, on `vm_lifecycle_activity_queue(kv_cluster)`.
   awaiting-release  await_vm_gone, ONE heartbeating activity, 8 s polls, 15 min
                     on its own clock: the VirtualMachine, the DataVolumes, the
                     claims and the PersistentVolumes this run recorded. `done`,
-                    `left` (only `Retain` volumes remain) or `deadline`.
+                    `left` (only `Retain` volumes remain) or `deadline`. While
+                    the VirtualMachine, a DataVolume or a claim is still there,
+                    ANOTHER ROUND, 60 min each, for as long as it takes
+                    (`delete-vm-waits-forever`); `progress.remaining` names what
+                    holds them (finalizers, the pods mounting a claim). Six
+                    events an hour: a year of waiting before history's limit.
   completed         nothing is left and no snapshot stands.
 
 DELETE, THEN FAIL (the operator, 2026-11-26). When the array cannot be proven
@@ -44,9 +55,13 @@ with a note:
                     a VolumeSnapshot of one of the VM's disks stands (the
                     backend keeps the volume under it), or a claim only LOOKS
                     like the VM's boot ISO (a cut name) and was left alone.
-  VmDeletionTimeoutError  the VirtualMachine, a DataVolume or a claim was still
-                    there at the deadline: something holds it.
-Both name every object and what a person does.
+  VmDeletionTimeoutError  only a run recorded before `delete-vm-waits-forever`:
+                    the VirtualMachine, a DataVolume or a claim still there at
+                    the deadline. Since then the run waits on.
+Both name every object and what a person does. A PersistentVolume of another
+policy than `Retain` that is still there once its claim went is NOT waited on
+past the first round: that is the CSI driver's to finish, and a snapshot may
+keep it for ever on some drivers — so it is reported, never waited on.
 
 Nothing is undone and nothing runs on an exit path: a delete has no rollback.
 A re-run of the same id RESUMES — the inspection finds whatever is left, by
@@ -67,7 +82,6 @@ from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError 
 with workflow.unsafe.imports_passed_through():
     from shared.consts import vm_lifecycle_activity_queue
     from shared.exceptions import (
-        KvClusterAccessError,
         KvClusterMismatchError,
         KvClusterWorkerAbsentError,
         VmDeletionTimeoutError,
@@ -93,19 +107,25 @@ with workflow.unsafe.imports_passed_through():
 # One call to the cluster's API is at most 25 s (kubevirt_api.REQUEST_TIMEOUT); the
 # inspection makes a handful at once, the delete a handful in a row.
 _INSPECT_TIMEOUT = timedelta(minutes=3)
-# Nothing is written before the inspection answers, so a KV cluster with no worker may
-# fail the run here. NOT on the delete or the wait: once a delete was sent, a worker pod
-# away for five minutes must not fail a run that only has to wait for it.
+# A run recorded before 2026-11-30 had this schedule-to-start limit on the inspection;
+# kept for the message such a run's replay raises. No call carries one now.
 _INSPECT_SCHEDULE_TO_START_TIMEOUT = timedelta(minutes=5)
 _DELETE_TIMEOUT = timedelta(minutes=3)
-# The wait's own clock, and Temporal's margin past it.
+# The wait's own clock, and Temporal's margin past it: the first round, then each
+# later one while the VM, a DataVolume or a claim is still there. Changing either is a
+# non-deterministic change for in-flight runs.
 _GONE_DEADLINE_MINUTES = 15
-_GONE_TIMEOUT = timedelta(minutes=17)
+_LATER_ROUND_MINUTES = 60
+_ROUND_MARGIN = timedelta(minutes=2)
 _GONE_HEARTBEAT_TIMEOUT = timedelta(minutes=2)
+# Lazily asked, once a round ends with the VM, a DataVolume or a claim still there: a
+# run recorded before it failed VmDeletionTimeoutError there.
+_WAIT_FOREVER_PATCH = "delete-vm-waits-forever"
 # What no retry fixes, as CLASSES (CLAUDE.md §5). Everything else is the cluster's
-# outage, out-waited. A 403 is the chart's ClusterRole predating delete-vm.
+# outage, out-waited — a 403 included (KvClusterAccessError, the chart's ClusterRole
+# predating a verb): the caller deleted the host, so this run must not end before the
+# chart is synced (the operator, 2026-11-30).
 _PERMANENT_ACTIVITY_ERRORS: tuple[type[Exception], ...] = (
-    KvClusterAccessError,
     KvClusterMismatchError,
     VmIdentityConflictError,
     VmRequestRejectedError,
@@ -139,6 +159,16 @@ def _volume_line(volume: VmVolume) -> str:
 def _claim_line(claim: VmClaim) -> str:
     held = f", mounted by pod(s) {', '.join(claim.used_by)}" if claim.used_by else ""
     return f"{claim.name} ({'Terminating' if claim.deleting else claim.phase}, finalizers {claim.finalizers}{held})"
+
+
+def _left(vm_name: str, gone: VmGoneOutcome) -> list[str]:
+    """What a round found still there, each with what holds it."""
+    return [
+        *([f"VirtualMachine {vm_name}"] if gone.vm else []),
+        *(f"DataVolume {name}" for name in gone.datavolumes),
+        *(f"claim {_claim_line(claim)}" for claim in gone.claims),
+        *(f"PersistentVolume {_volume_line(volume)}" for volume in gone.volumes),
+    ]
 
 
 def _cut(message: str) -> str:
@@ -181,7 +211,8 @@ class DeleteVmWorkflow:
         )
         workflow.logger.info("deleting VM %s (MCE %s): %s", where, wf_input.mce_cluster, wf_input.why)
 
-        # 1 — what is there, and is it the VM asked for. Nothing is written.
+        # 1 — what is there, and is it the VM asked for. Nothing is written. No
+        # schedule-to-start limit: a worker that is away is waited for.
         self._phase = "inspecting"
         try:
             inspected: VmDeletionState = await workflow.execute_activity(
@@ -189,12 +220,12 @@ class DeleteVmWorkflow:
                 request,
                 task_queue=queue,
                 start_to_close_timeout=_INSPECT_TIMEOUT,
-                schedule_to_start_timeout=_INSPECT_SCHEDULE_TO_START_TIMEOUT,
                 retry_policy=_RETRY_POLICY,
                 cancellation_type=workflow.ActivityCancellationType.ABANDON,
             )
         except ActivityError as err:
-            # Not an exit path that acts: one timeout Temporal never retries is given its name.
+            # Only a run recorded with the old limit meets this timeout: given its name.
+            # Not an exit path that acts.
             if not (isinstance(err.cause, TemporalTimeoutError) and err.cause.type == TimeoutType.SCHEDULE_TO_START):
                 raise
             self._phase = "failed"
@@ -242,34 +273,28 @@ class DeleteVmWorkflow:
         if was_running:
             workflow.logger.warning("VM %s was RUNNING when it was deleted: its guest is shut down by the delete", where)
 
-        # 3 — until nothing is left, PersistentVolumes included. One heartbeating activity.
+        # 3 — until nothing is left, PersistentVolumes included. One heartbeating activity
+        # per round; another round for as long as the VM, a DataVolume or a claim stays.
         self._phase = "awaiting-release"
-        gone: VmGoneOutcome = await workflow.execute_activity(
-            await_vm_gone,
-            request.model_copy(update={
-                "vm_uid": deleted.seen.vm_uid or inspected.vm_uid,
-                "datavolumes": datavolumes,
-                "claims": [claim.name for claim in claims],
-                "volumes": [volume.name for volume in volumes],
-                "deadline_minutes": _GONE_DEADLINE_MINUTES,
-            }),
-            task_queue=queue,
-            start_to_close_timeout=_GONE_TIMEOUT,
-            heartbeat_timeout=_GONE_HEARTBEAT_TIMEOUT,
-            retry_policy=_RETRY_POLICY,
-            cancellation_type=workflow.ActivityCancellationType.TRY_CANCEL,
-        )
-        self._progress.remaining = gone.detail
+        watch = request.model_copy(update={
+            "vm_uid": deleted.seen.vm_uid or inspected.vm_uid,
+            "datavolumes": datavolumes,
+            "claims": [claim.name for claim in claims],
+            "volumes": [volume.name for volume in volumes],
+        })
+        gone = await self._watch(watch, queue, _GONE_DEADLINE_MINUTES)
+        while (gone.vm or gone.datavolumes or gone.claims) and workflow.patched(_WAIT_FOREVER_PATCH):
+            workflow.logger.warning(
+                "VM %s is not gone after %d round(s), waiting on: %s", where, self._progress.rounds,
+                "; ".join(_left(wf_input.vm_name, gone)),
+            )
+            gone = await self._watch(watch, queue, _LATER_ROUND_MINUTES)
 
         # 4 — the verdict. Every delete was sent; what is left decides.
         if gone.vm or gone.datavolumes or gone.claims:
+            # A run recorded before `delete-vm-waits-forever` only.
             self._phase = "failed"
-            left = [
-                *([f"VirtualMachine {wf_input.vm_name}"] if gone.vm else []),
-                *(f"DataVolume {name}" for name in gone.datavolumes),
-                *(f"claim {_claim_line(claim)}" for claim in gone.claims),
-                *(f"PersistentVolume {_volume_line(volume)}" for volume in gone.volumes),
-            ]
+            left = _left(wf_input.vm_name, gone)
             raise ApplicationError(
                 _cut(
                     f"VM {where} was deleted but is not gone after {_GONE_DEADLINE_MINUTES} min: {'; '.join(left)}. "
@@ -338,3 +363,20 @@ class DeleteVmWorkflow:
             volumes_released=volumes,
             polls=gone.polls,
         )
+
+    async def _watch(self, watch: VmRemovalRequest, queue: str, minutes: int) -> VmGoneOutcome:
+        """One round of the wait, `minutes` of the cluster SEEN; its outcome is in the progress."""
+        gone: VmGoneOutcome = await workflow.execute_activity(
+            await_vm_gone,
+            watch.model_copy(update={"deadline_minutes": minutes}),
+            task_queue=queue,
+            start_to_close_timeout=timedelta(minutes=minutes) + _ROUND_MARGIN,
+            heartbeat_timeout=_GONE_HEARTBEAT_TIMEOUT,
+            retry_policy=_RETRY_POLICY,
+            cancellation_type=workflow.ActivityCancellationType.TRY_CANCEL,
+        )
+        self._progress.rounds += 1
+        self._progress.remaining = (
+            "; ".join(_left(watch.name, gone)) if (gone.vm or gone.datavolumes or gone.claims) else gone.detail
+        )
+        return gone

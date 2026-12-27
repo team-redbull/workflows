@@ -33,9 +33,6 @@ vm:
   # `{multus: {networkName: <this>}}`, as in the platform's vm.yaml, whose network
   # is the default. A cluster names another only when its NAD has another name.
   networkName: openshift-cnv/vm-external-network
-  # The VM template's nodeSelector; {} for none. The worker also measures
-  # capacity on the nodes matching it only: a node a VM cannot go to is not room.
-  nodeSelector: {}
   # `key=value`: the label kubevirt-redfish exposes a VM by, and the one the
   # capacity figures count stopped VMs by.
   redfishLabel: redfish-enabled=true
@@ -53,7 +50,6 @@ image:
   repository: ghcr.io/team-redbull/vm-lifecycle-worker
   tag: ""            # defaults to the chart's appVersion
   pullPolicy: IfNotPresent
-imagePullSecrets: []
 
 # The hub's Temporal frontend, as reachable FROM THIS KV CLUSTER: the TLS Route
 # that exposes the frontend across clusters (the one server-lifecycle-worker's
@@ -72,28 +68,8 @@ temporal:
     #  ...
     #  -----END CERTIFICATE-----
 
-# rbac.yaml: exactly the verbs the activities use, derived from the code
-# (README "RBAC"). `create: false` leaves it to whoever manages RBAC; the
-# ServiceAccount then needs the same grants.
-rbac:
-  create: true
-
-serviceAccount:
-  create: true
-  name: ""           # defaults to the release's full name
-
-resources:
-  requests:
-    cpu: 50m
-    memory: 128Mi
-  limits:
-    memory: 512Mi
-
-# In-flight activities get 20s to finish after SIGTERM (worker_init.py); keep
-# the pod's grace period above it.
-terminationGracePeriodSeconds: 30
-
-nodeSelector: {}
-tolerations: []
-affinity: {}
-podAnnotations: {}
+# Optional, unset here, with their defaults in the templates (README
+# "Configuration"): rbac.create and serviceAccount.create (both true),
+# serviceAccount.name, resources, terminationGracePeriodSeconds,
+# imagePullSecrets, nodeSelector, tolerations, affinity, podAnnotations, and
+# vm.nodeSelector above.

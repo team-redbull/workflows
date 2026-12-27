@@ -592,7 +592,8 @@ class TestTheActivities:
         one_call = sum(kubevirt_api.REQUEST_TIMEOUT)
         # One poll of the wait (its reads go out together) and its sleep, well inside a heartbeat.
         assert vm_operations.GONE_POLL_SECONDS + 2 * one_call < delete_vm._GONE_HEARTBEAT_TIMEOUT.total_seconds()
-        assert delete_vm._GONE_DEADLINE_MINUTES * 60 + one_call < delete_vm._GONE_TIMEOUT.total_seconds()
+        # Every round's start-to-close is its own deadline plus the margin.
+        assert one_call < delete_vm._ROUND_MARGIN.total_seconds()
         # The inspection: one read, then four at once, then the DataVolumes at once.
         assert 3 * one_call < delete_vm._INSPECT_TIMEOUT.total_seconds()
         # The wait's request defaults to the workflow's own deadline.

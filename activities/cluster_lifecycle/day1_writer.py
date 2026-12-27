@@ -23,7 +23,8 @@ What is provision-cluster's:
     commit with the `mcConfigMap` section on top. A branch already there is a
     re-run: its file must mean the same as this run's (same_cluster_file),
     and then nothing is pushed. A WRITE: every clone a fresh
-    TemporaryDirectory, ONE per activity attempt.
+    TemporaryDirectory, ONE per activity attempt; the re-run's read of the
+    branch is git_repo.read_once, which caches nothing and cannot push.
 """
 
 from __future__ import annotations
@@ -82,8 +83,11 @@ def find_mce_dir(day1: Day1, mce: str) -> tuple[str, str]:
     return matches[0]
 
 
-async def inspect(*, repo_url: str, token: str, cluster: str, mce: str, values: str) -> ClusterTarget:
-    """Where the cluster goes at day1 `main`, and whether its text would render there."""
+async def inspect(
+    *, repo_url: str, token: str, cluster: str, mce: str, values: str, day2_sigs: list[str]
+) -> ClusterTarget:
+    """Where the cluster goes at day1 `main`, and whether its text would render there
+    with the worker's day2 sigs (DAY2_SIGS)."""
     _require_name(cluster, "cluster")
     async with main_snapshot(repo_url=repo_url, token=token) as day1:
         site, mce_dir = find_mce_dir(day1, mce)
@@ -94,7 +98,7 @@ async def inspect(*, repo_url: str, token: str, cluster: str, mce: str, values: 
                 "name is). This workflow creates cluster files and never rewrites one; changing a "
                 "cluster is an edit on day1"
             )
-        validated = cluster_values.validate_cluster_values(day1.root, path, values, mce=mce)
+        validated = cluster_values.validate_cluster_values(day1.root, path, values, mce=mce, day2_sigs=day2_sigs)
         return ClusterTarget(
             site=site,
             mce_dir=mce_dir,
@@ -138,10 +142,10 @@ async def publish(
             )
             return ClusterFileRef(relative_path=path, branch=branch, commit_sha=sha, changed=True, dhcp_values=dhcp_values)
 
-    # conventions: allow AC008 — the writer's own "already there" half: a re-run reads the
-    # branch this workflow pushed, once. One branch per cluster, so a snapshot of each would
-    # stay in the cache for as long as the pod lives.
-    async with git_repo.fresh_clone(
+    # The writer's own "already there" half: a re-run reads the branch this workflow pushed,
+    # once. One branch per cluster, so a snapshot of each would stay in the cache for as long
+    # as the pod lives.
+    async with git_repo.read_once(
         repo_url=repo_url, token=token, repo="day1", prefix="day1-rerun-", branch=branch,
         missing_message=f"branch {branch} vanished between the check and the clone",
     ) as day1:

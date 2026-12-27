@@ -1,0 +1,61 @@
+# ============================================================
+# block's tenant CI: release-pflex-segment for every csi.yaml a merge request DELETES,
+# then allocate-pflex-segment for every one it ADDS
+# ============================================================
+# Included ONLY as a child pipeline by .gitlab-ci.yml's tenant-ci trigger job (.post stage,
+# strategy: depend), which the platform runs for merge requests only — so this runs once per
+# merge-request pipeline, after the platform checks passed, and a red job here makes the merge
+# request's pipeline red (with "Pipelines must succeed" on, that blocks the merge). See
+# scripts/README.md.
+#
+# Keep this file a valid child config: `stages:` naming every job's stage, at least one
+# visible job, and on every job the child-pipeline rule below (a rules-less job is dropped in
+# this child, and an EMPTY child fails tenant-ci). For the same reason, no `rules:changes`:
+# if it dropped the jobs the child would be empty. A merge request that adds or deletes no
+# csi.yaml ends green in seconds instead.
+#
+# Release FIRST, then allocate (stage order): a cluster's /24s are freed before another one in
+# the same merge request takes from that array. A failed release job leaves the allocate job
+# unrun — the merge request is red either way, and a release the job refused (a cluster whose
+# csi folder the merge request moves) must not be allocated behind it.
+#
+# Required CI/CD variables (Settings -> CI/CD -> Variables): WORKFLOWS_API_URL,
+# SEGMENTS_MANAGER_URL, NOT Protected (a feature branch's pipeline gets no protected variable).
+# No token: the workflows API has none, the Segments Manager's reads are public.
+#
+# The source of truth for this file and scripts/ (allocate_pflex_segment.py,
+# release_pflex_segment.py and pflex_ci.py, which both import) is the workflows repo,
+# deploy/block-sig-ci/, where they are tested.
+# ============================================================
+
+stages:
+  - release-pflex-segment
+  - allocate-pflex-segment
+
+# What both jobs share. Hidden (a leading dot): a template, never a job of its own.
+.pflex-job:
+  rules:
+    - if: $CI_PIPELINE_SOURCE =~ /^(pipeline|child_pipeline|parent_pipeline)$/
+  # The runner tag of this repo's other CI jobs (the admin .gitlab-ci.yml's).
+  tags:
+    - 824-shared-runners
+  # Python 3.10+ AND git (the scripts diff the branch against the target). Replace `xxx/`
+  # with the internal registry, or set the PFLEX_CI_IMAGE CI/CD variable.
+  image: $PFLEX_CI_IMAGE
+  variables:
+    PFLEX_CI_IMAGE: "xxx/redbull-docker/quay.io/python-git-yq:3.10-slim"
+    GIT_DEPTH: "0"
+  interruptible: false
+  timeout: 45m
+
+release-pflex-segment:
+  extends: .pflex-job
+  stage: release-pflex-segment
+  script:
+    - python3 scripts/release_pflex_segment.py
+
+allocate-pflex-segment:
+  extends: .pflex-job
+  stage: allocate-pflex-segment
+  script:
+    - python3 scripts/allocate_pflex_segment.py

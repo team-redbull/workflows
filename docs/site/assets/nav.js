@@ -73,6 +73,19 @@
           name: "release-segment",
           href: "/segment-lifecycle/release-segment.html",
           blurb: "give the VLAN back to the pool"
+        },
+        {
+          // Two limbs: the Segments Manager calls on this domain's queue, the
+          // two sig repos (block read, redbull written) on cluster-lifecycle's.
+          name: "allocate-pflex-segment",
+          href: "/segment-lifecycle/allocate-pflex-segment.html",
+          blurb: "a cluster's PowerFlex storage networks, from block's csi folder to redbull's nncp-pf"
+        },
+        {
+          // allocate-pflex-segment's undo, on the same two limbs.
+          name: "release-pflex-segment",
+          href: "/segment-lifecycle/release-pflex-segment.html",
+          blurb: "take them back: nncp-pf out of redbull, the cluster off its PowerFlex array"
         }
       ]
     },
@@ -150,7 +163,7 @@
       // hub's Temporal. The zone's cluster list is day1's, read on
       // cluster-lifecycle-activity. kv-zone-lock, the per-zone lock, has no
       // route and is described on create-vm's page. delete-vm has no route
-      // either (a child workflow), and its own page.
+      // either (remove-server-from-mce's child, for a VM's host), and its own page.
       queue: "vm-lifecycle-activity-<kv cluster>",
       workflows: [
         {
@@ -161,7 +174,7 @@
         {
           name: "delete-vm",
           href: "/vm-lifecycle/delete-vm.html",
-          blurb: "one VM deleted by name with every volume of it · done when its PersistentVolumes are gone · child only, no route"
+          blurb: "one VM deleted by name with every volume of it · done when its PersistentVolumes are gone · remove-server-from-mce's child, no route"
         }
       ]
     }

@@ -14,6 +14,12 @@ from shared.models.segment_lifecycle import (
     ClusterAllocationLookupRequest,
     DhcpScopeState,
     InitializeSegmentInput,
+    Layer2Allocation,
+    Layer2AllocationLookup,
+    Layer2AllocationLookupRequest,
+    Layer2AllocationRequest,
+    Layer2Array,
+    Layer2ReleaseRequest,
     SegmentAllocation,
     SegmentAllocationRequest,
     SegmentEntry,
@@ -176,5 +182,91 @@ async def delete_dhcp_scope(network: str) -> None:
     existed. Raises DhcpApiAuthError (401/403) or DhcpScopeInvalidError (400)
     — both non-retryable; any outage is the retryable DhcpApiError. The
     workflow verifies the deletion with get_dhcp_scope afterwards.
+    """
+    ...
+
+
+# --- allocate-pflex-segment -------------------------------------------------
+# The Segments Manager's LAYER 2 routes: storage arrays and the clusters
+# attached to them. The vendor is a value of each request (PowerFlex is the
+# only one today), so these three serve the next vendor unchanged.
+
+
+@activity.defn
+async def get_layer2_array(storage_name: str) -> Layer2Array:
+    """The storage array of that name, as the Segments Manager lists it
+    (GET /api/layer2-segments?storage_name=<name>, public), matched on the
+    exact name here.
+
+    Through the LIST route on purpose: an empty list is "no such array", while
+    a 404 there can only mean a Segments Manager without the layer 2 routes —
+    the by-name route answers 404 for both. Observe-only, so trivially
+    idempotent. Raises Layer2ArrayNotFoundError (no array of that name;
+    deterministic, non-retryable). A 404, any other status, an outage or an
+    answer that is not an array list is the retryable SegmentsManagerError.
+    """
+    ...
+
+
+@activity.defn
+async def allocate_layer2_segments(request: Layer2AllocationRequest) -> Layer2Allocation:
+    """Attach the cluster to the storage array and return its segments: one
+    /24 per network of the array, on that network's VLAN, in the array's order
+    (POST /api/layer2-segments/allocate, bearer SEGMENTS_MANAGER_API_TOKEN).
+
+    Idempotent SERVER-side per (storage_name, cluster): a repeat returns the
+    segments the first call carved. A status the Segments Manager uses for two
+    things is told apart by a follow-up READ, never by its message text:
+      * 409 — the cluster is listed on ANOTHER array of the vendor:
+        Layer2ClusterOnAnotherArrayError; otherwise a concurrent allocation,
+        retried;
+      * 503 — the array reads `free == 0`: Layer2ArrayFullError; otherwise
+        its database is unreachable, retried;
+      * 404 — the list has no array of the name: Layer2ArrayNotFoundError;
+        the list is a 404 too (no layer 2 routes): retried.
+    Also raises Layer2AllocationRejectedError (400/422: a site, cluster or
+    storage name it refuses, or an array of another site or vendor) and
+    SegmentsManagerAuthError (401/403). All of those deterministic,
+    non-retryable; everything else — and an answer for another cluster or
+    array than asked — is the retryable SegmentsManagerError.
+    """
+    ...
+
+
+@activity.defn
+async def find_layer2_allocation(request: Layer2AllocationLookupRequest) -> Layer2AllocationLookup:
+    """EVERY array of the vendor the Segments Manager lists the cluster on,
+    with the cluster's segments there
+    (GET /api/layer2-segments?cluster_name=<c>&vendor=<v>, public).
+
+    The route returns whole arrays, so the cluster is picked out of each
+    array's `clusters` by its EXACT name here, and the vendor re-checked — a
+    filter the server ignored must not yield another cluster's segments. No
+    array holding the cluster is an EMPTY list, a normal answer: the workflow
+    decides what the count means. Observe-only. Any failure is the retryable
+    SegmentsManagerError.
+    """
+    ...
+
+
+# --- release-pflex-segment --------------------------------------------------
+# allocate-pflex-segment's undo. It reads the cluster's arrays through
+# find_layer2_allocation above (before, to know which array, and after, to
+# verify), and detaches it with the one call below.
+
+
+@activity.defn
+async def release_layer2_segments(request: Layer2ReleaseRequest) -> None:
+    """Detach the cluster from the storage array; its /24s become free again
+    (POST /api/layer2-segments/release, bearer SEGMENTS_MANAGER_API_TOKEN).
+
+    Idempotent SERVER-side: a cluster that is not attached is a 200 too. The
+    two 200 answers differ only in their message text, which is never read —
+    the workflow tells "released" from "was not attached" by
+    find_layer2_allocation before and after. A 404 is told apart by a
+    follow-up READ: the list has no array of the name, Layer2ArrayNotFoundError;
+    otherwise retried. Also raises Layer2ReleaseRejectedError (400/422) and
+    SegmentsManagerAuthError (401/403), both deterministic, non-retryable;
+    everything else is the retryable SegmentsManagerError.
     """
     ...

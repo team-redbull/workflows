@@ -4,6 +4,9 @@ These run in the `segment-lifecycle-worker` deployment. They talk to:
   - the team's Segments Manager (SEGMENTS_MANAGER_URL) — create segments,
     allocate one for a cluster and read it back (Bearer token via
     SEGMENTS_MANAGER_API_TOKEN; GETs are public)
+    and, for allocate-pflex-segment, its LAYER 2 routes: read a storage
+    array, attach a cluster to it and read the attachment back, via
+    activities/segment_lifecycle/layer2_api.py (plain parameters, no settings)
   - the DHCP scope API (DHCP_API_URL) — release-segment's safety net: GET a
     scope (anonymous) and DELETE it (Bearer DHCP_API_TOKEN) if it survived the
     Argo CD cascade, via activities/segment_lifecycle/dhcp_api.py (plain
@@ -36,7 +39,7 @@ from __future__ import annotations
 import httpx
 from temporalio import activity
 
-from activities.segment_lifecycle import dhcp_api
+from activities.segment_lifecycle import dhcp_api, layer2_api
 from shared.exceptions import (
     AmbiguousInventorySegmentError,
     InventorySegmentNotFoundError,
@@ -53,6 +56,12 @@ from shared.models.segment_lifecycle import (
     ClusterAllocationLookupRequest,
     DhcpScopeState,
     InitializeSegmentInput,
+    Layer2Allocation,
+    Layer2AllocationLookup,
+    Layer2AllocationLookupRequest,
+    Layer2AllocationRequest,
+    Layer2Array,
+    Layer2ReleaseRequest,
     SegmentAllocation,
     SegmentAllocationRequest,
     SegmentEntry,
@@ -501,3 +510,57 @@ async def delete_dhcp_scope(network: str) -> None:
     or not it existed."""
     await dhcp_api.remove_scope(_settings.dhcp_api_url, _settings.dhcp_api_token, network)
     activity.logger.info("Deleted DHCP scope %s", network)
+
+
+# --- allocate-pflex-segment -------------------------------------------------
+# The Segments Manager's layer 2 routes. Thin on purpose: layer2_api.py holds
+# the calls and their classification, with plain parameters.
+
+
+@activity.defn
+async def get_layer2_array(storage_name: str) -> Layer2Array:
+    """The storage array of that name (the list route, matched exactly)."""
+    array = await layer2_api.fetch_array(_settings.segments_manager_url, storage_name)
+    activity.logger.info(
+        "Storage array %s: %s at %s, %d networks, %s free slots",
+        array.storage_name, array.vendor, array.site, len(array.networks),
+        "unknown" if array.free is None else array.free,
+    )
+    return array
+
+
+@activity.defn
+async def allocate_layer2_segments(request: Layer2AllocationRequest) -> Layer2Allocation:
+    """Attach the cluster to the array. Idempotent server-side per (array, cluster)."""
+    allocation = await layer2_api.allocate(
+        _settings.segments_manager_url, _settings.segments_manager_api_token, request
+    )
+    activity.logger.info(
+        "Cluster %s holds %s on storage array %s",
+        request.cluster,
+        ", ".join(f"{pair.segment} (vlan {pair.vlan_id})" for pair in allocation.segments) or "no segments",
+        request.storage_name,
+    )
+    return allocation
+
+
+@activity.defn
+async def find_layer2_allocation(request: Layer2AllocationLookupRequest) -> Layer2AllocationLookup:
+    """Every array of the vendor that lists the cluster, with its segments there."""
+    lookup = await layer2_api.find_allocations(_settings.segments_manager_url, request.cluster, request.vendor)
+    activity.logger.info(
+        "Cluster %s is listed on %d %s array(s): %s",
+        request.cluster, len(lookup.allocations), request.vendor,
+        ", ".join(allocation.storage_name for allocation in lookup.allocations) or "none",
+    )
+    return lookup
+
+
+# --- release-pflex-segment --------------------------------------------------
+
+
+@activity.defn
+async def release_layer2_segments(request: Layer2ReleaseRequest) -> None:
+    """Detach the cluster from the array. Idempotent server-side; the workflow verifies by reading back."""
+    await layer2_api.release(_settings.segments_manager_url, _settings.segments_manager_api_token, request)
+    activity.logger.info("Asked to release cluster %s from storage array %s", request.cluster, request.storage_name)

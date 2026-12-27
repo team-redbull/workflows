@@ -524,6 +524,9 @@ class DeleteVmProgress(BaseModel):
     snapshots: list[str] = Field(default_factory=list)
     deleted: list[str] = Field(default_factory=list)
     remaining: str | None = None
+    # The wait's rounds so far; past the first, `remaining` is what still holds
+    # the VM (its finalizers, the pods mounting a claim) and the run waits on.
+    rounds: int = 0
 
 
 class DeleteVmResult(BaseModel):

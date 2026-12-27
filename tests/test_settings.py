@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from pydantic_settings import SettingsError
 
 from shared.models.segment_lifecycle import SegmentType
 from shared.settings.cluster_lifecycle import ClusterLifecycleActivitySettings
@@ -226,6 +227,21 @@ class TestClusterLifecycleSettings:
     def test_the_sig_url_must_be_https(self, monkeypatch, template):
         with pytest.raises(ValidationError, match="https://"):
             self._settings(monkeypatch, DAY2_SIG_REPO_URL_TEMPLATE=template)
+
+    def test_the_day2_sigs_are_a_json_list_and_none_unless_set(self, monkeypatch):
+        """The chart's config.day2Sigs, rendered with toJson: every provisioned cluster's sigs."""
+        assert self._settings(monkeypatch, DAY2_SIGS='["redbull", "data-eng"]').day2_sigs == ["redbull", "data-eng"]
+        assert self._settings(monkeypatch, DAY2_SIGS="[]").day2_sigs == []
+        monkeypatch.delenv("DAY2_SIGS", raising=False)
+        assert self._settings(monkeypatch).day2_sigs == []  # optional: the image may ship before the chart
+
+    @pytest.mark.parametrize(("value", "said"), [
+        ('["Redbull"]', "not a sig repo name"), ('["a/b"]', "not a sig repo name"),
+        ('["redbull", "redbull"]', "named twice"), ("redbull", "day2_sigs"),
+    ])
+    def test_a_day2_sig_that_could_not_be_a_project_fails_at_startup(self, monkeypatch, value, said):
+        with pytest.raises((ValidationError, SettingsError), match=said):
+            self._settings(monkeypatch, DAY2_SIGS=value)
 
     def test_the_placement_buffer_is_one_value_here_fifteen_percent_unless_set(self, monkeypatch):
         """create-vm's buffer is this hub worker's, for every KV cluster — not each cluster's."""

@@ -141,6 +141,7 @@ pages (DL003). Never finish with "docs to follow".
 Do not report a change as finished until every line holds:
 
 - [ ] `python3 scripts/check_conventions.py` reports `0 error(s)`; every warning is fixed or justified in the reply.
+- [ ] `.venv/bin/ruff check . && .venv/bin/vulture && .venv/bin/python scripts/check_image_dependencies.py` exit 0 (CI's `test` job runs them first): unused code is deleted; what only a framework or another project reaches is named in `pyproject.toml` with its reason.
 - [ ] `.venv/bin/python -m pytest -q` is green: the contract, worker-registration, error-classification, conventions and replay tests included; new behaviour has tests of the shape in [references/testing.md](references/testing.md).
 - [ ] Every activity is declared in `shared/interfaces/<limb>.py`, implemented in `activities/<limb>/activities.py`, registered in that limb's `worker_init.py`, and dispatched on that limb's queue; every workflow is in `_WORKER_SPECS` on its own `*_WORKFLOW_QUEUE`.
 - [ ] Every activity call has `start_to_close_timeout` + an unbounded, classified `RetryPolicy`; every deterministic error is a class in `shared/exceptions.py` and named through the class.

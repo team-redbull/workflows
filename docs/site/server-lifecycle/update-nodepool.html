@@ -459,7 +459,12 @@
           names, <code>replicas</code> 0 or more. <code>server_names</code> is one name or a list of up to 20,
           each once (case-insensitively). <code>server_names</code> with <code>scale_down_policy</code>, a
           policy that does not exist, and <b><code>infra_env_kind</code></b> (removed on 2026-11-18) are each a
-          422 that says why; the body forbids unknown fields.</p>
+          422 that says why; the body forbids unknown fields. An empty <code>scale_down_policy</code> or
+          <code>server_names</code> (<code>""</code>) is read as <b>not sent</b>.</p>
+          <p class="note">Swagger&rsquo;s Example Value is placeholders to overwrite (the operator,
+          2026-11-26): <code>"string"</code> for <code>mce_cluster</code>, <code>cluster</code> and
+          <code>nodepool</code>, <code>"integer"</code> for <code>replicas</code> &mdash; so the example sent
+          unedited is a 422 on <code>replicas</code> &mdash; and the two optional fields empty.</p>
         </div>
       </div>
 

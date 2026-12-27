@@ -84,9 +84,27 @@ class TestParseInfraEnv:
         assert not is_kubevirt(name)
 
     @pytest.mark.parametrize(
+        ("name", "kind", "flavor", "cpu"),
+        [
+            ("c300-mtl", InfraEnvKind.METAL, "c300", None),
+            ("c300n-mtl", InfraEnvKind.METAL, "c300n", None),
+            ("c300-kv32", InfraEnvKind.KUBEVIRT, "c300", 32),
+        ],
+    )
+    def test_an_unzoned_infraenv_has_no_zone(self, name, kind, flavor, cpu):
+        """Servers that can't be zoned (not legacy ones): the platform's infraenv chart renders
+        `<flavor>-<size>` for a fleet entry with `zoned: false`."""
+        parsed = parse_infraenv(name)
+        assert (parsed.kind, parsed.flavor, parsed.zone, parsed.cpu) == (kind, flavor, None, cpu)
+
+    def test_an_unzoned_kubevirt_size_is_judged_like_a_zoned_one(self):
+        with pytest.raises(InfraEnvNameError, match="odd"):
+            parse_infraenv("c300-kv7")
+
+    @pytest.mark.parametrize(
         "name",
         [
-            "c200-kv32",                  # no zone
+            "c200-kv32-",                 # a dash, then no zone
             "c200-kv32-a",                # the zone is `az<N>`
             "c200-kv32-az0",              # zones count from 1
             "c200-kv32-az01",             # leading zero

@@ -260,11 +260,31 @@ async def write(repo_url, token, already):
 
 
 async def rerun_check(repo_url, token, branch):
-    # conventions: allow AC008 — the writer's own "already there" half, on its per-cluster branch
-    async with git_repo.fresh_clone(repo_url=repo_url, token=token, repo="day1", prefix="c-", branch=branch) as day1:
+    async with git_repo.read_once(repo_url=repo_url, token=token, repo="day1", prefix="c-", branch=branch) as day1:
         return (day1.path / "a").is_file()
 '''
     assert "AC008" not in _rules(checker.run_source("activities/probe/repo.py", canonical))
+
+
+def test_a_short_lived_branch_is_read_once_and_cannot_push(checker):
+    # CLAUDE.md §5: a branch read once takes git_repo.read_once, no marker; its tree has no
+    # push, and pushing through the module function is the low-level call AC008 refuses.
+    reads = '''
+from activities import git_repo
+
+
+async def read(repo_url, token, branch):
+    async with git_repo.read_once(repo_url=repo_url, token=token, repo="block", prefix="r-", branch=branch) as tree:
+        return (tree.path / "a").read_text(), tree.revision
+
+
+async def push_anyway(repo_url, token, branch):
+    async with git_repo.read_once(repo_url=repo_url, token=token, repo="block", prefix="r-", branch=branch) as tree:
+        await git_repo.commit_and_push(tree.path, repo_url=repo_url, token=token, branch=branch, paths=[], message="m", author=None)
+'''
+    violations = checker.run_source("activities/probe/repo.py", reads)
+    assert sorted(v.line for v in violations if v.rule == "AC008") == [12]
+    assert "commit_and_push" in next(v.message for v in violations if v.rule == "AC008")
 
 
 def test_day1s_layout_is_written_down_only_in_the_day1_reader(checker):

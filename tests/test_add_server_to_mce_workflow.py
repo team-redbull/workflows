@@ -52,6 +52,9 @@ from shared.models.server_lifecycle import (
     AgentRef,
     AgentState,
     AllocateServerRequest,
+    AssistedServiceCheckRequest,
+    AssistedServiceState,
+    BmcCredentialsCheck,
     BmcEndpoint,
     BmcSecretRef,
     BmhRef,
@@ -83,10 +86,12 @@ from shared.models.server_lifecycle import (
     ServerMembership,
     ServerMembershipRequest,
     ServerReservation,
+    WaivedHealthCheck,
     mac_is_valid,
 )
 from workflow_domains.server_lifecycle import add_server_to_mce
 from workflow_domains.server_lifecycle.add_server_to_mce import AddServerToMceWorkflow, InstallServerWorkflow
+from workflow_domains.server_lifecycle.health_waiver import tiers_up_to
 
 INFRA_ENV = "cisco-m6-bat-yam-64c-512gb"
 MCE_CLUSTER = "ocp4-mce-bat-yam-01"
@@ -204,9 +209,23 @@ def ucs_server(
 
 
 def standalone_server(server_id: str = "srv_standalone") -> AcquiredServer:
-    """A STANDALONE Redfish machine: server-scan names no BMC driver for it (bmc_vendor null)."""
+    """A STANDALONE Redfish machine as a limb predating STANDALONE reports it (bmc_vendor null)."""
     return bondable_server(server_id, name="ocp-standalone-0001").model_copy(
         update={"vendor": "standalone", "source_provider": "REDFISH_STANDALONE", "bmc_vendor": None}
+    )
+
+
+def standalone_ipmi_server(server_id: str = "srv_sa", name: str = "ocp-c200-mtl-five-SA0001") -> AcquiredServer:
+    """A STANDALONE machine as the limb names it since 2026-12-07: driven over IPMI."""
+    return bondable_server(server_id, name=name, mac_prefix="3c:ec:ef:00:00").model_copy(
+        update={
+            "vendor": "standalone",
+            "source_provider": "REDFISH_STANDALONE",
+            "bmc_vendor": "STANDALONE",
+            # Its Redfish port and path, which IPMI ignores.
+            "bmc": BmcEndpoint(host="10.11.3.41", host_is_ip=True, scheme="redfish", port=8443,
+                               path="/redfish/v1/Systems/1"),
+        }
     )
 
 
@@ -248,11 +267,24 @@ def make_mock_activities(
     scan_error: Exception | None = None,
     acquire_gate: asyncio.Event | None = None,
     reserve_gate: asyncio.Event | None = None,
+    reserve_gate_after: int = 0,
     probe_gate: asyncio.Event | None = None,
     maintenance_error: Exception | None = None,
     maintenance_gone: bool = False,
+    no_bmc_login: set[str] | None = None,
+    assisted_config_missing: bool = False,
+    assisted_ready_after_polls: int = 0,
+    assisted_never_ready: bool = False,
 ):
     """Build the full mock activity set + a call recorder.
+
+    `check_assisted_service` answers as the MCE's Assisted Installer would: the
+    AgentServiceConfig there unless `assisted_config_missing`; both components
+    Ready, or assisted-image-service down for the first `assisted_ready_after_polls`
+    reads, or for ever with `assisted_never_ready`.
+
+    `check_bmc_credentials` finds a login for every server but those named in
+    `no_bmc_login` (a STANDALONE server with no entry in the standalone Secret).
 
     `get_baremetal_host` serves two callers and this mock answers as the real
     cluster would: BEFORE the BareMetalHost is created it reports whether that
@@ -310,9 +342,12 @@ def make_mock_activities(
     `acquire_servers`) / `reserve_server` / the pre-selection BareMetalHost
     probe open until the test sets them: a call in flight when the run is
     cancelled, which then lands anyway (a cancel stops waiting for it, not it).
+    `reserve_gate_after` lets that many `reserve_server` calls through first
+    (the renewal as the Agent wait begins), so the gate holds a later one.
 
     `allocate_server` answers as server-scan's POST /servers/available does: the
-    first server of `candidates` (or the one named) not under a live lock —
+    first server of `candidates` (or the one named), best health tier first
+    within the request's `max_health`, not under a live lock —
     `reserved_elsewhere`, or one this mock already locked, the caller's own
     included — nor gone, nor shown installed by a membership read since, nor
     put in maintenance; it locks that one for the caller's workflow id. None:
@@ -343,11 +378,13 @@ def make_mock_activities(
             "register_pxe_boot",
             "unregister_pxe_boot",
             "publish_infra_env_boot",
+            "check_assisted_service",
             "check_infra_env",
             "lookup_install_candidate",
             "replace_conflicting_nmstate_config",
             "lookup_server_membership",
             "put_server_in_maintenance",
+            "check_bmc_credentials",
             # Activity names in call order, for the ones whose ORDER matters.
             "order",
         )
@@ -404,8 +441,17 @@ def make_mock_activities(
         # own workflow id included — nor one gone from the inventory; the one
         # returned is locked for the caller, as reserve_server's lock.
         pool = [s for s in drawn if s.name == request.name] if request.name else drawn
+        # Its tiers, best first: HEALTHY before WARNING before MAJOR (ADR-0063).
+        tiers = tiers_up_to(request.max_health)
+        pool = sorted(
+            pool,
+            key=lambda s: tiers.index(s.health_overall) if s.health_overall in tiers else len(tiers),
+        )
         reasons = []
         for server in pool:
+            if server.health_overall not in tiers:
+                reasons.append(f"{server.name}: HEALTH")
+                continue
             if server.name in gone:
                 reasons.append(f"{server.name}: GONE_FROM_MANAGER")
                 continue
@@ -443,7 +489,7 @@ def make_mock_activities(
         server = request.resource.server_name
         if server in (in_use or {}):
             raise ServerLooksInstalledError(
-                f"NMStateConfig nmstate-config-{server} differs from this install, and the "
+                f"NMStateConfig {server} differs from this install, and the "
                 f"server looks installed or in progress: {(in_use or {})[server]}. Nothing "
                 "was changed"
             )
@@ -455,6 +501,24 @@ def make_mock_activities(
 
     def _created(kind: str, name: str) -> CreatedResource:
         return CreatedResource(kind=kind, name=name, changed=not resources_exist)
+
+    @activity.defn
+    async def check_assisted_service(request: AssistedServiceCheckRequest) -> AssistedServiceState:
+        calls["check_assisted_service"].append(request)
+        calls["order"].append("check_assisted_service")
+        polls = len(calls["check_assisted_service"])
+        down = assisted_never_ready or polls <= assisted_ready_after_polls
+        return AssistedServiceState(
+            agent_service_config=not assisted_config_missing,
+            pods_namespace="multicluster-engine",
+            ready=["assisted-service: assisted-service-7d9f-abcde"]
+            + ([] if down else ["assisted-image-service: assisted-image-service-0"]),
+            not_ready=(
+                ["assisted-image-service: no Ready pod (assisted-image-service-0: Pending, ImagePullBackOff)"]
+                if down
+                else []
+            ),
+        )
 
     @activity.defn
     async def check_infra_env(ref: InfraEnvRef) -> InfraEnvState:
@@ -516,6 +580,18 @@ def make_mock_activities(
         )
 
     @activity.defn
+    async def check_bmc_credentials(request: BmhResourceRequest) -> BmcCredentialsCheck:
+        calls["check_bmc_credentials"].append(request)
+        calls["order"].append("check_bmc_credentials")
+        if request.server_name in (no_bmc_login or set()):
+            return BmcCredentialsCheck(
+                configured=False,
+                detail=f"add the keys {request.server_name.lower()}.username and "
+                f"{request.server_name.lower()}.password to the standalone Secret",
+            )
+        return BmcCredentialsCheck(configured=True)
+
+    @activity.defn
     async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
         calls["create_bmc_secret"].append(request)
         calls["order"].append("create_bmc_secret")
@@ -543,7 +619,7 @@ def make_mock_activities(
             if nmstate_error_once:
                 nmstate_failed_once.append(True)
             raise nmstate_error
-        return _created("NMStateConfig", f"nmstate-config-{request.server_name}")
+        return _created("NMStateConfig", request.server_name)
 
     @activity.defn
     async def get_baremetal_host(ref: BmhRef) -> BmhState:
@@ -613,7 +689,7 @@ def make_mock_activities(
             torn_down.add(request.server_name)
         return HostDeletion(
             removed=[
-                f"NMStateConfig/nmstate-config-{request.server_name}",
+                f"NMStateConfig/{request.server_name}",
                 f"BareMetalHost/{request.server_name}",
             ],
             bmc_secret=f"cisco-ucs-{request.server_name}",
@@ -632,7 +708,7 @@ def make_mock_activities(
     @activity.defn
     async def reserve_server(request: ReserveServerRequest) -> ServerReservation:
         calls["reserve_server"].append(request)
-        if reserve_gate is not None:
+        if reserve_gate is not None and len(calls["reserve_server"]) > reserve_gate_after:
             await reserve_gate.wait()
         if reserve_error is not None:
             raise reserve_error
@@ -717,6 +793,7 @@ def make_mock_activities(
         allocate_server,
         lookup_install_candidate,
         replace_conflicting_nmstate_config,
+        check_bmc_credentials,
         create_bmc_secret,
         create_baremetal_host,
         create_nmstate_config,
@@ -730,6 +807,7 @@ def make_mock_activities(
         register_pxe_boot,
         unregister_pxe_boot,
         publish_infra_env_boot,
+        check_assisted_service,
         check_infra_env,
     ]
     return calls, segment_activities, server_activities
@@ -742,12 +820,18 @@ class _FakeRemoveServerFromMce:
     It takes the host out (found, powered off) and releases no lock, as since
     2026-11-17 — except a server whose name says `nowhere`, which it finds
     nothing of on the MCE; `oldchild`, which releases the lock as a child from
-    before did; and `pxefail`, whose PXE cleanup fails.
+    before did; `pxefail`, whose PXE cleanup fails; and `removefail`, which
+    fails (metal3 never lets its host go).
     """
 
     @workflow.run
     async def run(self, run_args: RemoveServerFromMceRunArgs) -> RemoveServerFromMceResult:
         request = run_args.input
+        if "removefail" in request.server_name:
+            raise ApplicationError(
+                f"BareMetalHost {request.server_name} still deleting after 15 min",
+                type="BmhDeletionTimeoutError",
+            )
         found = "nowhere" not in request.server_name
         return RemoveServerFromMceResult(
             server_name=request.server_name, namespace=request.namespace,
@@ -851,6 +935,21 @@ async def test_happy_path_resolves_vlan_acquires_creates_and_awaits_the_agent():
     assert len(calls["find_agent_for_host"]) == 1
 
 
+async def test_every_object_carries_the_install_runs_id():
+    """redbull.io/installed-by (AD37): the Inventory Controller matches a run still open to the
+    Agent it produced. The RUN id, the same on all three creates, and no other label added."""
+    calls, segment_acts, server_acts = make_mock_activities()
+    async with _Harness(segment_acts, server_acts) as client:
+        handle = await client.start_workflow(
+            AddServerToMceWorkflow.run, AddServerToMceRunArgs(input=INPUT), id=f"test-{uuid.uuid4()}",
+            task_queue=ADD_SERVER_TO_MCE_WORKFLOW_QUEUE,
+        )
+        await asyncio.wait_for(handle.result(), timeout=60)
+    requests = [calls[name][0] for name in ("create_bmc_secret", "create_baremetal_host", "create_nmstate_config")]
+    assert {request.installed_by for request in requests} == {handle.result_run_id}
+    assert all(request.labels == INPUT.labels for request in requests)
+
+
 @pytest.mark.parametrize(
     ("labels", "prefix"),
     [
@@ -928,6 +1027,9 @@ async def test_the_infraenv_labels_become_the_server_query():
     assert not pool.match("ocp-c200-kv32-five-02a1b2c3d4e5")  # another size
     assert not pool.match(f"ocp-{INFRA_ENV}-FCH0001")  # the InfraEnv's name is not it
     assert request.name is None
+    # The InfraEnv's zone label narrows the draw to servers server-scan has in
+    # that zone (the convention's §2 rule 1; server-scan PR #61).
+    assert request.zone == "az1"
     assert (request.max_health, request.min_nic_macs) == ("HEALTHY", 2)
     # The lock server-scan takes as it allocates IS this run's: its holder and
     # id, for the install's TTL — what the renewal and the release then name.
@@ -945,6 +1047,119 @@ async def test_an_explicit_server_name_bypasses_the_pattern():
     [request] = calls["allocate_server"]
     assert request.name == SERVER_NAME
     assert request.pattern is None
+    # The caller chose the machine: the InfraEnv's zone does not filter it.
+    assert request.zone is None
+
+
+@pytest.mark.parametrize(
+    ("labels", "problem"),
+    [
+        (AGENT_LABELS, None),
+        ({k: v for k, v in AGENT_LABELS.items() if k != "topology.kubernetes.io/zone"}, None),
+        ({**AGENT_LABELS, "topology.kubernetes.io/zone": "az12"}, None),
+        ({**AGENT_LABELS, "topology.kubernetes.io/zone": "zone-a"}, "topology.kubernetes.io/zone: 'zone-a' is not `az<N>`"),
+        ({**AGENT_LABELS, "topology.kubernetes.io/zone": "AZ1"}, "topology.kubernetes.io/zone: 'AZ1' is not `az<N>`"),
+        ({**AGENT_LABELS, "topology.kubernetes.io/zone": ""}, "topology.kubernetes.io/zone: '' is not `az<N>`"),
+    ],
+)
+def test_the_zone_label_is_judged_only_when_present(labels, problem):
+    found = add_server_to_mce.pool_zone_problem(labels)
+    if problem is None:
+        assert found is None
+    else:
+        assert found is not None and found.startswith(problem), found
+
+
+class TestTheDrawIsNarrowedToTheInfraEnvsZone:
+    async def test_an_unzoned_infraenv_draws_from_every_zone(self) -> None:
+        unzoned = {k: v for k, v in AGENT_LABELS.items() if k != "topology.kubernetes.io/zone"}
+        calls, segment_acts, server_acts = make_mock_activities(agent_labels=unzoned)
+        async with _Harness(segment_acts, server_acts) as client:
+            await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        [request] = calls["allocate_server"]
+        assert request.zone is None
+        assert request.pattern == f"^ocp-{re.escape('c200-mtl-five')}-"
+
+    async def test_a_zone_that_is_no_zone_fails_the_draw_before_anything_is_allocated(
+        self,
+    ) -> None:
+        calls, segment_acts, server_acts = make_mock_activities(
+            agent_labels={**AGENT_LABELS, "topology.kubernetes.io/zone": "zone-a"}
+        )
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        error = _application_error(excinfo.value)
+        assert error.type == "InfraEnvAgentLabelsError"
+        assert "topology.kubernetes.io/zone: 'zone-a' is not `az<N>`" in error.message
+        assert "Nothing was allocated" in error.message
+        assert calls["allocate_server"] == [] and calls["acquire_servers"] == []
+
+    async def test_a_named_install_ignores_a_bad_zone(self) -> None:
+        # A named install needs no label at all, so a bad one stops nothing.
+        calls, segment_acts, server_acts = make_mock_activities(
+            agent_labels={**AGENT_LABELS, "topology.kubernetes.io/zone": "zone-a"}
+        )
+        named = INPUT.model_copy(update={"server_name": SERVER_NAME})
+        async with _Harness(segment_acts, server_acts) as client:
+            await _execute(client, AddServerToMceRunArgs(input=named))
+
+        [request] = calls["allocate_server"]
+        assert (request.name, request.zone) == (SERVER_NAME, None)
+
+
+class TestTheAssistedInstallerIsCheckedBeforeAnythingIsAllocated:
+    async def test_it_is_read_after_the_vlan_and_before_the_infraenv_and_the_draw(self) -> None:
+        calls, segment_acts, server_acts = make_mock_activities()
+        async with _Harness(segment_acts, server_acts) as client:
+            await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        [request] = calls["check_assisted_service"]
+        assert (request.infra_env, request.namespace) == (INFRA_ENV, NAMESPACE)
+        order = calls["order"]
+        assert order.index("check_assisted_service") < order.index("check_infra_env")
+        assert order.index("check_assisted_service") < order.index("allocate_server")
+
+    async def test_no_agentserviceconfig_fails_at_once_with_nothing_allocated(self) -> None:
+        calls, segment_acts, server_acts = make_mock_activities(assisted_config_missing=True)
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        error = _application_error(excinfo.value)
+        assert error.type == "AgentServiceConfigMissingError"
+        assert f"MCE {MCE_CLUSTER} has no AgentServiceConfig `agent`" in error.message
+        # Not waited for: nothing deploys the Installer without it.
+        assert len(calls["check_assisted_service"]) == 1
+        assert calls["check_infra_env"] == []
+        assert calls["allocate_server"] == [] and calls["acquire_servers"] == []
+
+    async def test_a_component_coming_up_is_waited_for(self) -> None:
+        calls, segment_acts, server_acts = make_mock_activities(assisted_ready_after_polls=3)
+        async with _Harness(segment_acts, server_acts) as client:
+            result = await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        assert result.server_name == SERVER_NAME
+        assert len(calls["check_assisted_service"]) == 4
+        assert len(calls["allocate_server"]) == 1
+
+    async def test_a_component_down_for_10_minutes_fails_the_run_naming_it(self) -> None:
+        calls, segment_acts, server_acts = make_mock_activities(assisted_never_ready=True)
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        error = _application_error(excinfo.value)
+        assert error.type == "AssistedServiceNotRunningError"
+        assert "not running after 10 min, in namespace multicluster-engine" in error.message
+        assert "assisted-image-service: no Ready pod (assisted-image-service-0: Pending, ImagePullBackOff)" in error.message
+        assert "Nothing was allocated" in error.message
+        # Every 15 s across the 10 minutes, the first read included.
+        assert len(calls["check_assisted_service"]) == 41
+        assert calls["check_infra_env"] == []
+        assert calls["allocate_server"] == [] and calls["acquire_servers"] == []
 
 
 class TestThePoolComesFromTheInfraEnvsAgentLabels:
@@ -1059,7 +1274,7 @@ class TestTheInventoryNetworkIsOneScopePerCluster:
             await _execute(client, AddServerToMceRunArgs(input=INPUT))
 
         assert calls["get_inventory_segment"] == [MCE_CLUSTER]
-        assert calls["order"][:2] == ["check_infra_env", "allocate_server"]
+        assert calls["order"][:3] == ["check_assisted_service", "check_infra_env", "allocate_server"]
 
     async def test_an_mce_with_no_inventory_segment_fails_before_the_draw(
         self,
@@ -1161,10 +1376,10 @@ async def test_an_unusable_allocated_server_is_given_back_and_fails_the_run():
     assert calls["order"][-1] == "release_server"
 
 
-async def test_a_standalone_server_is_refused_rather_than_guessed():
-    # server-scan reports bmc_vendor: null for STANDALONE on purpose — the
-    # driver is the caller's decision, and an IPMI fallback would be silently
-    # wrong for a Redfish-only BMC.
+async def test_a_null_bmc_vendor_is_refused_rather_than_guessed():
+    # server-scan reports bmc_vendor: null for STANDALONE and KubeVirt; the limb
+    # names STANDALONE since 2026-12-07, so null reaches the run only from a
+    # limb predating it (or for a VM) — and the run still guesses nothing.
     standalone = bondable_server().model_copy(
         update={"vendor": "standalone", "source_provider": "REDFISH_STANDALONE",
                 "bmc_vendor": None}
@@ -1176,6 +1391,46 @@ async def test_a_standalone_server_is_refused_rather_than_guessed():
 
     assert _application_error(excinfo.value).type == "UnknownBmcVendorError"
     assert calls["create_bmc_secret"] == []
+
+
+class TestStandaloneServersOverIpmi:
+    """A STANDALONE machine is installed like a UCS blade (2026-12-07): IPMI, PXE boot."""
+
+    async def test_it_is_installed_over_ipmi_through_the_pxe_vm(self) -> None:
+        server = standalone_ipmi_server()
+        calls, segment_acts, server_acts = make_mock_activities(candidates=[server])
+        async with _Harness(segment_acts, server_acts) as client:
+            result = await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        assert result.bmc_vendor == "STANDALONE"
+        # IPMI's own port, not the Redfish 8443 server-scan collected it on.
+        assert result.bmc_address == "ipmi://10.11.3.41:623"
+        assert result.pxe_registered is True
+        assert calls["register_pxe_boot"][0].macs == [result.boot_mac]
+        order = calls["order"]
+        # The login is checked before anything is written: then the IPMI order.
+        assert order.index("check_bmc_credentials") < order.index("replace_conflicting_nmstate_config")
+        assert order.index("check_bmc_credentials") < order.index("register_pxe_boot")
+        assert order.index("create_nmstate_config") < order.index("create_bmc_secret")
+
+    async def test_no_login_of_its_own_gives_the_lock_back_with_nothing_written(self) -> None:
+        server = standalone_ipmi_server()
+        calls, segment_acts, server_acts = make_mock_activities(
+            candidates=[server], no_bmc_login={server.name}
+        )
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        error = _application_error(excinfo.value)
+        assert error.type == "BmcCredentialsMissingError"
+        assert f"server-scan allocated {server.name}" in error.message
+        assert f"{server.name.lower()}.password" in error.message
+        assert "Its lock was given back" in error.message
+        assert [r.server_id for r in calls["release_server"]] == [server.id]
+        for written in ("replace_conflicting_nmstate_config", "register_pxe_boot",
+                        "create_nmstate_config", "create_bmc_secret", "create_baremetal_host"):
+            assert calls[written] == [], written
 
 
 async def test_a_rerun_over_existing_resources_succeeds_and_reports_no_change():
@@ -1563,8 +1818,9 @@ class TestPerMceRouting:
         # ...and the stall says which queue is unserved, so "the run is stuck"
         # reads as "that MCE has no server-lifecycle-worker".
         assert progress.activity_queue == f"server-lifecycle-activity-{other_mce}"
-        # The first step on the MCE's queue is the InfraEnv check.
-        assert progress.phase == "validating-infraenv"
+        # The first step on the MCE's queue is the Assisted Installer check.
+        assert progress.phase == "checking-assisted-service"
+        assert calls["check_assisted_service"] == []
         assert calls["check_infra_env"] == []
 
     async def test_the_result_still_reports_which_mce_was_targeted(self) -> None:
@@ -2163,7 +2419,7 @@ class TestAServerWithNoAgentGoesIntoMaintenance:
         assert len(calls["release_server"]) == 1
 
 
-# --- allow_unhealthy (hidden; CLAUDE.md §4) ------------------------------------
+# --- allow_unhealthy (replaced by max_health 2026-11-26; runs recorded with it) ---
 
 
 def one_nic_up_server(
@@ -2245,11 +2501,14 @@ async def _execute_as(client: Client, args: AddServerToMceRunArgs, workflow_id: 
 
 
 class TestAllowUnhealthy:
-    """The hidden option: a NAMED server installed although its own health fails.
+    """The retired hidden option: a NAMED server installed although its own health fails.
 
-    The incident it exists for: a server with one NIC up and no RAID had to be
+    The incident it existed for: a server with one NIC up and no RAID had to be
     installed. Without it the run refuses, as it should; with it, the health
     refusals are waived and RECORDED, and every safety refusal still stands.
+    The API refuses it since `max_health` replaced it (2026-11-26); a run
+    recorded with it still finishes this way, so it stays pinned until none
+    can remain.
     """
 
     async def test_a_one_nic_server_is_installed_with_every_waiver_recorded(self):
@@ -2647,7 +2906,7 @@ class TestARerunAfterAFailure:
     async def test_the_incident_end_to_end(self):
         calls, segment_acts, server_acts = make_mock_activities(
             nmstate_error=BmhConflictError(
-                "NMStateConfig nmstate-config-x already exists and does not match this "
+                "NMStateConfig x already exists and does not match this "
                 "request: VLAN id: want ['24'], found ['77']"
             ),
             nmstate_error_once=True,
@@ -2748,6 +3007,151 @@ class TestARerunAfterAFailure:
             with pytest.raises(WorkflowFailureError):
                 await _execute(client, AddServerToMceRunArgs(input=INPUT))
         assert calls["lookup_install_candidate"] == []
+
+
+# --- max_health (the operator, 2026-11-26) ---------------------------------------
+
+
+def _at(tier: str, server_id: str, mac_prefix: str) -> AcquiredServer:
+    """A server of the pool at that server-scan health tier."""
+    return bondable_server(
+        server_id, name=f"ocp-c200-mtl-five-{tier.lower()}", mac_prefix=mac_prefix
+    ).model_copy(update={"health_overall": tier})
+
+
+_CREATES = ("create_bmc_secret", "create_baremetal_host", "create_nmstate_config")
+
+
+class TestMaxHealth:
+    """`max_health`: the worst server-scan tier a run accepts, HEALTHY unless asked.
+
+    It goes to server-scan's allocation as is — which tries the best tier first
+    and never hands out a server whose network is not HEALTHY — and a server
+    installed below HEALTHY is recorded, as the `allow_unhealthy` it replaced
+    recorded its waivers.
+    """
+
+    @pytest.mark.parametrize("tier", ["HEALTHY", "WARNING", "MAJOR", "CRITICAL"])
+    @pytest.mark.parametrize("named", [False, True], ids=["pool", "named"])
+    async def test_the_allocation_asks_for_the_runs_tier(self, tier, named):
+        calls, segment_acts, server_acts = make_mock_activities()
+        run = INPUT.model_copy(
+            update={"max_health": tier, "server_name": SERVER_NAME if named else None}
+        )
+        async with _Harness(segment_acts, server_acts) as client:
+            await _execute(client, AddServerToMceRunArgs(input=run))
+
+        [request] = calls["allocate_server"]
+        assert request.max_health == tier
+
+    async def test_a_server_below_healthy_is_installed_and_recorded_everywhere(self):
+        warning = _at("WARNING", "srv_w", "aa:bb:cc:dd:01")
+        calls, segment_acts, server_acts = make_mock_activities(
+            candidates=[_at("CRITICAL", "srv_c", "aa:bb:cc:dd:02"), warning]
+        )
+        run = INPUT.model_copy(update={"max_health": "MAJOR"})
+        async with _Harness(segment_acts, server_acts) as client:
+            handle = await client.start_workflow(
+                AddServerToMceWorkflow.run,
+                AddServerToMceRunArgs(input=run),
+                id=f"test-{uuid.uuid4()}",
+                task_queue=ADD_SERVER_TO_MCE_WORKFLOW_QUEUE,
+            )
+            result = await asyncio.wait_for(handle.result(), timeout=60)
+            progress = await handle.query(AddServerToMceWorkflow.progress)
+
+        assert result.server_name == warning.name
+        recorded = [
+            WaivedHealthCheck(
+                check="server-scan-health", observed="overall WARNING, accepted by max_health MAJOR"
+            )
+        ]
+        assert result.allowed_unhealthy == recorded
+        # A failed run has no result, so the progress says it too.
+        assert progress.allowed_unhealthy == recorded
+        for kind in _CREATES:
+            assert calls[kind][0].allowed_unhealthy == recorded
+
+    async def test_a_healthy_server_records_nothing_whatever_the_tier(self):
+        calls, segment_acts, server_acts = make_mock_activities()
+        run = INPUT.model_copy(update={"max_health": "CRITICAL"})
+        async with _Harness(segment_acts, server_acts) as client:
+            result = await _execute(client, AddServerToMceRunArgs(input=run))
+
+        assert result.allowed_unhealthy == []
+        assert calls["create_baremetal_host"][0].allowed_unhealthy == []
+
+    async def test_by_default_a_pool_of_warning_servers_fails_the_run(self):
+        calls, segment_acts, server_acts = make_mock_activities(
+            candidates=[_at("WARNING", "srv_w", "aa:bb:cc:dd:01")]
+        )
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        error = _application_error(excinfo.value)
+        assert error.type == "ServerNotAvailableError"
+        assert "HEALTH" in str(error)
+        assert calls["create_bmc_secret"] == []
+
+    async def test_a_named_rerun_within_its_tier_goes_on_and_is_recorded(self):
+        # Its own leftover lock hides it from the allocation; the record shows
+        # a WARNING server, which the run's max_health allows.
+        record = scan_record(
+            bondable_server(),
+            health={"overall": "WARNING", "power": "WARNING", "network": "HEALTHY"},
+            lock=_OWN_LOCK,
+        )
+        calls, segment_acts, server_acts = make_mock_activities(
+            acquire_error=_refused(), record=record
+        )
+        run = _NAMED_RUN.model_copy(update={"max_health": "WARNING"})
+        async with _Harness(segment_acts, server_acts) as client:
+            result = await _execute_as(client, AddServerToMceRunArgs(input=run), _RERUN_ID)
+
+        [waiver] = result.allowed_unhealthy
+        assert (waiver.check, waiver.observed) == (
+            "server-scan-health",
+            "overall WARNING (power=WARNING), accepted by max_health WARNING",
+        )
+        assert {c.workflow_id for c in calls["reserve_server"]} == {_RERUN_ID}
+
+    async def test_a_named_server_past_its_tier_fails_saying_so(self):
+        record = scan_record(
+            bondable_server(), health={"overall": "CRITICAL", "network": "HEALTHY"}, lock=_OWN_LOCK
+        )
+        calls, segment_acts, server_acts = make_mock_activities(
+            acquire_error=_refused(), record=record
+        )
+        run = _NAMED_RUN.model_copy(update={"max_health": "MAJOR"})
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute_as(client, AddServerToMceRunArgs(input=run), _RERUN_ID)
+
+        error = _application_error(excinfo.value)
+        assert error.type == "ServerNotAvailableError"
+        assert (
+            "not healthy enough for max_health MAJOR — server-scan-health: overall CRITICAL"
+            in str(error)
+        )
+        assert calls["reserve_server"] == []
+
+    async def test_no_tier_waives_the_network(self):
+        record = scan_record(
+            bondable_server(), health={"overall": "HEALTHY", "network": "MAJOR"}, lock=_OWN_LOCK
+        )
+        calls, segment_acts, server_acts = make_mock_activities(
+            acquire_error=_refused(), record=record
+        )
+        run = _NAMED_RUN.model_copy(update={"max_health": "CRITICAL"})
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute_as(client, AddServerToMceRunArgs(input=run), _RERUN_ID)
+
+        error = _application_error(excinfo.value)
+        assert error.type == "ServerNotAvailableError"
+        assert "network-health: network MAJOR" in str(error)
+        assert calls["create_bmc_secret"] == []
 
 
 # --- after success: the lock held only until server-scan sees the server --------
@@ -2900,23 +3304,49 @@ class TestACancelRollsTheInstallBack:
         assert [r.server_name for r in calls["release_server"]] == [SERVER_NAME]
         assert progress.phase == "cancelled" and "install lock released" in (progress.cancel_rollback or "")
 
-    async def test_cancelled_while_server_scan_allocates_the_lock_is_left_to_expire(self):
-        """A cancel stops waiting for the allocation, not the allocation: server-scan may
-        still lock a server for this run, which the run never learns — its TTL frees it."""
+    async def test_cancelled_while_server_scan_allocates_the_server_it_locks_is_released(self):
+        """A cancel stops waiting for a call, not the call: server-scan still locks a
+        server for this run. The run waits for that answer and gives the lock back
+        (the user, 2026-12-14: every cancel releases)."""
         gate = asyncio.Event()
         calls, segment_acts, server_acts = make_mock_activities(acquire_gate=gate)
         async with _Harness(segment_acts, server_acts) as client:
             handle = await _start(client, AddServerToMceRunArgs(input=INPUT))
             await _until_phase(handle, "acquiring-server")
             await handle.cancel()
-            await _until_phase(handle, "cancelled")
+            await _until_phase(handle, "cancel-awaiting-allocation")
+            gate.set()
+            progress = await _cancelled(handle)
+            history = await handle.fetch_history()
+
+        assert len(calls["allocate_server"]) == 1 and calls["reserve_server"] == []
+        assert [(r.server_name, r.holder) for r in calls["release_server"]] == [
+            (SERVER_NAME, "add-server-to-mce")
+        ]
+        assert calls["create_bmc_secret"] == [] and calls["check_bmc_credentials"] == []
+        assert progress.phase == "cancelled"
+        assert progress.cancel_rollback == f"{SERVER_NAME}: nothing on the MCE; install lock released"
+        await Replayer(
+            workflows=[AddServerToMceWorkflow, InstallServerWorkflow], data_converter=pydantic_data_converter,
+        ).replay_workflow(history)
+
+    async def test_cancelled_while_an_allocation_that_takes_nothing_runs_has_nothing_to_release(self):
+        gate = asyncio.Event()
+        calls, segment_acts, server_acts = make_mock_activities(
+            acquire_gate=gate,
+            acquire_error=ServerNotAvailableError("server-scan could not allocate a server: NO_AVAILABLE_SERVER"),
+        )
+        async with _Harness(segment_acts, server_acts) as client:
+            handle = await _start(client, AddServerToMceRunArgs(input=INPUT))
+            await _until_phase(handle, "acquiring-server")
+            await handle.cancel()
+            await _until_phase(handle, "cancel-awaiting-allocation")
             gate.set()
             progress = await _cancelled(handle)
 
-        assert calls["reserve_server"] == [] and calls["release_server"] == []
-        assert progress.phase == "cancelled"
-        assert "nothing known to undo" in (progress.cancel_rollback or "")
-        assert "frees itself when its lock expires (120 min)" in (progress.cancel_rollback or "")
+        assert calls["release_server"] == []
+        assert "the allocation the cancel came during took no server" in (progress.cancel_rollback or "")
+        assert "ServerNotAvailableError" in (progress.cancel_rollback or "")
 
     async def test_cancelled_while_locking_a_named_server_the_lock_that_still_lands_is_released(self):
         """The run's own lock call — a named server's leftover lock, re-taken — cut off
@@ -2951,7 +3381,8 @@ class TestACancelRollsTheInstallBack:
         assert [r.server_name for r in calls["release_server"]] == [SERVER_NAME]
         assert progress.phase == "cancelled" and "install lock released" in (progress.cancel_rollback or "")
 
-    async def test_cancelled_after_the_agent_the_server_stays_installed(self):
+    async def test_cancelled_after_the_agent_the_server_stays_installed_and_its_lock_is_released(self):
+        # The user, 2026-12-14: released at once, not held for server-scan to see it.
         calls, segment_acts, server_acts = make_mock_activities(scan_states=["AVAILABLE"])
         async with _Harness(segment_acts, server_acts) as client:
             handle = await _start(client, AddServerToMceRunArgs(input=INPUT))
@@ -2959,12 +3390,42 @@ class TestACancelRollsTheInstallBack:
             await handle.cancel()
             progress = await _cancelled(handle)
             removal = await _child_ran(client, SERVER_NAME)
+            history = await handle.fetch_history()
 
-        assert removal is None and calls["delete_host_resources"] == [] and calls["release_server"] == []
-        assert progress.phase == "cancelled" and "is installed and stays" in (progress.cancel_rollback or "")
+        assert removal is None and calls["delete_host_resources"] == []
+        assert [(r.server_name, r.holder) for r in calls["release_server"]] == [
+            (SERVER_NAME, "add-server-to-mce")
+        ]
+        assert progress.phase == "cancelled"
+        assert progress.cancel_rollback == (
+            f"{SERVER_NAME} is installed and stays in the InfraEnv; install lock released"
+        )
+        await Replayer(
+            workflows=[AddServerToMceWorkflow, InstallServerWorkflow], data_converter=pydantic_data_converter,
+        ).replay_workflow(history)
 
-    async def test_a_failed_pxe_cleanup_in_the_child_keeps_the_lock(self):
-        # Its MACs may still chain to this MCE's discovery image.
+    async def test_cancelled_while_the_lock_is_extended_after_the_agent_it_is_released_after_that_lands(self):
+        # The day-long extension may land after the cancel: the release waits it out,
+        # or the extension would lock the server again for a day.
+        gate = asyncio.Event()
+        # The renewal as the Agent wait begins goes through; the day-long hold is held.
+        calls, segment_acts, server_acts = make_mock_activities(reserve_gate=gate, reserve_gate_after=1)
+        async with _Harness(segment_acts, server_acts) as client:
+            handle = await _start(client, AddServerToMceRunArgs(input=INPUT))
+            await _until_phase(handle, "holding-server")
+            await handle.cancel()
+            await _until_phase(handle, "cancel-settling")
+            gate.set()
+            await asyncio.sleep(0.2)
+            progress = await _cancelled(handle)
+
+        assert len(calls["reserve_server"]) == 2
+        # Released after the settle, by which time the extension had landed.
+        assert [r.server_name for r in calls["release_server"]] == [SERVER_NAME]
+        assert "is installed and stays in the InfraEnv; install lock released" in (progress.cancel_rollback or "")
+
+    async def test_a_failed_pxe_cleanup_in_the_child_still_releases_the_lock(self):
+        # Every cancel releases (the user, 2026-12-14); the PXE failure is named.
         server = ucs_server(name="ocp-cisco-m6-bat-yam-64c-512gb-pxefail")
         calls, segment_acts, server_acts = make_mock_activities(candidates=[server], agent_never_for={server.name})
         async with _Harness(segment_acts, server_acts) as client:
@@ -2973,8 +3434,23 @@ class TestACancelRollsTheInstallBack:
             await handle.cancel()
             progress = await _cancelled(handle)
 
-        assert calls["release_server"] == []
-        assert "lock kept: the PXE cleanup failed" in (progress.cancel_rollback or "")
+        assert [r.server_name for r in calls["release_server"]] == [server.name]
+        assert "the PXE cleanup failed (bat-yam: PxeMapAuthError" in (progress.cancel_rollback or "")
+        assert (progress.cancel_rollback or "").endswith("install lock released")
+
+    async def test_a_removal_that_fails_still_releases_the_lock(self):
+        server = ucs_server(name="ocp-cisco-m6-bat-yam-64c-512gb-removefail")
+        calls, segment_acts, server_acts = make_mock_activities(candidates=[server], agent_never_for={server.name})
+        async with _Harness(segment_acts, server_acts) as client:
+            handle = await _start(client, AddServerToMceRunArgs(input=INPUT))
+            await _until_phase(handle, "awaiting-agent")
+            await handle.cancel()
+            progress = await _cancelled(handle)
+
+        assert [r.server_name for r in calls["release_server"]] == [server.name]
+        assert "could not take" in (progress.cancel_rollback or "")
+        assert "BmhDeletionTimeoutError" in (progress.cancel_rollback or "")
+        assert (progress.cancel_rollback or "").endswith("; install lock released")
 
     async def test_a_child_from_before_that_released_the_lock_is_not_doubled(self):
         server = ucs_server(name="ocp-cisco-m6-bat-yam-64c-512gb-oldchild")

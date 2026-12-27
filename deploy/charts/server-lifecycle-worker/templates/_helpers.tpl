@@ -17,6 +17,16 @@ rest of the stack expects (CLAUDE.md §2: `-worker` names the pod). */}}
 {{- default (printf "%s-credentials" (include "slw.fullname" .)) .Values.credentials.existingSecret -}}
 {{- end -}}
 
+{{/* The STANDALONE servers' logins: the Secret named, else the one this chart
+renders with `create`, else empty (no standalone install on this MCE). */}}
+{{- define "slw.standaloneBmcSecret" -}}
+{{- if .Values.standaloneBmc.credentialsSecret -}}
+{{- .Values.standaloneBmc.credentialsSecret -}}
+{{- else if .Values.standaloneBmc.create -}}
+{{- printf "%s-standalone-bmc" (include "slw.fullname" .) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "slw.selectorLabels" -}}
 app: {{ include "slw.fullname" . }}
 app.kubernetes.io/name: {{ .Chart.Name }}
@@ -40,5 +50,12 @@ where a missing value is one edit away, instead of a crash-looping worker. */}}
 {{- if not .Values.serverScan.url -}}{{- fail "serverScan.url is required (base URL including /api/v1)" -}}{{- end -}}
 {{- if and .Values.credentials.existingSecret .Values.credentials.create -}}{{- fail "set credentials.existingSecret OR credentials.create, not both" -}}{{- end -}}
 {{- if and .Values.day1.repoUrl (not (hasPrefix "https://" .Values.day1.repoUrl)) -}}{{- fail "day1.repoUrl must be https:// (the token is injected into https URLs only; the worker refuses anything else at start)" -}}{{- end -}}
+{{- if and .Values.standaloneBmc.credentialsSecret .Values.standaloneBmc.create -}}{{- fail "set standaloneBmc.credentialsSecret OR standaloneBmc.create, not both" -}}{{- end -}}
+{{- if .Values.standaloneBmc.create -}}
+{{- range $server, $login := .Values.standaloneBmc.servers -}}
+{{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9.-]*$" $server) -}}{{- fail (printf "standaloneBmc.servers: %q is not a server name" $server) -}}{{- end -}}
+{{- if not (and (kindIs "map" $login) $login.username $login.password) -}}{{- fail (printf "standaloneBmc.servers.%s needs both username and password" $server) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if not .Values.argo.namespace -}}{{- fail "argo.namespace is required: where the hosted clusters' Argo CD Applications live" -}}{{- end -}}
 {{- end -}}

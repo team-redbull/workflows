@@ -48,9 +48,11 @@ class ClusterTarget(BaseModel):
     `ocp4-`); `config_names` the MachineConfig names the nodepools reference
     (`mcFiles` when set, else the union of every nodepool's `configs[].name`,
     first-seen order — empty is legal, a KubeVirt pool lists none);
-    `day2_sigs` the sig repos the merged value layers list under
-    `day2.copy_to_sigs` (empty = no day2 registration) and `day2_env` the
-    environment folder they get, derived only when there are sigs;
+    `day2_sigs` the sig repos the limb's DAY2_SIGS lists (the chart's
+    `config.day2Sigs`; empty = no day2 registration — a limb before
+    2026-12-22 read the merged layers' `day2.copy_to_sigs` instead) and
+    `day2_env` the environment folder they get, derived only when there are
+    sigs;
     `revision` the day1 `main` commit all of it was read at.
     """
 

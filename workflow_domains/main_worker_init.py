@@ -25,6 +25,7 @@ from temporalio.worker import Worker
 from shared.consts import (
     ADD_SERVER_TO_MCE_WORKFLOW_QUEUE,
     ADD_SERVER_TO_UPI_WORKFLOW_QUEUE,
+    ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
     ALLOCATE_SEGMENT_WORKFLOW_QUEUE,
     BOOT_FROM_ISO_WORKFLOW_QUEUE,
     CREATE_UPI_CLUSTER_WORKFLOW_QUEUE,
@@ -40,6 +41,7 @@ from shared.consts import (
     PROVISION_CLUSTER_WORKFLOW_QUEUE,
     PROVISION_DELL_SERVER_WORKFLOW_QUEUE,
     PUBLISH_INFRAENV_TO_PXE_SERVER_WORKFLOW_QUEUE,
+    RELEASE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
     RELEASE_SEGMENT_WORKFLOW_QUEUE,
     REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE,
     SCALE_DOWN_NODEPOOL_WORKFLOW_QUEUE,
@@ -60,11 +62,17 @@ from workflow_domains.cluster_upgrade.upgrade_control_plane import (
     UpgradeControlPlaneWorkflow,
 )
 from workflow_domains.cluster_upgrade.upgrade_targets import UpgradeTargetsWorkflow
+from workflow_domains.segment_lifecycle.allocate_pflex_segment import (
+    AllocatePflexSegmentWorkflow,
+)
 from workflow_domains.segment_lifecycle.allocate_segment import (
     AllocateSegmentWorkflow,
 )
 from workflow_domains.segment_lifecycle.initialize_segment import (
     InitializeSegmentWorkflow,
+)
+from workflow_domains.segment_lifecycle.release_pflex_segment import (
+    ReleasePflexSegmentWorkflow,
 )
 from workflow_domains.segment_lifecycle.release_segment import (
     ReleaseSegmentWorkflow,
@@ -108,6 +116,7 @@ _settings = TemporalSettings()
 _WORKER_SPECS: list[tuple[str, list[type]]] = [
     (ADD_SERVER_TO_MCE_WORKFLOW_QUEUE, [AddServerToMceWorkflow]),
     (ADD_SERVER_TO_UPI_WORKFLOW_QUEUE, [AddServerToUpiWorkflow]),
+    (ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE, [AllocatePflexSegmentWorkflow]),
     (ALLOCATE_SEGMENT_WORKFLOW_QUEUE, [AllocateSegmentWorkflow]),
     (BOOT_FROM_ISO_WORKFLOW_QUEUE, [BootFromIsoWorkflow]),
     (CREATE_UPI_CLUSTER_WORKFLOW_QUEUE, [CreateUpiClusterWorkflow]),
@@ -119,6 +128,7 @@ _WORKER_SPECS: list[tuple[str, list[type]]] = [
     (PROVISION_CLUSTER_WORKFLOW_QUEUE, [ProvisionClusterWorkflow]),
     (PROVISION_DELL_SERVER_WORKFLOW_QUEUE, [ProvisionDellServerWorkflow]),
     (PUBLISH_INFRAENV_TO_PXE_SERVER_WORKFLOW_QUEUE, [PublishInfraEnvToPxeServerWorkflow]),
+    (RELEASE_PFLEX_SEGMENT_WORKFLOW_QUEUE, [ReleasePflexSegmentWorkflow]),
     (RELEASE_SEGMENT_WORKFLOW_QUEUE, [ReleaseSegmentWorkflow]),
     (REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE, [RemoveServerFromMceWorkflow]),
     (SCALE_DOWN_NODEPOOL_WORKFLOW_QUEUE, [ScaleDownNodePoolWorkflow]),

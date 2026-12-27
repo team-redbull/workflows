@@ -21,8 +21,6 @@ from shared.exceptions import (
     KvClusterAccessError,
     KvClusterApiError,
     KvClusterMismatchError,
-    KvClusterWorkerAbsentError,
-    VmDeletionTimeoutError,
     VmIdentityConflictError,
     VmRequestRejectedError,
     VmVolumesLeftInStorageError,
@@ -267,20 +265,24 @@ class TestDeleteThenFail:
         assert result.found and not result.vm_deleted and result.claims_deleted == []
         assert [volume.name for volume in result.volumes_released] == [volume_name] and nothing_left(cluster)
 
-    async def test_a_claim_a_pod_holds_fails_at_the_deadline_naming_the_pod(self):
+    async def test_a_claim_a_pod_holds_is_waited_on_round_after_round_naming_the_pod(self):
+        """The operator, 2026-11-30: never give up — the run's caller deleted the host. Each
+        round's outcome is in the progress, with what holds the claim; the pod going ends it."""
         fleet = fleet_of(A)
         cluster = fleet.clusters[A]
         name = await put_vm(cluster)
         cluster.add_claim_pod(NS, "backup-job-7", f"{name}-root")
         async with DeleteHarness(fleet) as h:
-            failed = cause(await h.fails(delete_input(name)))
-            assert failed.type == VmDeletionTimeoutError.__name__
-            for said in (f"claim {name}-root", "Terminating", "backup-job-7", "kubernetes.io/pvc-protection", "15 min"):
-                assert said in failed.message, said
+            handle = await h.begin(delete_input(name))
+            progress = await waited_rounds(h, handle, 3)
+            assert (await handle.describe()).status == WorkflowExecutionStatus.RUNNING
+            assert progress.phase == "awaiting-release"
+            for said in (f"claim {name}-root", "Terminating", "backup-job-7", "kubernetes.io/pvc-protection"):
+                assert said in (progress.remaining or ""), said
             assert cluster.vms == {} and len(cluster.pvcs) == 1  # the VM went; the claim is held
             cluster.remove_pod("backup-job-7")
-            result = await h.delete(delete_input(name))  # the re-run finds what is left and finishes
-        assert result.found and not result.vm_deleted and len(result.volumes_released) == 1 and nothing_left(cluster)
+            result = await h.result(handle, step=timedelta(seconds=30))
+        assert result.found and result.vm_deleted and len(result.volumes_released) == 1 and nothing_left(cluster)
 
     async def test_a_look_alike_claim_is_left_and_fails_the_run(self):
         fleet = fleet_of(A)
@@ -327,7 +329,6 @@ class TestWhatStopsItAndWhatDoesNot:
         assert failed.type == VmIdentityConflictError.__name__ and (NS, "someones-vm") in cluster.vms
 
     @pytest.mark.parametrize("error", [
-        KvClusterAccessError("this cluster's API refused its vm-lifecycle worker's ServiceAccount (403): the test's"),
         KvClusterMismatchError("this worker is deployed for another KV cluster: the test's"),
         VmRequestRejectedError("this cluster's API refused the request (422): the test's"),
     ], ids=lambda error: type(error).__name__)
@@ -345,6 +346,20 @@ class TestWhatStopsItAndWhatDoesNot:
         assert failed.type == type(error).__name__
         assert cluster.calls.count(method) == 1
 
+    @pytest.mark.parametrize("method", ["get_vm", "delete_vm", "get_pv"], ids=["inspecting", "deleting", "waiting"])
+    async def test_a_403_is_retried_until_the_chart_grants_the_verb(self, method):
+        """A ClusterRole predating a verb is retried, not a failure (the operator, 2026-11-30):
+        the run's caller deleted the host, so this run must outlast the chart's sync."""
+        fleet = fleet_of(A)
+        cluster = fleet.clusters[A]
+        name = await put_vm(cluster)
+        refused = KvClusterAccessError("this cluster's API refused its vm-lifecycle worker's ServiceAccount (403): the test's")
+        cluster.fail(method, refused, refused)
+        async with DeleteHarness(fleet) as h:
+            result = await h.delete(delete_input(name), step=timedelta(seconds=10))
+        assert result.found and result.vm_deleted and nothing_left(cluster)
+        assert cluster.calls.count(method) >= 3
+
     async def test_an_outage_is_out_waited_at_every_step(self):
         fleet = fleet_of(A)
         cluster = fleet.clusters[A]
@@ -358,8 +373,9 @@ class TestWhatStopsItAndWhatDoesNot:
         assert result.found and result.vm_deleted and nothing_left(cluster)
         assert cluster.calls.count("delete_vm") == 3 and cluster.calls.count("list_pvs") >= 4
 
-    async def test_a_cluster_with_no_worker_fails_the_run_before_anything_is_written(self):
-        """The inspection's schedule-to-start limit: five minutes, never retried by Temporal."""
+    async def test_a_cluster_with_no_worker_is_waited_for_before_anything_is_written(self):
+        """No schedule-to-start limit on the inspection any more (2026-11-30): a worker that is
+        away an hour is waited for, nothing read or written meanwhile, and the run then finishes."""
         fleet = fleet_of(A)
         cluster = fleet.clusters[A]
         name = await put_vm(cluster)
@@ -367,14 +383,13 @@ class TestWhatStopsItAndWhatDoesNot:
             handle = await h.begin(delete_input(name))
             await h.until_phase(handle, "inspecting")
             await asyncio.sleep(0.2)
-            await h.advance(delete_vm._INSPECT_SCHEDULE_TO_START_TIMEOUT - timedelta(seconds=20))
+            await h.advance(timedelta(hours=1))
             assert (await handle.describe()).status == WorkflowExecutionStatus.RUNNING
-            failed = cause(await h.failure(handle, step=timedelta(seconds=10)))
-            assert (await h.progress(handle)).phase == "failed"
-        assert failed.type == KvClusterWorkerAbsentError.__name__
-        for said in (f"vm-lifecycle-activity-{A}", "within 5 min", "nothing was deleted"):
-            assert said in failed.message, said
-        assert cluster.calls == [] and (NS, name) in cluster.vms
+            assert (await h.progress(handle)).phase == "inspecting"
+            assert cluster.calls == [] and (NS, name) in cluster.vms
+            await fleet.start_worker(A)
+            result = await h.result(handle, step=timedelta(seconds=30))
+        assert result.found and result.vm_deleted and nothing_left(cluster)
 
     async def test_once_the_delete_was_sent_a_worker_that_is_away_is_waited_for(self):
         """No schedule-to-start limit after the first write: the delete's next attempt waits for
@@ -444,9 +459,28 @@ class TestWhatStopsItAndWhatDoesNot:
 
 
 def test_the_production_waits_are_the_plans():
-    assert delete_vm._INSPECT_SCHEDULE_TO_START_TIMEOUT == timedelta(minutes=5)
-    assert delete_vm._GONE_DEADLINE_MINUTES == 15 and delete_vm._GONE_HEARTBEAT_TIMEOUT == timedelta(minutes=2)
-    assert delete_vm._GONE_TIMEOUT > timedelta(minutes=delete_vm._GONE_DEADLINE_MINUTES)
+    assert delete_vm._INSPECT_SCHEDULE_TO_START_TIMEOUT == timedelta(minutes=5)  # recorded runs' only
+    assert delete_vm._GONE_DEADLINE_MINUTES == 15 and delete_vm._LATER_ROUND_MINUTES == 60
+    assert delete_vm._GONE_HEARTBEAT_TIMEOUT == timedelta(minutes=2) and delete_vm._ROUND_MARGIN > timedelta(0)
+
+
+def test_nothing_but_a_wrong_identity_or_a_wrong_request_stops_it():
+    """The operator, 2026-11-30: a 403 is waited out; the cluster, the VM or the request being
+    wrong is not."""
+    assert {error.__name__ for error in delete_vm._PERMANENT_ACTIVITY_ERRORS} == {
+        KvClusterMismatchError.__name__, VmIdentityConflictError.__name__, VmRequestRejectedError.__name__,
+    }
+
+
+async def waited_rounds(h: "DeleteHarness", handle: WorkflowHandle, rounds: int) -> DeleteVmProgress:
+    """The run's progress once its wait has ended `rounds` rounds."""
+    for _ in range(2000):
+        progress = await h.progress(handle)
+        if progress.rounds >= rounds:
+            return progress
+        await h.advance(timedelta(seconds=30))
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"the wait ended only {progress.rounds} round(s)")
 
 
 def test_it_has_no_route():
@@ -491,6 +525,10 @@ async def _held(cluster: FakeKvCluster) -> str:
     return name
 
 
+async def _away(cluster: FakeKvCluster) -> str:
+    return await put_vm(cluster)
+
+
 async def _not_ours(cluster: FakeKvCluster) -> str:
     cluster.add_vm(stopped_vm("someones-vm", 8, 60))
     return "someones-vm"
@@ -509,11 +547,14 @@ SCENARIOS = {
     "nothing-there": (_nothing, None),
     "retain-volume-left": (_retain, VmVolumesLeftInStorageError.__name__),
     "snapshot-left": (_snapshot, VmVolumesLeftInStorageError.__name__),
-    "claim-held-at-the-deadline": (_held, VmDeletionTimeoutError.__name__),
+    "claim-held-then-let-go": (_held, None),
     "not-create-vms-vm": (_not_ours, VmIdentityConflictError.__name__),
     "api-outage-out-waited": (_outage, None),
-    "no-worker-on-the-cluster": (put_vm, KvClusterWorkerAbsentError.__name__),
+    "worker-away-then-back": (_away, None),
 }
+# Goldens recorded before 2026-11-30, kept for the runs of that shape (they replay
+# unchanged): `claim-held-at-the-deadline` (VmDeletionTimeoutError) and
+# `no-worker-on-the-cluster` (KvClusterWorkerAbsentError).
 
 
 async def record(scenario: str):
@@ -522,12 +563,16 @@ async def record(scenario: str):
     fleet: KvFleet = fleet_of(A)
     cluster = fleet.clusters[A]
     name = await prepare(cluster)
-    async with DeleteHarness(fleet, down={A} if scenario == "no-worker-on-the-cluster" else None) as h:
+    async with DeleteHarness(fleet, down={A} if scenario == "worker-away-then-back" else None) as h:
         handle = await h.begin(delete_input(name, created_by=RUN if scenario == "clean-delete" else None))
-        if scenario == "no-worker-on-the-cluster":
+        if scenario == "worker-away-then-back":
             await h.until_phase(handle, "inspecting")
             await asyncio.sleep(0.2)
-            await h.advance(delete_vm._INSPECT_SCHEDULE_TO_START_TIMEOUT)
+            await h.advance(timedelta(minutes=30))
+            await fleet.start_worker(A)
+        if scenario == "claim-held-then-let-go":
+            await waited_rounds(h, handle, 2)
+            cluster.remove_pod("backup-job-7")
         if scenario == "api-outage-out-waited":
             await h.advance(timedelta(minutes=10))
             cluster.down = False

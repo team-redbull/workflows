@@ -6,7 +6,11 @@ module fails at import. Install with `.venv/bin/pip install -r requirements-dev.
 (every limb's requirements, so the contract test imports them all).
 
 Run: `.venv/bin/python -m pytest -q` (about two minutes) and
-`python3 scripts/check_conventions.py` (also run as `tests/test_conventions.py`).
+`python3 scripts/check_conventions.py` (also run as `tests/test_conventions.py`), and the
+dead-code gates CI runs first: `.venv/bin/ruff check . && .venv/bin/vulture &&
+.venv/bin/python scripts/check_image_dependencies.py`. A helper nothing calls, or a fake's
+attribute or parameter nothing reads, fails vulture: delete it, or (a library reads it)
+name it in `pyproject.toml`.
 
 ## Workflow tests: `tests/test_<workflow>_workflow.py`
 

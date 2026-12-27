@@ -101,7 +101,7 @@ def test_the_start_forms_send_only_the_fields_offered_today():
         sent.setdefault(route, set()).add(field)
     assert sent == {
         "add-server-to-mce": {"infra_env", "mce_cluster", "count", "server_names"},
-        "remove-server-from-mce": {"server_name", "mce_cluster"},
+        "remove-server-from-mce": {"server_names", "mce_cluster"},
         "uninstall-server-from-hc": {"server_names", "mce_cluster"},
     }
     assert sent["add-server-to-mce"] <= set(AddServerToMceRequest.model_fields)

@@ -264,6 +264,13 @@ class TestBmcAddress:
         bmc = BmcEndpoint(host="10.13.7.199", host_is_ip=True, scheme="ipmi", port=623)
         assert build_bmc_address("CISCO", bmc) == "ipmi://10.13.7.199:623"
 
+    def test_standalone_is_ipmi_on_623_whatever_redfish_port_was_collected(self) -> None:
+        # server-scan reads a STANDALONE machine over Redfish: its port is HTTPS's.
+        bmc = BmcEndpoint(host="10.11.3.41", host_is_ip=True, scheme="redfish", port=8443,
+                          path="/redfish/v1/Systems/1")
+        assert build_bmc_address("STANDALONE", bmc) == "ipmi://10.11.3.41:623"
+        assert build_bmc_address("standalone", BmcEndpoint(host="bmc-07.mgmt")) == "ipmi://bmc-07.mgmt:623"
+
     def test_intersight_and_cisco_take_different_drivers(self) -> None:
         # Both are Cisco hardware; how they are MANAGED decides the driver,
         # which is why server-scan reports INTERSIGHT as a fourth bmc_vendor.
@@ -295,8 +302,9 @@ class TestBmcAddress:
         )
 
     def test_an_unmapped_vendor_raises_rather_than_guessing(self) -> None:
+        # (STANDALONE has a driver since 2026-12-07.)
         with pytest.raises(KeyError):
-            build_bmc_address("STANDALONE", IP_BMC)
+            build_bmc_address("SUPERMICRO", IP_BMC)
 
     def test_secret_name_matches_the_operator_byte_for_byte(self) -> None:
         # A cluster already holding resources the Kopf operator created must be

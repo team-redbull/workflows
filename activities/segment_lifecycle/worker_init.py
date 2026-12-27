@@ -19,14 +19,18 @@ from datetime import timedelta
 from temporalio.worker import Worker
 
 from activities.segment_lifecycle.activities import (
+    allocate_layer2_segments,
     allocate_segment,
     create_segment,
     get_inventory_segment,
     delete_dhcp_scope,
     find_cluster_allocation,
+    find_layer2_allocation,
     get_dhcp_scope,
+    get_layer2_array,
     get_segment,
     get_valid_sites,
+    release_layer2_segments,
     release_segment,
 )
 from shared.consts import SEGMENT_LIFECYCLE_ACTIVITY_QUEUE
@@ -60,6 +64,14 @@ async def main() -> None:
             get_dhcp_scope,
             delete_dhcp_scope,
             release_segment,
+            # allocate-pflex-segment (it also calls find_cluster_allocation above,
+            # for the cluster's layer 3 segment)
+            get_layer2_array,
+            allocate_layer2_segments,
+            find_layer2_allocation,
+            # release-pflex-segment (it also calls find_layer2_allocation above,
+            # before and after)
+            release_layer2_segments,
         ],
         # In-flight activities get this long to finish after shutdown starts
         # before being cancelled — keep it below the pod's

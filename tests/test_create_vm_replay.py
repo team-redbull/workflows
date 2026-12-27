@@ -23,7 +23,6 @@ to replay them.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import pathlib
@@ -32,7 +31,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import pytest
-from temporalio.client import WorkflowFailureError, WorkflowHandle, WorkflowHistory
+from temporalio.client import WorkflowHandle, WorkflowHistory
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.exceptions import CancelledError
 from temporalio.worker import Replayer

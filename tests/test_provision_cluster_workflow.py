@@ -363,7 +363,6 @@ async def test_a_refused_target_fails_after_one_attempt_and_starts_no_child(erro
 async def test_a_day1_outage_at_inspection_is_outwaited():
     outage = [2]
 
-    calls, segment_acts = {}, None
     cluster_calls, cluster_acts = make_mocks()
     real_inspect = cluster_acts[0]
 

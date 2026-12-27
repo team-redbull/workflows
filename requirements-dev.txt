@@ -13,3 +13,8 @@
 pytest>=8,<10
 pytest-asyncio>=1,<2
 respx>=0.22,<1
+# The dead-code gates of CI's `test` job (pyproject.toml). Pinned exactly: a new
+# version can find new things with no change here.
+ruff==0.17.6
+vulture==2.16
+deptry==0.25.1

@@ -10,7 +10,9 @@ An OpenShift cluster lifecycle orchestrator built on Temporal. Four domains toda
   **add-server-to-mce** takes a healthy, unclaimed server from the **server-scan**
   inventory platform and creates the `BareMetalHost` + BMC `Secret` +
   `NMStateConfig` an InfraEnv needs. It replaces `bmh-generator-operator`, a
-  Kopf operator that queried four vendor managers itself.
+  Kopf operator that queried four vendor managers itself. For an InfraEnv whose
+  hosts are VMs it draws nothing: it has one VM made (**create-vm**, as its
+  child) and installs exactly that one.
 - **server-provisioning** owns getting a racked server INTO that inventory:
   **provision-dell-server** takes a Dell whose iDRAC has an IP and nothing else,
   and discovers it in OpenManage Enterprise, deploys its template (which sets
@@ -62,10 +64,16 @@ shared/                           Contract layer (temporalio + pydantic only)
                                     site and zone; a VM's name
   cluster_names.py                Canonical MCE names; cluster, seed, zone and KV-cluster names
   vm_requests.py                  A VM's size as the scheduler counts it (read on both sides)
+  day2_paths.py                   The day2 sig tree: a cluster's csi folder parsed, its
+                                    nncp-pf and nmstate paths built (allocate- and
+                                    release-pflex-segment)
   settings/<limb>.py              One settings module per worker (+ temporal.py); never re-exported
   exceptions.py / consts.py / workflow_ids.py / logging_config.py
 workflow_domains/                 The brain — one folder per domain, plus main_worker_init.py + api.py
-  segment_lifecycle/              initialize_segment.py, allocate_segment.py, router.py
+  segment_lifecycle/              initialize_segment.py, allocate_segment.py,
+                                    release_segment.py, allocate_pflex_segment.py,
+                                    release_pflex_segment.py and layer2_values.py
+                                    (allocate's pure rules), router.py
   server_lifecycle/               add_server_to_mce.py (the SHAPE of the run),
                                     bond_selection.py (the pure rule it applies),
                                     router.py
@@ -93,8 +101,12 @@ activities/<domain>/              The limbs
                                     (GitLab merge requests), day2_sigs.py (the
                                     sig repos), shortcuts_api.py (the console
                                     go-link), cluster_values.py (what a file must
-                                    look like), dhcp_api.py (the DHCP scope API),
-                                    server_scan.py (the inventory API),
+                                    look like), csi_folder.py (a cluster's csi
+                                    folder on a branch of the block sig),
+                                    nncp_values.py (its nncp-pf values in the
+                                    redbull sig), dhcp_api.py (the DHCP scope API),
+                                    layer2_api.py (the Segments Manager's storage
+                                    arrays), server_scan.py (the inventory API),
                                     cluster_api.py (the Kubernetes API, its
                                     idempotency rule and error classification),
                                     bmh_resources.py (the resource bodies),
@@ -128,7 +140,7 @@ The prod charts are vendored into the Argo CD repo, not this one:
 | `redbull-platform/gitops/charts/segment-lifecycle-worker/` | the `segment-lifecycle-worker` limb |
 | `redbull-platform/gitops/charts/server-lifecycle-worker/` | the `server-lifecycle-worker` limb |
 | `redbull-platform/gitops/charts/server-provisioning-worker/` | the `server-provisioning-worker` limb — no `gitops/services/` entry yet, so nothing deploys it |
-| `redbull-platform/gitops/charts/cluster-lifecycle-worker/` | the `cluster-lifecycle-worker` limb (provision-cluster; create-vm's list of a zone's KV clusters and the placement buffer) — ONE release on the hub; reads the shared `redbull-git-token` (day1 push + its provider's merge-request API, the day2 sig repos) and names the `shortcuts-api-token` Secret |
+| `redbull-platform/gitops/charts/cluster-lifecycle-worker/` | the `cluster-lifecycle-worker` limb (provision-cluster; create-vm's list of a zone's KV clusters and the placement buffer; allocate-pflex-segment's read of the `block` sig and push to the `redbull` sig) — ONE release on the hub; reads the shared `redbull-git-token` (day1 push + its provider's merge-request API, the day2 sig repos) and names the `shortcuts-api-token` Secret |
 | `redbull-platform/gitops/charts/cluster-upgrade-worker/`, `.../upgrade-agent-worker/` | cluster-upgrade's per-MCE limbs, copied from `deploy/charts/` here by CI (`sync-upgrade-charts`) on every `main` push that changes them — no `gitops/services/` entry yet |
 | `redbull-platform/gitops/charts/vm-lifecycle-worker/` | the `vm-lifecycle-worker` limb (create-vm, delete-vm) — one release INSIDE each KV cluster, no Secret; copied from `deploy/charts/vm-lifecycle-worker/` here by the same CI job. No `gitops/services/` entry: each KV cluster gets it through day2. (Until 2026-11-20 this was a hub chart reaching each cluster through two HTTP agents) |
 | `redbull-platform/gitops/charts/upgrade-gitops-worker/` | cluster-upgrade's hub limb (its only copy) — no `gitops/services/` entry yet |
@@ -147,7 +159,11 @@ publishes a GitHub Release of this repo, `release-<date>-<short sha>`
 (`scripts/release_notes.py`): every image rebuilt since the previous release, with its new
 version, the one it replaces, its digest and the commits that changed it, and every image
 that was not, at the version it stays at. The first release is a baseline: every image at
-its current version. A branch run shows the same page as its run summary.
+its current version. A branch run shows the same page as its run summary. Before the
+suite, the `test` job fails on unused code: ruff (unused imports and locals), vulture
+(unused functions, classes, methods, attributes) and deptry once per image
+(`scripts/check_image_dependencies.py`: each image's `requirements.txt` against the files
+it loads), configured in `pyproject.toml` and pinned in `requirements-dev.txt`.
 
 Worker-file naming convention: the workflow (brain) worker is
 `workflow_domains/main_worker_init.py`; each activity domain's worker is
@@ -155,9 +171,12 @@ Worker-file naming convention: the workflow (brain) worker is
 
 ## The workflows
 
-Each has its own workflow queue and its own deterministic id. The three
+Each has its own workflow queue and its own deterministic id. The five
 segment-lifecycle workflows share the one `segment-lifecycle-activity` queue and
-therefore the one limb deployment; `add-server-to-mce` runs on
+therefore the one limb deployment — `allocate-pflex-segment` and
+`release-pflex-segment` also ask their git steps of `cluster-lifecycle-activity`,
+where the day2 token is;
+`add-server-to-mce` runs on
 `server-lifecycle-activity` and reaches back to the segment-lifecycle queue for
 one activity (below); `provision-cluster` runs on `cluster-lifecycle-activity`
 and starts `allocate-segment` as an awaited child; `create-vm` reads its zone's
@@ -208,6 +227,30 @@ per-segment status — which is what lets the bulk route start N of them.
 
 `POST /workflows/server-lifecycle/add-server-to-mce` with the **InfraEnv** to fill
 and its **MCE cluster**.
+
+**An InfraEnv of VMs gets a VM, not a server.** When the InfraEnv's
+`spec.agentLabels` say `redbull.io/size: kv<cpu>` (the size label is the whole
+test: `mtl` is bare metal), the run asks server-scan for nothing. It runs
+`create-vm` as an awaited child (`create-vm-for-<run id>`), which makes ONE
+Halted VM on a KV cluster of the InfraEnv's zone, and then writes for exactly
+that VM an NMStateConfig (one NIC `enp1s0`, the VLAN on it, no bond), the Secret
+`kubevirt-cred-<vm>` and a BareMetalHost whose BMC is the KV cluster's
+kubevirt-redfish (`redfish-virtualmedia://<KUBEVIRT_BMC_HOST_TEMPLATE>/redfish/v1/Systems/<vm>`),
+labelled `redbull.io/kv-cluster` and `redbull.io/created-by` (where its VM lives and which
+one, for `delete-vm` once the host is removed), and waits for its Agent. Every install, bare
+metal or VM, also labels its BareMetalHost, NMStateConfig and BMC Secret
+`redbull.io/installed-by: <its run id>` (AD37), so the Inventory Controller counts a machine
+whose run is still open once. No lock, no hold, no wait for server-scan. A run that
+does not end with an Agent takes the host out of the MCE and then **deletes its
+VM**; a cancel does the same; a terminated run's child cancels itself and removes
+its own VM. `server_names` is refused for such an InfraEnv
+(`NamedServerOnKubevirtInfraEnvError`). What create-vm is asked for comes from
+the InfraEnv's labels (flavor, size, zone) and the MCE's name (site, lifecycle),
+so the MCE must be named `ocp4-<lifecycle>-mce-<site>-<id>`, or, for one of the MCEs
+named before the convention, `ocp4-mce-<site>` / `ocp4-mce-<site>-prep` (one-word site; until those MCEs are
+deleted). Full section:
+`docs/site/server-lifecycle/add-server-to-mce.html#kubevirt`. Everything below
+is the bare-metal run.
 
 #### In plain terms — read this first
 
@@ -276,11 +319,11 @@ before the BareMetalHost or the NMStateConfig is written.
 | server-scan never shows it in 24 h, is unreadable, or names another MCE | **completes** all the same | kept, expires (`lock_released: false`, `lock_detail` says why) |
 | no Agent within 1 h | deletes the server's resources, puts it **in maintenance** in server-scan, then fails (`AgentNeverAppearedError`) | released once in maintenance; **kept** to expire (2 h) if server-scan refuses the maintenance |
 | the lock lapsed and another run took the machine | deletes its *own* resources, then fails (`ServerReservedError`) | theirs, untouched |
-| cancelled while server-scan is still allocating | ends CANCELED, never learning which server server-scan may still lock for it | that one expires (2 h) |
+| cancelled while server-scan is still allocating | waits for the allocation's answer (`cancel-awaiting-allocation`), then ends CANCELED | the server it locked is **released** (since 2026-12-14) |
 | the allocation's answer is lost and it is retried | the retry is allocated *another* server — server-scan ties a lock to the request that took it | the first expires (2 h) |
 | crash/failure while creating resources | stops, resources **left** on the MCE | expires after 2 h; a re-run of the same named install extends it |
-| operator **cancels** before the Agent | **rolls back** (since 2026-11-09): after 2 min for calls in flight, **remove-server-from-mce** takes the server out of the MCE (delete, wait for metal3 to power it off, Agent, PXE, verify) — or, nothing written, its PXE mapping is removed here; ends CANCELED, `progress.cancel_rollback` says what was done | released here, after the child (which releases no lock since 2026-11-17); kept to expire if its PXE cleanup failed |
-| operator cancels after the Agent | stops the wait for server-scan, ends CANCELED; the server **stays installed** | expires |
+| operator **cancels** before the Agent | **rolls back** (since 2026-11-09): after 2 min for calls in flight, **remove-server-from-mce** takes the server out of the MCE (delete, wait for metal3 to power it off, Agent, PXE, verify) — or, nothing written, its PXE mapping is removed here; ends CANCELED, `progress.cancel_rollback` says what was done | released here, after the child (which releases no lock since 2026-11-17) — since 2026-12-14 also when its PXE cleanup or the child itself failed (named in `cancel_rollback`) |
+| operator cancels after the Agent | stops the wait for server-scan, ends CANCELED; the server **stays installed** | **released** at once (since 2026-12-14; after 2 min when the day-long extension was in flight) |
 | operator **terminates** | stops at once — no rollback, resources left (use Cancel to roll back) | expires |
 | no worker in that MCE | waits; `progress` names the queue | — |
 | server-scan token not admin | fails at the allocation, which locks (`ServerScanAuthError`) | never taken |
@@ -307,10 +350,16 @@ maintenance, its health — fails saying which.
    Manager by **cluster name**. Before the allocation, because no server could
    make a missing allocation usable (and one allocated first would sit locked).
    Runs on the *segment-lifecycle* queue, where that credential already lives.
+   **checking-assisted-service** — the MCE's AgentServiceConfig `agent` must
+   exist (`AgentServiceConfigMissingError` at once) and assisted-service and
+   assisted-image-service each have a Ready pod in `ASSISTED_SERVICE_NAMESPACE`,
+   re-read every 15 s for up to 10 min (`AssistedServiceNotRunningError`, each
+   pod and its state named). Nothing is allocated or made before it.
    **validating-infraenv** — the InfraEnv must exist on the MCE
    (`InfraEnvNotFoundError`), and for a pool draw its `spec.agentLabels` must
    name its servers (below; `InfraEnvAgentLabelsError` naming each label
-   missing or not one lowercase word). Nothing is allocated before it.
+   missing or not one lowercase word, or a zone label that is no `az<N>`).
+   Nothing is allocated before it.
 2. **acquiring-server** — `POST /servers/available`: server-scan **allocates**
    ONE server, locked for this run (holder `add-server-to-mce`, the run's
    workflow id, 2 h) and live-checked while locked (its ADR-0063). The
@@ -319,9 +368,15 @@ maintenance, its health — fails saying which.
    (the naming convention, since 2026-11-22): InfraEnv `c200-mtl-az1` labelled
    `c200` / `mtl` / `five` draws from `^ocp-c200-mtl-five-`. Its name cannot
    say it: the zone in it is in no server's name, and the site is in no
-   InfraEnv's. The zone label is not filtered on yet. The trailing `-` ends the
-   site, so `five` never draws `five2-…`; `max_health: HEALTHY`,
-   `min_nic_macs: 2`. A limb older than the labels, and a run started before
+   InfraEnv's. An InfraEnv labelled `topology.kubernetes.io/zone` also sends
+   it as `zone` (since 2026-12-13): server-scan then allocates only a server an
+   admin put in that zone, and a server with NO zone there never matches; no
+   label (an unzoned InfraEnv) or a named install draws from every zone. The trailing `-` ends the
+   site, so `five` never draws `five2-…`; `max_health` the request's
+   (`HEALTHY` unless sent — server-scan tries the best tier first, so at `MAJOR`
+   a HEALTHY server, else a WARNING one, else a MAJOR one, and requires the
+   network HEALTHY at every tier; a server below HEALTHY is named in
+   `allowed_unhealthy`), `min_nic_macs: 2`. A limb older than the labels, and a run started before
    them, draw from the InfraEnv name's first three words instead
    (`c200-mtl-haifa-az1` → `^ocp-c200-mtl-haifa-`). Nothing reservable is server-scan's 503
    `NO_AVAILABLE_SERVER` with its reasons → `ServerNotAvailableError`, the run
@@ -344,7 +399,8 @@ maintenance, its health — fails saying which.
    skipped it for its next candidate).
 
    **reserving-server** — only for a NAMED server the allocation refused that
-   the run takes anyway: its own leftover lock (a re-run), or `allow_unhealthy`.
+   the run takes anyway: its own leftover lock (a re-run) with its health within
+   `max_health`, or, for a run recorded before 2026-11-26, the retired `allow_unhealthy`.
    The lock is then taken here (`POST /servers/{id}/reservation`, server-scan's
    ADR-0035) before anything is written.
 4. **creating-secret / -baremetalhost / -nmstateconfig** — all idempotent; an
@@ -441,7 +497,15 @@ lives. There is deliberately no `vlan_id` input.
 | `DELL` | OpenManage | `idrac-virtualmedia` |
 | `INTERSIGHT` | Intersight | `redfish-virtualmedia` |
 | `CISCO` | UCS Central | `ipmi` |
-| `null` | standalone | *refused* |
+| `null`, vendor `standalone` → `STANDALONE` (named by the limb) | standalone Redfish collector | `ipmi` on port 623, PXE boot, its OWN login (below) |
+| `null` (a KubeVirt VM, or a limb predating `STANDALONE`) | — | *refused* |
+
+A STANDALONE machine has a BMC login of its own, so it is not a vendor pair: the
+worker reads `<server>.username` / `<server>.password` (the name lowercased) from a
+separate Secret mounted at `STANDALONE_BMC_CREDENTIALS_DIR` (chart value
+`standaloneBmc.credentialsSecret`), on every install — a new entry needs no
+rollout. The run checks the login right after the server's lock and, without one,
+gives the lock back and fails `BmcCredentialsMissingError` with nothing written.
 
 > The VLAN was briefly split per BMC protocol class — `INVENTORY_REDFISH` for
 > HP/Dell/Intersight and `INVENTORY_IPMI` for a UCS blade, on the reasoning that
@@ -497,6 +561,7 @@ error type of that one reason.
 | `namespace` | str | non-empty | Where the three resources go. **Must be the InfraEnv's own namespace** — BMAC looks for the InfraEnv beside the BareMetalHost. |
 | `server_names` | str \| list \| null | default `null`; a list is 1–20 names, each once | Install these machines instead of letting the pool pick (see above): one name, or a list — one run per name. |
 | `count` | int \| null | 1–20, default `null` (the pool picks one) | Let the pool pick this many and install them in parallel, one run each, each allocated its own server (see below). Sending it asks for the per-run report. Not with `server_names`. |
+| `max_health` | enum | `HEALTHY` (default), `WARNING`, `MAJOR`, `CRITICAL`; any case (`major` is `MAJOR`) | The worst server-scan health tier a server may have; every better one is accepted too, the best first (at `MAJOR`: HEALTHY, else WARNING, else MAJOR). For a pool draw and `server_names` alike. The network must be HEALTHY at every tier. A server installed below HEALTHY is named in the run's `allowed_unhealthy`. |
 | `labels` | map | default `{}` | Extra labels for the BareMetalHost. Cannot override the InfraEnv label — that would split the host from its NMStateConfig. |
 
 `namespace` and `labels` are **not shown in Swagger** (the operator,
@@ -508,7 +573,8 @@ one server: sent, it is a 422 saying so.
 There is deliberately **no `vlan_id`**: it belongs to the MCE's segment, and a
 supplied one could contradict it. The request body forbids unknown fields, so
 sending `vlan_id` is a 422 rather than a silently ignored value. So is the old
-`server_name` field, with a message pointing at `server_names`.
+`server_name` field, with a message pointing at `server_names`, and
+`allow_unhealthy`, which `max_health` replaced on 2026-11-26, pointing at it.
 
 The request is not what a run is started with: each run gets an
 `AddServerToMceInput` for ONE server — `server_name` set from a name, or null
@@ -695,6 +761,9 @@ cluster at a time (`update-nodepool-<cluster>`, 409), and none while an
 day1 file. A name the cluster does not have is `NodePoolNotFoundError`.
 `infra_env_kind` (a total spread over one InfraEnv kind's NodePools) was
 removed on 2026-11-18 — a 422 now; runs recorded with it finish as they began.
+Swagger's Example Value is placeholders (`"string"`, `"integer"` for
+`replicas`, so it is a 422 sent unedited) with `scale_down_policy` and
+`server_names` empty; `""` in either is read as not sent.
 
 **The day1 file owns replicas** (the operator, 2026-11-03), and this is the one
 place that changes them:
@@ -831,20 +900,23 @@ Under the platform naming convention an InfraEnv `<flavor>-kv<cpu>-<zone>`
 (`c200-kv32-az1`) holds VMs of `<cpu>` vCPUs (an even number) and `<cpu> × 7.5` GiB on one of the
 zone's KV clusters (the hosted clusters whose nodes run the warm-pool VMs); a
 `<flavor>-mtl-<zone>` InfraEnv holds physical servers. A KubeVirt InfraEnv has
-nothing to install until a VM exists, and `create-vm` is that step. Full page:
+nothing to install until a VM exists, and `create-vm` is that step:
+`add-server-to-mce` runs it as its child for such an InfraEnv and installs the
+VM it made (the route below makes a VM with no install). Full page:
 `docs/site/vm-lifecycle/create-vm.html`; the design: `docs/design/create-vm-placement.md`.
 
 **The zone's clusters come from day1, their numbers from the clusters themselves, only
 one run at a time chooses in a zone, and the chosen cluster builds the VM.**
 
-Input: `mce_cluster` (named `ocp4-<lifecycle>-mce-<site>-<id>`: the **site** and the
-**lifecycle** come from it), `infra_env` (the **flavor**, the **size** and the **zone** come from it),
+Input: `mce_cluster` (named `ocp4-<lifecycle>-mce-<site>-<id>`, or a legacy
+`ocp4-mce-<site>` / `ocp4-mce-<site>-prep`: the **site** comes from
+it; its lifecycle does not matter — seeds and KV clusters are always **prod**), `infra_env` (the **flavor**, the **size** and the **zone** come from it),
 `namespace` (default `inventory` — the VM's namespace on the KV cluster, verbatim, a
 kubevirt-redfish chassis namespace the platform created) and an optional `count`. The
-API derives flavor, site, lifecycle, zone, cpu and memory once; the run carries them.
+API derives flavor, site, zone, cpu and memory once, and sets the seeds' lifecycle to `prod`; the run carries them.
 
 1. **listing-kv-clusters** — the zone's KV clusters, oldest first, from the day1 folders
-   of the zone's seeds OF THE MCE's LIFECYCLE, `sites/<site>/mces/ocp4-<lifecycle>-seed-<site>-<zone>-<id>/hostedClusters/`,
+   of the zone's PROD seeds, whatever the MCE's lifecycle, `sites/<site>/mces/ocp4-prod-seed-<site>-<zone>-<id>/hostedClusters/`,
    with the placement buffer — read at `main` by the **cluster-lifecycle worker** (it
    holds the day1 token) on the snapshot cached by commit. A file whose NodePools do not
    all label the zone, whose name is off the convention or names another zone or lifecycle
@@ -909,10 +981,15 @@ array, with no call to any storage system. Full page:
 
 It has **no route** (decided 2026-11-26): it holds no MCE credential, so it cannot check
 that the VM's BareMetalHost is gone, and metal3 needs the VM's Redfish to release a host.
-`remove-server-from-mce` stays the one public way to remove a VM and is to start
-`delete-vm` as its child — **a later change; nothing starts it yet** but tests and the
-Temporal CLI. Id `delete-vm-<kv cluster>_<vm name>`, queue `delete-vm-workflow`, input
+`remove-server-from-mce` is the one public way to remove a VM: since 2026-11-30, for a
+host whose BareMetalHost carries `redbull.io/kv-cluster` and `redbull.io/created-by`, it
+checks the VM with this workflow's own inspection BEFORE touching the host, and starts
+`delete-vm` as its awaited child the moment metal3 has let the host go (ABANDON, never
+handed the parent's cancel). A person may still start it with the Temporal CLI. Id
+`delete-vm-<kv cluster>_<vm name>`, queue `delete-vm-workflow`, input
 `kv_cluster`, `namespace`, `vm_name`, `mce_cluster` (+ optional `created_by`, `mac`, `why`).
+**It never gives up on its cluster** (the operator, 2026-11-30): its parent has deleted
+the host whose labels were the only record of where the VM lives.
 
 1. **inspecting** — the VM must carry `redbull.io/created-by` (a hand-made VM is never
    deleted), the caller's `redbull.io/mce`, and the run id and MAC when the caller names
@@ -924,25 +1001,32 @@ Temporal CLI. Id `delete-vm-<kv cluster>_<vm name>`, queue `delete-vm-workflow`,
    DataVolumes, each claim's CDI VolumeImportSource and every claim. A running VM is
    deleted too (`was_running`). NEVER a PersistentVolume, a VolumeSnapshot or a pod.
 3. **awaiting-release** — one heartbeating activity, 8 s polls, 15 minutes that count only
-   the time the cluster was seen (an API outage or a worker that was away adds nothing).
-   A KV cluster with no worker fails the run at the inspection, before anything is written
-   (`KvClusterWorkerAbsentError`, 5 min).
+   the time the cluster was seen (an API outage or a worker that was away adds nothing);
+   while the VM, a DataVolume or a claim still stands, another 60-minute round, for as
+   long as it takes, `progress.remaining` naming its finalizers and the pods holding it.
+   No call has a schedule-to-start limit and a 403 is retried: a KV cluster with no
+   worker, or a ClusterRole not yet synced, is waited for. (Runs started before
+   2026-11-30 failed `KvClusterWorkerAbsentError` after 5 min with no worker, and
+   `VmDeletionTimeoutError` at the 15 minutes.)
 4. **Delete, then fail**: a `Retain` PersistentVolume, a PersistentVolume still there at
    the deadline, a snapshot of one of the VM's disks or a look-alike claim fails the run
    `VmVolumesLeftInStorageError` AFTER everything else went, naming each volume with its
-   CSI driver and volume handle; the VM, a DataVolume or a claim still there is
-   `VmDeletionTimeoutError`, naming the pods and finalizers holding it. A re-run resumes.
+   CSI driver and volume handle — and `remove-server-from-mce` then completes, listing it
+   in `vm_storage_left`. A re-run resumes.
 
 It needs the `vm-lifecycle-worker` chart's widened ClusterRole (claims `list, delete`,
 PersistentVolumes `get, list`, VolumeSnapshots `list`, VolumeImportSources `delete`):
-**ship the chart before the image**, or every run fails `KvClusterAccessError` (403).
+**ship the chart before the image**, or every VM removal on that cluster waits on a 403
+(`KvClusterAccessError`, retried) until it is.
 `create-vm` now also labels each VM `redbull.io/kv-cluster: <its KV cluster>`.
 
 ### `provision-cluster` — a hosted cluster from the YAML a person wrote
 
 The body **is the hosted-cluster file**, as a person would commit it to day1 —
-without `vlanId`, `dhcp_values`, `mcConfigMap` or `tuningConfigmap`; the cluster and its MCE folder
-are query parameters (Swagger's "Try it out" shows this file pre-filled):
+without `vlanId`, `dhcp_values`, `mcConfigMap`, `tuningConfigmap` or `day2.copy_to_sigs`; the cluster and its MCE folder
+are query parameters (Swagger's "Try it out" shows this file pre-filled). The day2 sig repos every
+cluster is registered in are the worker's config, `DAY2_SIGS` (the chart's `config.day2Sigs`), never
+the file's: a `day2.copy_to_sigs` key in it fails the run.
 
 ```
 POST /workflows/cluster-lifecycle/provision-cluster?cluster=prep-e2e-site2-a&mce=ocp4-prep-mce-site2-a
@@ -953,7 +1037,7 @@ owner:
   anaf: "unit-b"
   mador: "unit-c"
 
-mastertag: 4.22.8
+mastertag: 4.22.20
 
 nodepool:
 - infraEnvName: dell-r660-site4-128c-1024gb-5tb
@@ -964,7 +1048,7 @@ nodepool:
   - name: nm-conf
   - name: worker-kubeletconfig-reserved
   - name: nic-ring-buffer
-  - name: workers-chrony-configuration
+  - name: worker-ntp-configuration
 ```
 
 The run reads day1 `main` for the MCE folder (found by name under
@@ -980,7 +1064,7 @@ on top, with `tuningConfigmap` — the tuning profiles the nodepools'
 `remove_source_branch`), and the run **waits
 for a person to merge it** — no deadline, a 5-minute durable timer, continued
 as new every 48 polls so history stays short. After the merge it registers the
-cluster in every day2 sig the value layers list under `day2.copy_to_sigs`
+cluster in every day2 sig of the worker's `DAY2_SIGS`
 (`sites/<site>/<env>/mces/<mce>/<cluster>/.gitkeep` on the sig repo's default
 branch), and last creates the cluster's **console shortcut** in the shortcuts
 service — the cluster name without `ocp4-` → the console URL, owned by
@@ -1077,6 +1161,111 @@ It is started by an Argo CD **PostDelete hook** in the hostedcluster-setup chart
 which runs only after every resource of the cluster's Application is gone. A
 deprovision-cluster workflow will replace the hook later (see CLAUDE.md §4).
 
+### `allocate-pflex-segment` — a cluster's PowerFlex storage networks
+
+The `block` tenant deploys its `csi` operator to some clusters by adding a `csi`
+folder for the cluster in its day2 sig. Each such cluster needs the storage
+array's four VLANs on its nodes, which the `redbull` tenant deploys as operator
+`nncp-pf`. The request names the csi folder and the branch of the `block` sig
+it is on (pushing to block's default branch is forbidden, so its pipeline runs
+on a feature branch):
+
+```json
+{"csi_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml",
+ "branch": "add-csi-prod-herzi-site1"}
+```
+
+The path is parsed once, at the edge: a hosted cluster's folder
+(`…/mces/<mce>/<cluster>/csi`) or an MCE's own (`…/mces/<mce>/in-cluster/csi`);
+a UPI cluster's is a 422. The run then:
+
+1. reads `csi.yaml` on that branch and takes the storage array's name from its
+   `extraValuesFile: values-<storage-name>.yaml`;
+2. checks the cluster has a folder in the `redbull` sig (none fails the run
+   before anything is allocated);
+3. finds the cluster's own layer 3 segment in the Segments Manager (`HC` for a
+   hosted cluster, `MCE` for an MCE) — its first three octets are `cluster_seg`;
+4. checks the array exists there, is PowerFlex, at the path's site;
+5. attaches the cluster to the array (`POST /api/layer2-segments/allocate`,
+   idempotent per array and cluster): one /24 out of each of its four networks;
+6. reads the allocation back;
+7. writes `<cluster folder>/nncp-pf/values.yaml` on the `redbull` sig's default
+   branch, pushed directly — and, for a hosted cluster, an empty
+   `<cluster folder>/nmstate/values.yaml` whenever it is missing, on every run
+   (one already there is left alone; an MCE never gets one — the sig's
+   `defaults/mces/` deploys nmstate to every MCE):
+
+```yaml
+cluster_seg: "111.43.2"
+segments:
+  - id: 347
+    ip: "10.1.2"
+```
+
+`id` is a network's VLAN, `ip` its /24; every address is three octets on purpose.
+The Segments Manager knows the cluster **with** `ocp4-` — its layer 3 segment
+and its array attachment alike (`ocp4-prod-herzi-site1`); the run's own name,
+its workflow id and the git paths stay without it. A
+values.yaml that already records these values is success with nothing pushed
+(`changed: false`) unless a hosted cluster's nmstate file is missing, which the
+re-run adds alone; one that records others fails the run, nothing overwritten.
+The result — the array, `cluster_seg`, the four segments, the commit, any
+warning — is what block's pipeline checks. See the
+[docs page](docs/site/segment-lifecycle/allocate-pflex-segment.html).
+
+**Block's merge requests start it.** `deploy/block-sig-ci/` is the `block` sig's tenant CI
+(`.gitlab-ci-tenant.yml`, which the platform's pipeline runs as a child for every merge
+request) and its scripts (`scripts/`), kept and tested here
+(`tests/test_block_ci_allocate_pflex.py`, `tests/test_block_ci_release_pflex.py`) and copied
+into that repo. It has two jobs, release-pflex-segment's first, then this one's. On every
+merge request pipeline the allocate job does the following:
+
+1. It takes the `csi.yaml` files the merge request's branch **adds** compared with `main`.
+2. It skips a cluster the Segments Manager already shows on the array that csi.yaml names,
+   unless the cluster's last run failed.
+3. It starts the rest together and waits for them.
+4. It fails when any run fails.
+
+Its variables and rules are in `deploy/block-sig-ci/scripts/README.md`.
+
+### `release-pflex-segment` — take a cluster's PowerFlex storage networks back
+
+allocate-pflex-segment's undo, with the same request. Block deletes the
+cluster's WHOLE `csi` folder on a feature branch; the request names the folder
+and that branch:
+
+```json
+{"csi_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml",
+ "branch": "remove-csi-prod-herzi-site1"}
+```
+
+The run:
+
+1. checks NOTHING of the csi folder is left on that branch (csi.yaml deleted
+   alone is refused), and reads csi.yaml on the `block` sig's default branch —
+   where it stays until the merge — for the array allocate used;
+2. reads which PowerFlex array the Segments Manager has `ocp4-<cluster>` on: the
+   only thing released, and it must be the array csi.yaml names (else the run
+   fails, nothing changed). On no array: nothing to release;
+3. deletes `<cluster folder>/nncp-pf/` and, for a hosted cluster, `nmstate/`
+   WHOLE, whatever they hold, on the `redbull` sig's default branch, in one
+   commit (an MCE's nmstate is the sig's `defaults/mces/`, never touched);
+4. releases the cluster from its array (`POST /api/layer2-segments/release`);
+5. reads back: the cluster is on no PowerFlex array.
+
+Git goes before the pool, so the network config leaves git before the /24s can
+go to another cluster. Every step is idempotent: a run with nothing left to do
+completes (`released: false`, `changed: false`). While the cluster's
+allocate-pflex-segment runs, the route answers **423** (and allocate's answers
+423 while a release runs).
+
+**Block's merge requests start it too**, in the same tenant CI, in a stage BEFORE the
+allocate job (`scripts/release_pflex_segment.py`): for every `csi.yaml` the merge request's
+branch **deletes**, it refuses a cluster the same merge request adds a csi.yaml for elsewhere
+(a moved folder), skips a cluster on no array whose last release completed, starts the rest
+and waits for them, and fails when any run fails. A failed release job leaves the allocate job
+unrun. See the [docs page](docs/site/segment-lifecycle/release-pflex-segment.html).
+
 ## API
 
 The trigger is async throughout: POST returns **202 + workflow id** immediately;
@@ -1089,8 +1278,10 @@ result.
 | `POST /workflows/segment-lifecycle/initialize-segment/bulk` | one workflow PER segment |
 | `POST /workflows/segment-lifecycle/allocate-segment` | one allocation (manual; provision-cluster starts it as a child) |
 | `POST /workflows/segment-lifecycle/release-segment` | one release (after the cluster's Application is gone) |
-| `POST /workflows/server-lifecycle/add-server-to-mce` | one workflow PER server into an InfraEnv: one from its pool, `count` from its pool in parallel, or the machines in `server_names` |
-| `POST /workflows/server-lifecycle/remove-server-from-mce` | one server out of an MCE's inventory |
+| `POST /workflows/segment-lifecycle/allocate-pflex-segment` | one cluster's PowerFlex storage networks: `csi_path` (the csi folder the `block` sig added) and `branch`; allocated in the Segments Manager, written to `nncp-pf/values.yaml` (plus, for a hosted cluster, an empty `nmstate/values.yaml`) in the `redbull` sig; 423 while the cluster's release runs |
+| `POST /workflows/segment-lifecycle/release-pflex-segment` | their undo, with the same body (`branch` = the `block` branch that deleted the csi folder): `nncp-pf/` (and a hosted cluster's `nmstate/`) deleted in the `redbull` sig, the cluster released from its array; 423 while the cluster's allocation runs |
+| `POST /workflows/server-lifecycle/add-server-to-mce` | one workflow PER server into an InfraEnv: one from its pool, `count` from its pool in parallel, or the machines in `server_names`; `max_health` (default `HEALTHY`) the worst server-scan tier accepted, best first |
+| `POST /workflows/server-lifecycle/remove-server-from-mce` | one workflow PER server in `server_names` (one name, or a list of 1–20): out of an MCE's inventory — a VM's host with its VM (delete-vm as a child, once metal3 let the host go) |
 | `POST /workflows/server-lifecycle/uninstall-server-from-hc` | one workflow PER server in `server_names`: out of its hosted cluster (if a node), ending once its Agent is free — it stays in the MCE (remove-server-from-mce takes it out) |
 | `POST /workflows/server-lifecycle/publish-infraenv-to-pxe-server` | an InfraEnv's current iPXE script onto its site's PXE VM |
 | `POST /workflows/server-lifecycle/update-nodepool` | one NodePool's replicas, by name (a scale-up or scale-down child); a scale-down may name its `server_names` or a `scale_down_policy` (OpenShift 4.19 and later only) |
@@ -1154,7 +1345,7 @@ would hide which segments actually got a workflow.
   (giving its lock back) rather than "succeed" over another install's host.
   Workflow ids are deterministic (`initialize-segment-<network>`,
   `allocate-segment-<TYPE>-<cluster>`, `release-segment-<TYPE>-<cluster>`,
-  `add-server-to-mce-<mce>_<server>`, `remove-server-from-mce-<server>`,
+  `allocate-pflex-segment-<cluster>`, `release-pflex-segment-<cluster>`, `add-server-to-mce-<mce>_<server>`, `remove-server-from-mce-<server>`,
   `uninstall-server-from-hc-<server>`, `update-nodepool-<cluster>`), so a duplicate trigger while running gets
   HTTP 409. add-server-to-mce's pool draws are the exception on purpose: each takes
   a free slot (`add-server-to-mce-<mce>_<infraEnv>_<slot>`), and the install lock keeps
@@ -1171,7 +1362,8 @@ would hide which segments actually got a workflow.
 | `DHCP_API_TOKEN` | Secret `dhcp-api-token` | the scope DELETE; a copy of the DHCP API's own token — rotate together |
 | `DAY1_REPO_URL` | `cluster-lifecycle-config` | provision-cluster's day1 repo: read at `main`, pushed on `provision-cluster/<cluster>` (the same repo the upgrade-gitops chart names); create-vm's list of a zone's KV clusters is read from it too. GitLab: the merge request is opened through the API on this URL's host, the project being the URL's path (subgroups included) |
 | `DHCP_EXCLUSION_OCTET_RANGES` | `cluster-lifecycle-config` | the DHCP policy written into every cluster file (was segment-lifecycle's until 2026-11-11) |
-| `DAY2_SIG_REPO_URL_TEMPLATE` | `cluster-lifecycle-config` | the day2 sig repos: the URL with `{sig}`, one GitLab project per sig, the tree at its root |
+| `DAY2_SIG_REPO_URL_TEMPLATE` | `cluster-lifecycle-config` | the day2 sig repos: the URL with `{sig}`, one GitLab project per sig, the tree at its root. allocate- and release-pflex-segment read the `block` sig and push the `redbull` sig through it, so the day2 token must reach both |
+| `DAY2_SIGS` | `cluster-lifecycle-config`, optional | WHICH day2 sig repos every provisioned cluster gets its folder in: a JSON list of sig names (the chart's `config.day2Sigs`), each checked at start. The only source — the file's `day2.copy_to_sigs` is refused. Empty = no day2 registration |
 | `REDBULL_GIT_TOKEN` | Secret `redbull-git-token`, key `REDBULL_GIT_TOKEN`, under its own name | push rights AND GitLab's API (`api` + `write_repository`), with a role that may push each sig project's protected default branch (Maintainer); `DAY1_GIT_TOKEN` is accepted too (a cluster with only `day1-git-token`), `REDBULL_GIT_TOKEN` wins; scrubbed from every error |
 | `DAY2_GIT_TOKEN` | not rendered by the chart | the sig repos' push token; empty = `REDBULL_GIT_TOKEN`. The chart sets none: `redbull-git-token` is the group token and pushes day1 and every sig repo |
 | `SHORTCUTS_API_URL` | `cluster-lifecycle-config` | the shortcuts service (go-links): `GET <url>/check/<name>`, `POST <url>/create` — provision-cluster's last step |
@@ -1183,6 +1375,10 @@ would hide which segments actually got a workflow.
 | `SERVER_SCAN_URL` | `server-lifecycle-config` | inventory API base, INCLUDING `/api/v1` |
 | `SERVER_SCAN_API_TOKEN` | Secret | an **admin** token — add-server-to-mce takes and releases the install lock, and puts a server with no Agent in maintenance |
 | `{HP,DELL,CISCO,INTERSIGHT}_BMC_USERNAME`/`_PASSWORD` | Secret | what Ironic drives the BMC with |
+| `ASSISTED_SERVICE_NAMESPACE` | `server-lifecycle-config`, optional | where assisted-service and assisted-image-service run on the MCE (default `multicluster-engine`): add-server-to-mce checks a Ready pod of each there before it allocates |
+| `KUBEVIRT_BMC_HOST_TEMPLATE` | `server-lifecycle-config`, optional | a VM InfraEnv's hosts: the kubevirt-redfish Route host of a KV cluster, `host[:port]` naming `{kv_cluster}` (its day1 file name) and nothing else. Unset, only VM installs are refused on that MCE, before any VM is made |
+| `KUBEVIRT_BMC_USERNAME`/`_PASSWORD` | Secret, optional | the kubevirt-redfish user, the same on every KV cluster |
+| `STANDALONE_BMC_CREDENTIALS_DIR` | `server-lifecycle-config` (set by the chart's `standaloneBmc.credentialsSecret`) | where the SEPARATE Secret of STANDALONE servers' own logins is mounted, `<server>.username` / `<server>.password`; read on every install; empty = no STANDALONE install |
 | `DAY1_REPO_URL`, `DAY1_VALIDATE_COMMAND` | `server-lifecycle-config` | update-nodepool's day1 read and replicas commit, `https://`; OPTIONAL — unset, only update-nodepool is refused on that MCE |
 | `DAY1_GIT_TOKEN` | Secret (credentials, or `day1.tokenSecret`) | its push token; optional with the URL |
 | `ARGO_NAMESPACE`, `ARGO_VALUES_REF` | `server-lifecycle-config` | update-nodepool's Argo CD sync: the Applications' namespace (`openshift-gitops`) and the day1 source's `ref` (`values`) |
@@ -1327,7 +1523,15 @@ Run the checks yourself at any time; the checker needs only a system `python3`:
 python3 scripts/check_conventions.py                       # whole repo, cross-file rules too
 python3 scripts/check_conventions.py --file path/to/x.py   # one file, what the hook sees
 .venv/bin/python -m pytest -q                              # the suite, conventions included
+.venv/bin/ruff check . && .venv/bin/vulture                # unused code (pyproject.toml)
+.venv/bin/python scripts/check_image_dependencies.py       # deptry, once per image
 ```
 
 Personal settings go in `.claude/settings.local.json` (gitignored); `.claude/settings.json`
 is shared and holds only the hook.
+
+## License
+
+Copyright (c) 2026 the Authors listed in [LICENSE](LICENSE). All rights reserved.
+This repository is visible for viewing only: copying, running, modifying or using it
+in any way requires written permission from all of the Authors.

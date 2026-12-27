@@ -54,6 +54,7 @@ os.environ.update(
         # --- provision-cluster: the DHCP policy, the day2 sigs (GitLab, one project per sig) ---
         "DHCP_EXCLUSION_OCTET_RANGES": '{"HC": [[1, 10], [241, 254]]}',
         "DAY2_SIG_REPO_URL_TEMPLATE": "https://git.test/redbull/gitops-day2-prod/sigs/{sig}.git",
+        "DAY2_SIGS": '["redbull", "data-eng"]',
         # --- provision-cluster: the console shortcut ---
         "SHORTCUTS_API_URL": "https://shorts.test",
         "SHORTCUTS_API_TOKEN": "test-shorts-token",
@@ -70,6 +71,13 @@ os.environ.update(
         "HP_BMC_PASSWORD": "test-hp-pass",
         "CISCO_BMC_USERNAME": "test-cisco-user",
         "CISCO_BMC_PASSWORD": "test-cisco-pass",
+        # STANDALONE servers' own logins: no Secret mounted (the tests set a
+        # temporary directory where they need one).
+        "STANDALONE_BMC_CREDENTIALS_DIR": "",
+        # --- add-server-to-mce's KubeVirt branch: a KV cluster's kubevirt-redfish ---
+        "KUBEVIRT_BMC_HOST_TEMPLATE": "kubevirt-redfish-kubevirt-redfish.apps.{kv_cluster}.example.test",
+        "KUBEVIRT_BMC_USERNAME": "test-redfish-user",
+        "KUBEVIRT_BMC_PASSWORD": "test-redfish-pass",
         # --- add-server-to-mce: the site PXE map, for IPMI servers ---
         "PXE_MAP_URLS": '{"bat-yam": "http://pxe.bat-yam.test:8080"}',
         "PXE_MAP_TOKEN": "test-pxe-token",

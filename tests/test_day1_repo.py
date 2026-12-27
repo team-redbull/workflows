@@ -167,10 +167,11 @@ TREE = {
     _hc("five", SEED_FIVE_1, "ocp4-prod-kv-five-az1-a"): _nodepools("az1", "az1"),
     _hc("five", SEED_FIVE_1, "ocp4-prod-kv-five-az1-b"): _nodepools("az1"),
     _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az2-d"): _nodepools("az2"),
-    _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az2-e"): _nodepools("az1"),  # another zone
-    _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az2-f"): _nodepools(None),  # no zone
-    _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az2-g"): _nodepools("az2", "az3", None),  # mixed
-    _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az2-h"): "mastertag: 4.19.1\n",  # no NodePool at all
+    # e-h: NodePools labelling another zone, none, a mix, no NodePool — none of it is read
+    _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az2-e"): _nodepools("az1"),
+    _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az2-f"): _nodepools(None),
+    _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az2-g"): _nodepools("az2", "az3", None),
+    _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az2-h"): "mastertag: 4.19.1\n",
     _hc("five", SEED_FIVE_2, "ocp4-kubevirt-five-az2-1"): _nodepools("az2"),  # a name off the convention
     _hc("five", SEED_FIVE_2, "ocp4-prod-kv-six-az2-a"): _nodepools("az2"),  # the name says another site
     _hc("five", SEED_FIVE_2, "ocp4-prod-kv-five-az3-i"): _nodepools("az2"),  # the name says another zone
@@ -257,18 +258,15 @@ class TestTheZoneOfAKvCluster:
             "ocp4-prep-kv-five-az1-a", "ocp4-test-kv-five-az1-a", "ocp4-prod-kv-five-az1-b",
         ]
 
-    @pytest.mark.parametrize(("name", "said"), [
-        ("ocp4-prod-kv-five-az2-e", ["nodepool[0] labels its nodes zone 'az1', but the file is under the seed of zone az2"]),
-        ("ocp4-prod-kv-five-az2-f", ["nodepool[0] has no `topology.kubernetes.io/zone` nodeLabel"]),
-        ("ocp4-prod-kv-five-az2-g", ["nodepool[1] labels its nodes zone 'az3'", "nodepool[2] has no `topology.kubernetes.io/zone`"]),
-        ("ocp4-prod-kv-five-az2-h", ["no NodePool, so no `topology.kubernetes.io/zone` nodeLabel says its nodes are in zone az2"]),
-    ])
-    def test_nodepools_that_do_not_all_name_the_zone_are_problems_and_the_record_is_still_listed(self, day1, name, said):
+    @pytest.mark.parametrize(
+        "name", ["ocp4-prod-kv-five-az2-e", "ocp4-prod-kv-five-az2-f", "ocp4-prod-kv-five-az2-g", "ocp4-prod-kv-five-az2-h"]
+    )
+    def test_the_nodepools_zone_labels_are_not_read(self, day1, name):
+        """The seed folder and the name say the zone (the operator, 2026-12-20): a NodePool
+        labelling another zone, none, a mix, or no NodePool at all changes nothing."""
         record = next(r for r in day1.kv_clusters(site="five", zone="az2") if r.name == name)
-        assert record.zone == "az2" and record.kind == "kv"  # the folder's zone, whatever the NodePools say
-        assert len(record.problems) == len(said)
-        for problem, expected in zip(record.problems, said):
-            assert problem.startswith(record.path + ": ") and expected in problem
+        assert (record.kind, record.zone, record.confirmed_zone) == ("kv", "az2", "az2")
+        assert record.problems == [] and record.blocking == []
 
     def test_a_name_off_the_convention_has_no_id_and_a_problem(self, day1):
         record = day1.cluster("ocp4-kubevirt-five-az2-1")
@@ -405,8 +403,7 @@ class TestWhatMakesAKvClusterUnusable:
 
     @pytest.mark.parametrize(
         "name",
-        ["ocp4-prod-kv-five-az2-e", "ocp4-prod-kv-five-az2-f", "ocp4-prod-kv-five-az2-g", "ocp4-prod-kv-five-az2-h",
-         "ocp4-kubevirt-five-az2-1", "ocp4-prod-kv-six-az2-a", "ocp4-prep-kv-bat-yam-az3-b",
+        ["ocp4-kubevirt-five-az2-1", "ocp4-prod-kv-six-az2-a", "ocp4-prep-kv-bat-yam-az3-b",
          "ocp4-prod-kv-five-az3-i", "ocp4-test-kv-five-az2-j"],
     )
     def test_a_zone_a_name_or_a_site_that_disagrees_blocks_it(self, day1, name):

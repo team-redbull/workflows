@@ -54,6 +54,8 @@ _WORKFLOW_MODULES = [
     "workflow_domains/cluster_lifecycle/provision_cluster.py",
     "workflow_domains/upi_lifecycle/create_upi_cluster.py",
     "workflow_domains/upi_lifecycle/add_server_to_upi.py",
+    "workflow_domains/segment_lifecycle/allocate_pflex_segment.py",
+    "workflow_domains/segment_lifecycle/release_pflex_segment.py",
 ]
 
 
@@ -228,15 +230,18 @@ def test_every_dispatched_activity_is_registered_on_its_queues_worker(workflow_m
 
 
 def test_the_add_server_to_mce_workflow_reaches_both_queues():
-    """Guards the premise of the test above: add-server-to-mce really does span two limbs."""
+    """Guards the premise of the test above: add-server-to-mce really does span its limbs."""
     queues = {queue for _, queue in _dispatched(_WORKFLOW_MODULES[0])}
     assert queues == {
         # The Segments Manager credential lives on the segment-lifecycle limb,
         # on the hub...
         "SEGMENT_LIFECYCLE_ACTIVITY_QUEUE",
         # ...while everything that writes to a cluster is routed to the worker
-        # inside the target MCE, by a queue name computed from the request.
+        # inside the target MCE, by a queue name computed from the request...
         "server_lifecycle_activity_queue",
+        # ...and the VM a KubeVirt InfraEnv's run had made is deleted by the
+        # worker inside ITS KV cluster, the only thing that can.
+        "vm_lifecycle_activity_queue",
     }
 
 
@@ -535,6 +540,14 @@ def test_create_vm_reaches_the_day1_reader_on_the_hub_and_the_worker_inside_a_kv
     assert _registered_activities(_WORKERS["vm_lifecycle_activity_queue"]) == interface
     assert "list_kv_clusters" in _registered_activities(_WORKERS["CLUSTER_LIFECYCLE_ACTIVITY_QUEUE"])
     assert "list_kv_clusters" not in interface
+
+
+def test_the_removal_checks_a_vms_identity_on_its_kv_clusters_own_worker():
+    """remove-server-from-mce reads the VM through delete-vm's own inspection, on the queue of the
+    KV cluster the host's label names — the worker inside that cluster, which registers it."""
+    sent = dict(_dispatched("workflow_domains/server_lifecycle/remove_server_from_mce.py"))
+    assert sent["inspect_vm_for_deletion"] == "vm_lifecycle_activity_queue"
+    assert "inspect_vm_for_deletion" in _registered_activities(_WORKERS["vm_lifecycle_activity_queue"])
 
 
 def test_the_kv_worker_polls_the_queue_built_from_its_own_cluster_name():

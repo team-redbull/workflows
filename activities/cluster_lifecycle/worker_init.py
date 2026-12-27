@@ -7,7 +7,10 @@ deployment because its dependency and credential set is its own (CLAUDE.md
 token — no Kubernetes
 credential at all, so nothing to run per MCE. Because it holds the day1 token,
 it also answers other domains' questions about day1 (list_day1_clusters) and gives create-vm
-a zone's KV clusters with the placement buffer (list_kv_clusters).
+a zone's KV clusters with the placement buffer (list_kv_clusters); and because it holds the day2
+token, it reads the block sig and writes the redbull sig for allocate-pflex-segment
+(read_csi_folder, inspect_nncp_target, publish_nncp_values) and release-pflex-segment
+(inspect_csi_removal, remove_nncp_folders).
 
 Connects with the Pydantic data converter so that Pydantic models serialize
 correctly across the workflow boundary.
@@ -26,11 +29,16 @@ from activities.cluster_lifecycle.activities import (
     ensure_merge_request,
     get_merge_request_state,
     inspect_cluster_target,
+    inspect_csi_removal,
+    inspect_nncp_target,
     list_day1_clusters,
     list_kv_clusters,
     publish_cluster_file,
     publish_mce_folder,
+    publish_nncp_values,
+    read_csi_folder,
     register_cluster_in_day2_sig,
+    remove_nncp_folders,
 )
 from shared.consts import CLUSTER_LIFECYCLE_ACTIVITY_QUEUE
 from shared.logging_config import configure_logging
@@ -61,6 +69,14 @@ async def main() -> None:
             list_kv_clusters,
             # Shared with upi-lifecycle: a new MCE's day1 folder.
             publish_mce_folder,
+            # allocate-pflex-segment (segment-lifecycle domain): the block and
+            # redbull sigs, read and written with this limb's day2 token.
+            read_csi_folder,
+            inspect_nncp_target,
+            publish_nncp_values,
+            # release-pflex-segment (segment-lifecycle domain): the same sigs, the same token.
+            inspect_csi_removal,
+            remove_nncp_folders,
         ],
         # A clone or a push in flight gets this long to finish after shutdown
         # starts; a cut push is re-done from a fresh clone by Temporal's retry.

@@ -1,0 +1,82 @@
+# The dead-code gates of CI's `test` job, and nothing else: this repo is no package (no
+# [project]: deptry would read its dependencies from there), and no image copies this file,
+# so a change here rebuilds nothing (scripts/image_changes.py). Run them as CI does:
+#   ruff check . && vulture && python scripts/check_image_dependencies.py
+# A finding is deleted. An entry here is for what a framework or another project reaches
+# without a call this repo makes, and says which; never a whole folder.
+
+[tool.ruff]
+target-version = "py312"  # what the images run
+
+[tool.ruff.lint]
+# Unused imports and unused locals only: the repo runs no style linter.
+select = ["F401", "F841"]
+
+[tool.ruff.lint.per-file-ignores]
+# Unconfirmed, the owner decides: `_roll_nodepool` binds `context = self._ctx` and never
+# reads it, but the property asserts that planning set the context (a workflow file: the
+# fix rebuilds the brain).
+"workflow_domains/cluster_upgrade/upgrade_cluster.py" = ["F841"]
+
+[tool.vulture]
+paths = ["activities", "scripts", "shared", "tests", "workflow_domains"]
+# vulture cannot parse this file: a comment line there begins `# type:` (inside the
+# vm_network_name comment), which Python's parser reads as a misplaced type comment.
+# Rewrapping that comment rebuilds vm-lifecycle-worker; do it with the file's next change
+# and drop this line.
+exclude = ["shared/settings/vm_lifecycle.py"]
+ignore_decorators = [
+    # FastAPI calls routes and middleware (the routers, the API, tests/dell_simulator.py).
+    "@router.get", "@router.post", "@app.*",
+    # pydantic runs validators and serializers on every model it builds or dumps.
+    "@field_validator", "@model_validator", "@model_serializer",
+    # Temporal calls signal, query and update handlers, and an update's validator, by name.
+    "@workflow.signal", "@workflow.query", "@workflow.update", "@*.validator",
+    # pytest injects fixtures by parameter name, autouse ones into every test.
+    "@pytest.fixture",
+]
+ignore_names = [
+    # Fields of models that cross a boundary: Temporal payloads, progress queries, results
+    # and API replies, read by serialization and by their readers (Wingman, herzi, the UI
+    # pages, the upgrade agent service), never by attribute here.
+    "already_running", "bios_version", "control_plane_workflow_id", "current_nodepool",
+    "current_step", "device_name", "dhcp", "kv_candidates", "ladder_revision",
+    "lifecycle_state_at_start", "max_model_calls", "max_tier1_actions", "max_tool_calls",
+    "ome_device_id", "percent_complete", "power_state", "profile_id", "profile_state",
+    "site_id", "steps_completed", "sub_phase", "values_branch",
+    # allocate-pflex-segment's result, read by the block tenant's CI pipeline (which checks
+    # a run by its result): the cluster's layer 3 CIDR, and the csi branch and commit read.
+    "cluster_segment", "csi_branch", "csi_revision",
+    # Set for a library that reads them: kubernetes' Configuration (api_key, retries),
+    # temporalio's ActivityEnvironment (on_heartbeat), uvicorn's Server (should_exit),
+    # pytest (pytestmark); rpc_timeout is the SDK's keyword a fake handle accepts.
+    "api_key", "retries", "on_heartbeat", "should_exit", "pytestmark", "rpc_timeout",
+    # http.server calls a request handler's methods by name (the fake services of
+    # tests/test_block_ci_allocate_pflex.py).
+    "do_GET", "do_POST", "log_message",
+    # Unconfirmed, the owner decides: add-server-to-mce's `_VmInstall.nmstate_sent` is
+    # written before its create, as the class's write-ahead record says, and read by
+    # nothing (`secret_sent` and `bmh_sent` are).
+    "nmstate_sent",
+    # Dead, kept only so that adding this gate rebuilds no image: delete each with its
+    # file's next change, and its entry here. `_Found` in
+    # activities/cluster_lifecycle/git_provider.py (and the `dataclass` import only it uses;
+    # cluster-lifecycle-worker) and `PROVIDER_RELEASE_STATES` in
+    # activities/server_lifecycle/hosted_resources.py (uninstall-server-from-hc keeps its
+    # own `_PROVIDER_RELEASE_STATES`; server-lifecycle-worker and cluster-upgrade-worker).
+    "_Found", "PROVIDER_RELEASE_STATES",
+]
+
+[tool.deptry]
+# Run per image by scripts/check_image_dependencies.py, over the files the image loads.
+known_first_party = ["activities", "shared", "workflow_domains"]
+
+[tool.deptry.per_rule_ignores]
+# The brain's chart starts the API with the `uvicorn` command; nothing imports it.
+DEP002 = ["uvicorn"]
+
+[tool.deptry.package_module_name_map]
+# kubernetes brings PyYAML and urllib3, and a limb that declares kubernetes imports them
+# through it (activities/cluster_upgrade/requirements.txt says so). An image without
+# kubernetes still needs its own PyYAML.
+kubernetes = ["kubernetes", "urllib3", "yaml"]

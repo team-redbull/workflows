@@ -46,13 +46,30 @@ temporal:
 serverScan:
   url: ""            # REQUIRED
 
-# IPMI (UCS-managed Cisco) servers boot from the network: site -> base URL of
+# IPMI (UCS-managed Cisco, STANDALONE) servers boot from the network: site -> base URL of
 # that site's PXE VM. The site is the MCE inventory segment's, spelled as the
-# Segments Manager spells it. Empty = UCS blades are skipped with
+# Segments Manager spells it. Empty = IPMI servers are skipped with
 # PxeSiteNotConfiguredError; Redfish servers never read it.
 pxeMap:
   urls: {}
   #  bat-yam: http://pxe-vm.bat-yam.example:8080
+
+# VMs: for an InfraEnv whose agentLabels say `redbull.io/size: kv<cpu>`,
+# add-server-to-mce has ONE VM made (create-vm) and installs exactly that one,
+# with no draw from server-scan. Its BareMetalHost drives the VM through the
+# kubevirt-redfish of the KV cluster the VM landed on. That Route's host is ONE
+# pattern in which only the KV cluster's name changes: host[:port] — no scheme,
+# no path — naming {kv_cluster}, the cluster's day1 file name
+# (ocp4-prod-kv-five-az1-a). The Redfish system is /redfish/v1/Systems/<vm name>
+# (kubevirt-redfish's `systemIdConvention: legacy`).
+#
+# OPTIONAL, with the credentials KUBEVIRT_BMC_USERNAME / KUBEVIRT_BMC_PASSWORD
+# (the Redfish user, the same on every KV cluster): without all three, every
+# bare-metal install works and a VM install fails at its first step
+# (KubevirtBmcNotConfiguredError), before any VM is made.
+kubevirt:
+  bmcHostTemplate: ""
+  #  kubevirt-redfish-kubevirt-redfish.apps.{kv_cluster}.example.com
 
 # update-nodepool reads the cluster's day1 file and commits its NodePools'
 # replicas to day1 `main` through this worker. OPTIONAL: with no repoUrl or no
@@ -69,6 +86,15 @@ day1:
     name: ""
     key: DAY1_GIT_TOKEN
 
+# The Assisted Installer on THIS MCE. add-server-to-mce checks, before it
+# allocates a server or has a VM made, that the cluster-scoped AgentServiceConfig
+# `agent` exists and that assisted-service and assisted-image-service each have
+# a Ready pod in this namespace (where the infrastructure operator deploys them:
+# MCE's own). rbac.yaml grants get on agentserviceconfigs (a ClusterRole) and
+# list on pods HERE only.
+assistedService:
+  namespace: multicluster-engine
+
 # Argo CD on THIS MCE, for update-nodepool's sync of the cluster's Application:
 # the namespace the hcAppset renders the Applications in (rbac.yaml grants
 # get/patch on Applications there), and the `ref` of their day1 values source.
@@ -77,8 +103,9 @@ argo:
   valuesRef: values
 
 # Secret keys the worker reads: SERVER_SCAN_API_TOKEN (ADMIN role),
-# <VENDOR>_BMC_USERNAME / <VENDOR>_BMC_PASSWORD for HP, DELL, CISCO, INTERSIGHT,
-# PXE_MAP_TOKEN, and DAY1_GIT_TOKEN unless day1.tokenSecret names another.
+# <VENDOR>_BMC_USERNAME / <VENDOR>_BMC_PASSWORD for HP, DELL, CISCO, INTERSIGHT
+# and KUBEVIRT (the kubevirt-redfish user of the KV clusters, see `kubevirt`
+# above), PXE_MAP_TOKEN, and DAY1_GIT_TOKEN unless day1.tokenSecret names another.
 #
 # With Argo CD keep credentials OUT of git: set existingSecret to a Secret made
 # by Sealed Secrets / External Secrets / Vault in the same namespace. `create`
@@ -90,7 +117,40 @@ credentials:
   #  SERVER_SCAN_API_TOKEN: ""
   #  CISCO_BMC_USERNAME: ""
   #  CISCO_BMC_PASSWORD: ""
+  #  KUBEVIRT_BMC_USERNAME: ""
+  #  KUBEVIRT_BMC_PASSWORD: ""
   #  PXE_MAP_TOKEN: ""
+
+# STANDALONE servers (server-scan's standalone Redfish collector) are installed
+# over IPMI like a UCS blade, and each has its OWN BMC login. They live in a
+# SEPARATE Secret in this namespace, two keys per server, the server name
+# lowercased (as its BareMetalHost is named):
+#
+#   ocp-c200-mtl-five-sa0001.username: ADMIN
+#   ocp-c200-mtl-five-sa0001.password: ...
+#
+# mounted read-only as files at /etc/standalone-bmc — not envFrom: the worker
+# reads it on every install, so a server's entry added to the Secret is used
+# within the kubelet's sync (about a minute) with no rollout, and no password
+# sits in the process environment. The mount is optional, so the worker starts
+# before the Secret exists.
+#
+# Either NAME an existing Secret (`credentialsSecret`, made by Sealed Secrets /
+# External Secrets / Vault), or let the chart RENDER it (`create: true`) from
+# `servers` — one entry per server, the chart writing the two keys, the name
+# lowercased. Not both. With `create` the logins are in this file, so in git.
+# Neither = no standalone server can be installed on this MCE
+# (BmcCredentialsMissingError, nothing written).
+standaloneBmc:
+  credentialsSecret: ""
+  create: false
+  servers: {}
+  #  ocp-c200-mtl-five-sa0001:
+  #    username: ADMIN
+  #    password: "..."
+  #  ocp-c200-mtl-five-sa0002:
+  #    username: ADMIN
+  #    password: "..."
 
 # Namespaces on THIS cluster where the worker may create install resources —
 # the InfraEnv namespaces. One Role + RoleBinding is rendered in each; the

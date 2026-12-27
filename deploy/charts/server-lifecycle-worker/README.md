@@ -388,8 +388,88 @@ helm upgrade --install server-lifecycle-worker deploy/charts/server-lifecycle-wo
 
 The credentials Secret must exist in that namespace first. Its keys:
 `SERVER_SCAN_API_TOKEN` (server-scan ADMIN role), `<VENDOR>_BMC_USERNAME` /
-`<VENDOR>_BMC_PASSWORD` for HP, DELL, CISCO, INTERSIGHT, `PXE_MAP_TOKEN`, and
-`DAY1_GIT_TOKEN` unless `day1.tokenSecret.name` names another Secret.
+`<VENDOR>_BMC_PASSWORD` for HP, DELL, CISCO, INTERSIGHT and KUBEVIRT,
+`PXE_MAP_TOKEN`, and `DAY1_GIT_TOKEN` unless `day1.tokenSecret.name` names
+another Secret.
+
+### VMs: a KubeVirt InfraEnv (optional)
+
+For an InfraEnv whose `spec.agentLabels` say `redbull.io/size: kv<cpu>`,
+add-server-to-mce draws nothing from server-scan: it has **one VM made**
+(create-vm, as its child, on a KV cluster of the InfraEnv's zone) and installs
+exactly that one. This worker then writes, for the VM:
+
+| object | name | what differs from a bare-metal host |
+| --- | --- | --- |
+| NMStateConfig | `<vm>` | ONE NIC, `enp1s0`, no bond; the VLAN (`enp1s0.<vlan>`, DHCP) straight on it. Created FIRST |
+| Secret | `kubevirt-cred-<vm>` | `KUBEVIRT_BMC_USERNAME` / `KUBEVIRT_BMC_PASSWORD` |
+| BareMetalHost | `<vm>` | `bmc.address: redfish-virtualmedia://<host>/redfish/v1/Systems/<vm>`, boot MAC = the VM's |
+
+`<host>` is `kubevirt.bmcHostTemplate` with `{kv_cluster}` replaced by the KV
+cluster the VM is on (its day1 file name): the kubevirt-redfish Route of that
+cluster. The pattern is `host[:port]` — no scheme, no path — and a value of
+another shape stops the worker at start. The system id is the VM's name:
+kubevirt-redfish must run `systemIdConvention: legacy` on every KV cluster.
+
+Nothing new in the RBAC (the same three resources) and nothing new on the
+network for this worker: it never calls Redfish itself. **Ironic on this MCE
+does**, so the MCE must reach each KV cluster's kubevirt-redfish Route, and
+kubevirt-redfish must reach this MCE's Ironic for the discovery ISO.
+
+The three values are **optional**: without them a VM install fails at its first
+step with `KubevirtBmcNotConfiguredError`, before any VM is made, and every
+other workflow is unaffected. Set the two credentials in the Secret before, or
+with, the image that reads them.
+
+### STANDALONE servers: one BMC login per server (optional)
+
+A STANDALONE machine (server-scan's standalone Redfish collector) is installed
+over IPMI on port 623 and PXE-boots like a UCS blade, so its site needs a
+`pxeMap.urls` entry and the MCE must reach its BMC on UDP 623. Its login is its
+own, kept in a second Secret, two keys per server, the name lowercased. Either
+the chart renders it from values — in git, as `stringData` — one entry per
+server:
+
+```yaml
+standaloneBmc:
+  create: true
+  servers:
+    ocp-c200-mtl-five-sa0001:
+      username: ADMIN
+      password: "..."
+    ocp-c200-mtl-five-sa0002:
+      username: ADMIN
+      password: "..."
+```
+
+which renders Secret `<release>-standalone-bmc` (`server-lifecycle-worker-standalone-bmc`)
+with `ocp-c200-mtl-five-sa0001.username`, `….password`, and so on. A later
+server is one more entry. The render fails on an entry without both fields, on
+a name that is no server name, and on `create` together with `credentialsSecret`.
+
+Or name a Secret made outside the chart (Sealed Secrets, External Secrets,
+Vault, `oc create secret`):
+
+```bash
+oc -n redbull-workflows create secret generic standalone-bmc-credentials \
+  --from-literal=ocp-c200-mtl-five-sa0001.username=ADMIN \
+  --from-literal=ocp-c200-mtl-five-sa0001.password='...'
+# a later server: add its two keys (oc patch / your ExternalSecret) — no rollout
+```
+
+```yaml
+standaloneBmc:
+  credentialsSecret: standalone-bmc-credentials
+```
+
+Either way the chart mounts it read-only at `/etc/standalone-bmc` (no `subPath`, mode
+0400, optional) and sets `STANDALONE_BMC_CREDENTIALS_DIR`. The worker reads it on
+every install, so an entry added to the Secret is used once the kubelet syncs the
+mount (about a minute). Files and not `envFrom` on purpose: env would be one
+variable per server, a rollout for each new server, and every password in the
+process environment. A server with no entry fails its run at
+`checking-bmc-credentials` with `BmcCredentialsMissingError` naming the two keys,
+its lock given back, nothing written on the MCE.
 
 ### update-nodepool: day1 and Argo CD (optional)
 
@@ -423,6 +503,19 @@ With it, a **Role in `argo.namespace`** (default `openshift-gitops`):
 | group / resource | verbs | why |
 |---|---|---|
 | `argoproj.io` applications | get, patch | update-nodepool syncs the cluster's Application to exactly its day1 commit: read it, then patch its `operation` |
+
+Always rendered with `rbac.create` (since 2026-12-14), for add-server-to-mce's
+check of the Assisted Installer before anything is allocated
+(`check_assisted_service`, phase `checking-assisted-service`) — a ClusterRole
+and a Role in `assistedService.namespace` (default `multicluster-engine`):
+
+| group / resource | verbs | why |
+|---|---|---|
+| `agent-install.openshift.io` agentserviceconfigs, name `agent` only | get | the cluster-scoped config the infrastructure operator deploys the Installer from; absent = the run fails at once |
+| `""` pods, in `assistedService.namespace` | list | a Ready pod of `app=assisted-service` and of `app=assisted-image-service`; none = the run waits up to 10 min, then fails |
+
+Ship this chart BEFORE the image: the new image on the old RBAC answers 403
+(`BmhPrerequisiteMissingError`), which fails every install at its first step.
 
 They are cluster-wide because a hosted cluster's Machines live in its
 control-plane namespace (`<hc-ns>-<hc>`) and its kubeconfig in the
@@ -500,11 +593,15 @@ temporal task-queue describe \
 | `temporal.tls.caCert` | with TLS | PEM of the CA that signed Temporal's / the Route's certificate |
 | `temporal.tls.serverName` | | Name verified and sent as SNI; defaults to the host part of `temporal.host` |
 | `serverScan.url` | yes | server-scan base URL including `/api/v1` |
-| `pxeMap.urls` | | Site → PXE VM base URL, for IPMI (UCS) servers |
+| `pxeMap.urls` | | Site → PXE VM base URL, for IPMI (UCS, STANDALONE) servers |
 | `credentials.existingSecret` | | Secret with server-scan token, BMC credentials, PXE token, day1 token |
+| `standaloneBmc.credentialsSecret` | | A SEPARATE Secret of STANDALONE servers' own BMC logins, `<server>.username` / `<server>.password`, mounted at `/etc/standalone-bmc`; empty (and no `create`) = no STANDALONE install on this MCE |
+| `standaloneBmc.create` | `false` | Render that Secret from `standaloneBmc.servers` instead (`<release>-standalone-bmc`, `stringData`, in git); not with `credentialsSecret` |
+| `standaloneBmc.servers` | `{}` | With `create`: `<server name>: {username, password}`, one entry per STANDALONE server |
 | `day1.repoUrl` | | update-nodepool's day1 repo, `https://`; empty = update-nodepool refused on this MCE |
 | `day1.validateCommand` | | Run in the clone before the replicas push |
 | `day1.tokenSecret.name` / `.key` | | An existing Secret holding `DAY1_GIT_TOKEN`, instead of the credentials Secret |
+| `assistedService.namespace` | | Where assisted-service and assisted-image-service run (`multicluster-engine`): the pods add-server-to-mce checks before it allocates |
 | `argo.namespace` / `argo.valuesRef` | | Where the hosted clusters' Applications live (`openshift-gitops`), and their day1 source's `ref` (`values`) |
 | `rbac.targetNamespaces` | | InfraEnv namespaces the worker may write to |
 | `rbac.hostedClusters` | | The hosted-cluster ClusterRole (Machines, AgentMachines, HostedClusters, NodePools, Secrets get) and the Argo CD Role; default `true` |

@@ -21,6 +21,8 @@ docs/
       initialize-segment.html      one page per workflow, under its domain
       allocate-segment.html
       release-segment.html
+      allocate-pflex-segment.html
+      release-pflex-segment.html
     server-lifecycle/
       add-server-to-mce.html
       publish-infraenv-to-pxe-server.html

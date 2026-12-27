@@ -43,7 +43,7 @@ _VALIDATE_SUMMARY = re.compile(r"\d+ pages checked\b")
 _AREA = "hypershift"
 
 # Brain CI's leak rules (scripts/ci_checks.py), applied before Brain sees the text.
-_REAL_CLUSTER = re.compile(r"\bocp4-(?:prod|prep|test)-(?!<)[a-z0-9][a-z0-9-]*")
+_REAL_CLUSTER = re.compile(r"\bocp4-(?:prod|prep|test|dev)-(?!<)[a-z0-9][a-z0-9-]*")
 _RFC1918 = re.compile(
     r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"
 )

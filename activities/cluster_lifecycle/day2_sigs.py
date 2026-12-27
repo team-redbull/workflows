@@ -3,17 +3,17 @@
 day2 has no registration file — a cluster exists for a sig when
 `sites/<site>/<env>/mces/<mce>/<cluster>/` exists in that sig's repo, ONE
 GitLab project per sig (`redbull/gitops-day2-prod/sigs/<sig>`), the tree at its root
-(gitops-day2-prod ARCHITECTURE.md R6; the semantics of the retired chart Job's
-files/add-cluster-to-day2.sh). So "registering" is one folder with a
+(gitops-day2-prod ARCHITECTURE.md R6). So "registering" is one folder with a
 `.gitkeep`, pushed to the sig repo's DEFAULT branch — bypassing the sig's
-merge-request lint by design, as the script did.
+merge-request lint by design. Which sigs is this worker's DAY2_SIGS (the
+chart's `config.day2Sigs`, 2026-12-22), never a key of the cluster file.
 
 Plain parameters, no settings and no Temporal (CLAUDE.md §1); the git client
 is activities/git_repo.py, so the token is injected in memory only, scrubbed
 from every error and kept out of every file of the clone, and every clone is
 a fresh TemporaryDirectory — ONE per activity attempt. A rejected push (the
 default branch moved) is the retryable ValuesRepoGitError and Temporal's
-retry re-clones: the convergence loop the script ran itself.
+retry re-clones, never a retry loop inside the attempt.
 
 Runs only AFTER the cluster file is merged to day1 `main` (the workflow waits
 for the merge): day2 renders a cluster's `mastertag` from day1 main, and a
@@ -31,8 +31,8 @@ from shared.exceptions import ValuesRepoGitError
 from shared.models.cluster_lifecycle import Day2SigRegistration, Day2SigRegistrationRequest
 
 GITKEEP = ".gitkeep"
-# One path segment each, as add-cluster-to-day2.sh accepts them: a value from
-# the API or the value layers must never reach the path as `..` or `a/b`.
+# One path segment each: a value from the API or the value layers must never
+# reach the path as `..` or `a/b`.
 _SEGMENT = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 

@@ -16,7 +16,6 @@ the mock names equal to each interface module's activities.
 from __future__ import annotations
 
 import asyncio
-import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -740,10 +739,6 @@ def request(**kwargs: Any) -> UpgradeClusterInput:
     }
     defaults.update(kwargs)
     return UpgradeClusterInput(**defaults)
-
-
-def unique_id() -> str:
-    return f"{WORKFLOW_ID}-{uuid.uuid4().hex[:8]}"
 
 
 SEVEN_DAYS = timedelta(days=7)

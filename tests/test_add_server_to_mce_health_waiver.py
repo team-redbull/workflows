@@ -1,8 +1,9 @@
-"""Unit tests for health_waiver: which of server-scan's refusals allow_unhealthy may waive.
+"""Unit tests for health_waiver: which of server-scan's refusals a request may waive.
 
-Pure functions, no Temporal. The split they encode is the whole safety of the
-hidden option (CLAUDE.md §4): the server's own HEALTH may be waived on request,
-and nothing about who else has the machine ever is.
+Pure functions, no Temporal. The split they encode is the whole safety of
+`max_health` and of the `allow_unhealthy` it replaced (CLAUDE.md §4): the
+server's own HEALTH may be accepted on request, and nothing about who else has
+the machine ever is.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from shared.models.server_lifecycle import (
+    HEALTH_TIERS,
     AcquiredServer,
     BmcEndpoint,
     InstallCandidateRecord,
@@ -20,10 +22,12 @@ from shared.models.server_lifecycle import (
 )
 from workflow_domains.server_lifecycle.bond_selection import select_bond_members
 from workflow_domains.server_lifecycle.health_waiver import (
+    accepted_below_healthy,
     bond_link_waiver,
     health_findings,
     holds_own_lock,
     safety_refusal,
+    tiers_up_to,
 )
 
 RUN = "add-server-to-mce-ocp4-mce-a_ocp-x"
@@ -159,6 +163,68 @@ class TestHealthFindings:
 
     def test_reachability_server_scan_does_not_report_is_not_a_finding(self):
         assert health_findings(_record(reachable=None)) == []
+
+
+class TestMaxHealth:
+    """The tier a request accepts (`max_health`), judged as server-scan's allocation judges it."""
+
+    def test_the_tiers_are_server_scans_best_first(self):
+        # Its HEALTH_ORDER (ADR-0063): the order its allocation tries them in.
+        assert HEALTH_TIERS == ("HEALTHY", "WARNING", "MAJOR", "CRITICAL")
+
+    @pytest.mark.parametrize(
+        ("max_health", "allowed"),
+        [
+            ("HEALTHY", ("HEALTHY",)),
+            ("WARNING", ("HEALTHY", "WARNING")),
+            ("MAJOR", ("HEALTHY", "WARNING", "MAJOR")),
+            ("CRITICAL", ("HEALTHY", "WARNING", "MAJOR", "CRITICAL")),
+            ("UNKNOWN", ()),
+            ("major", ()),
+        ],
+    )
+    def test_a_tier_allows_itself_and_every_better_one(self, max_health, allowed):
+        assert tiers_up_to(max_health) == allowed
+
+    @pytest.mark.parametrize("max_health", ["WARNING", "MAJOR", "CRITICAL"])
+    def test_a_tier_within_it_is_no_finding(self, max_health):
+        record = _record(health={"overall": "WARNING", "power": "WARNING", "network": "HEALTHY"})
+        assert health_findings(record, max_health) == []
+
+    def test_a_tier_past_it_is_a_finding_naming_its_categories(self):
+        record = _record(health={"overall": "CRITICAL", "storage": "CRITICAL", "network": "HEALTHY"})
+        [finding] = health_findings(record, "MAJOR")
+        assert (finding.check, finding.observed) == ("server-scan-health", "overall CRITICAL (storage=CRITICAL)")
+
+    @pytest.mark.parametrize("max_health", HEALTH_TIERS)
+    def test_the_network_and_the_bmc_count_at_every_tier(self, max_health):
+        # server-scan requires the network HEALTHY whatever `max_health` says.
+        record = _record(health={"overall": "HEALTHY", "network": "MAJOR"}, reachable=False)
+        assert [f.check for f in health_findings(record, max_health)] == ["network-health", "bmc-reachable"]
+
+    @pytest.mark.parametrize("max_health", HEALTH_TIERS)
+    def test_a_tier_never_evaluated_is_refused_at_every_tier(self, max_health):
+        record = _record(health={"overall": "UNKNOWN", "network": "HEALTHY"})
+        assert [f.check for f in health_findings(record, max_health)] == ["server-scan-health"]
+
+    def test_a_tier_worse_than_healthy_within_it_is_recorded(self):
+        waiver = accepted_below_healthy({"overall": "WARNING", "power": "WARNING"}, "MAJOR")
+        assert waiver is not None
+        assert (waiver.check, waiver.observed) == (
+            "server-scan-health",
+            "overall WARNING (power=WARNING), accepted by max_health MAJOR",
+        )
+
+    @pytest.mark.parametrize(
+        ("overall", "max_health"),
+        [
+            ("HEALTHY", "CRITICAL"),  # nothing to record
+            ("MAJOR", "WARNING"),  # outside it: a refusal, never a record
+            ("UNKNOWN", "CRITICAL"),  # in no tier
+        ],
+    )
+    def test_nothing_else_is_recorded(self, overall, max_health):
+        assert accepted_below_healthy({"overall": overall}, max_health) is None
 
 
 class TestTheBondWaiver:

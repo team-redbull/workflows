@@ -184,7 +184,7 @@ def _to_acquired_server(item: dict[str, Any]) -> AcquiredServer:
         name=item["name"],
         vendor=item.get("vendor", ""),
         source_provider=item.get("source_provider"),
-        bmc_vendor=item.get("bmc_vendor"),
+        bmc_vendor=item.get("bmc_vendor") or standalone_bmc_vendor(item.get("vendor")),
         bmc=BmcEndpoint(
             scheme=bmc.get("scheme"),
             host=bmc.get("host") or "",
@@ -258,11 +258,16 @@ async def allocate_available_server(
     `detail` names each candidate's failure and `details.reasons` the codes:
     ServerNotAvailableError, permanent, as the GET's 404 was. A 503 without
     that code is not server-scan's answer (a proxy, a restart) and is waited out.
+
+    `zone` is sent only when set (`exclude_none`): server-scan's body forbids
+    unknown fields, so a server-scan from before its zone filter would answer a
+    zoned request with a 422 — ServerScanRequestInvalidError, nothing locked.
     """
     body = request.model_dump(
         include={
             "pattern",
             "name",
+            "zone",
             "max_health",
             "min_nic_macs",
             "holder",
@@ -280,6 +285,8 @@ async def allocate_available_server(
         resp = await client.post(_AVAILABLE_PATH, json=body, headers=_headers(token))
 
     asked = f"name={request.name!r}" if request.name else f"pattern={request.pattern!r}"
+    if request.zone:
+        asked += f", zone={request.zone!r}"
     if resp.status_code == 200:
         items = resp.json().get("items") or []
         if len(items) != 1:
@@ -453,7 +460,7 @@ def bmc_vendor_for(vendor: str | None, source_provider: str | None) -> str | Non
     a server's DETAIL document carries only `identity.vendor` and the collector:
     a Cisco is CISCO (UCS, driven over IPMI) unless Intersight collected it, a
     Dell DELL, an HP HP, and a STANDALONE machine None — its driver is the
-    caller's decision, which add-server-to-mce refuses to guess.
+    caller's decision, which _to_acquired_server makes (standalone_bmc_vendor).
     """
     normalized = (vendor or "").lower()
     if normalized == "cisco":
@@ -463,6 +470,19 @@ def bmc_vendor_for(vendor: str | None, source_provider: str | None) -> str | Non
     if normalized == "hp":
         return "HP"
     return None
+
+
+def standalone_bmc_vendor(vendor: str | None) -> str | None:
+    """`STANDALONE` for the machine server-scan names no driver for because it is standalone.
+
+    server-scan leaves `bmc_vendor` null for its `standalone` vendor — a
+    manufacturer it does not model, read by its standalone Redfish collector —
+    and for a `kubevirt` VM. This limb drives the first over IPMI
+    (shared/bmc_address.py, 2026-12-07), so it names it; a VM stays None and is
+    refused. Named HERE, in the activity's answer, not in the workflow: a run
+    recorded with null replays null.
+    """
+    return "STANDALONE" if (vendor or "").lower() == "standalone" else None
 
 
 def _lock_is_live(reservation: dict[str, Any], now: datetime) -> bool:

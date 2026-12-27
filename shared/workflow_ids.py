@@ -241,6 +241,29 @@ def release_segment_workflow_id(segment_type: SegmentType, cluster: str) -> str:
     return f"release-segment-{segment_type.value}-{cluster}"
 
 
+def allocate_pflex_segment_workflow_id(cluster: str) -> str:
+    """`allocate-pflex-segment-<cluster>`: one run per cluster.
+
+    `cluster` is the name the Segments Manager knows the cluster by (the day2
+    folder name without `ocp4-`: `allocate-pflex-segment-prod-herzi-site1`).
+    No storage array and no vendor in the id: the Segments Manager allows a
+    cluster ONE PowerFlex array, the workflow's name carries the vendor, and
+    two requests naming two arrays for one cluster must meet on one id (the
+    second is a 409 while the first runs) rather than race to attach it.
+    """
+    return f"allocate-pflex-segment-{cluster}"
+
+
+def release_pflex_segment_workflow_id(cluster: str) -> str:
+    """`release-pflex-segment-<cluster>`: one run per cluster, allocate's mirror.
+
+    The same `cluster` as allocate_pflex_segment_workflow_id (the day2 folder
+    name without `ocp4-`). The two ids differ on purpose, so the routes can
+    see the sibling: each refuses while the other runs for the cluster.
+    """
+    return f"release-pflex-segment-{cluster}"
+
+
 def upgrade_cluster_workflow_id(cluster: str) -> str:
     """`upgrade-cluster-<cluster>`: one upgrade per HostedCluster at a time.
 
@@ -307,6 +330,22 @@ def create_vm_slot_workflow_id(mce_cluster: str, infra_env: str, slot: int) -> s
     a run that does not complete removes its own VM first (CLAUDE.md §4).
     """
     return f"create-vm-{mce_cluster}_{infra_env}_{slot}"
+
+
+def create_vm_child_workflow_id(parent_workflow_id: str) -> str:
+    """`create-vm-for-<parent workflow id>`: the create-vm an add-server-to-mce run starts as its child.
+
+    Derived from the parent, not a slot of its own: the parent IS already one
+    slot of the InfraEnv on its MCE (`add-server-to-mce-<mce>_<infraEnv>_<slot>`),
+    and a second walk for a free create-vm slot would compete with the runs
+    create-vm's own route starts. It can never equal one of those
+    (`create-vm-<mce>_…`: a canonical MCE starts `ocp4-`, never `for-`).
+
+    Reused when the parent's id is: one already RUNNING there is the child of an
+    earlier run that was terminated (CreateVmAlreadyRunningError). Like every
+    create-vm id it never identifies a VM — the VM carries the child's RUN id.
+    """
+    return f"create-vm-for-{parent_workflow_id}"
 
 
 def delete_stray_vm_workflow_id(kv_cluster: str, run_id: str) -> str:

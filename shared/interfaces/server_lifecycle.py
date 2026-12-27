@@ -34,6 +34,9 @@ from shared.models.server_lifecycle import (
     AgentReleaseRequest,
     AgentState,
     AllocateServerRequest,
+    AssistedServiceCheckRequest,
+    AssistedServiceState,
+    BmcCredentialsCheck,
     BmcSecretRef,
     BmhRef,
     BmhResourceRequest,
@@ -54,6 +57,8 @@ from shared.models.server_lifecycle import (
     InfraEnvBootState,
     InfraEnvRef,
     InfraEnvState,
+    KubevirtBmcConfig,
+    KubevirtBmcConfigRequest,
     InstallCandidateRecord,
     InventoryHostState,
     MachineDeletion,
@@ -167,8 +172,9 @@ async def lookup_install_candidate(request: ServerMembershipRequest) -> InstallC
     time. found=False for a name server-scan does not know.
 
     Decides nothing: the workflow refuses on a claim, maintenance, a contest or
-    another run's lock, and waives the server's own health only when the request
-    asked (`allow_unhealthy`). Raises AmbiguousServerNameError (two documents
+    another run's lock, judges the server's tier against the run's `max_health`,
+    and waives the rest of its own health only for a run recorded with the
+    retired `allow_unhealthy`. Raises AmbiguousServerNameError (two documents
     carry the name) and ServerScanAuthError, both non-retryable; server-scan
     unreachable is transient ServerScanError.
     """
@@ -219,14 +225,17 @@ async def put_server_in_maintenance(request: ServerMaintenanceRequest) -> Server
 async def inspect_inventory_host(ref: BmhRef) -> InventoryHostState:
     """remove-server-from-mce: what one server has on this MCE — BMH, NMStateConfig, Agents.
 
-    Reads only. The BMH is `<server>` and the NMStateConfig
-    `nmstate-config-<server>` (both lowercased); Agents are matched by BMAC's
+    Reads only. The BMH and the NMStateConfig are both `<server>` (lowercased);
+    the NMStateConfig is also looked for as `nmstate-config-<server>`, its name
+    until 2026-11-25, which a host installed then still has. Agents are matched by BMAC's
     `agent-install.openshift.io/bmh` label or by ANY MAC of the machine — from
     either resource, and every MAC server-scan holds for the server's name
     (`GET /servers?search=`, confirmed by exact name). server-scan's MACs are
     what find an Agent whose BMH and NMStateConfig are gone. Each Agent comes
     back with the cluster it is bound to, if any. Absent resources and a server
-    server-scan does not know are not errors.
+    server-scan does not know are not errors. A VM's BareMetalHost also says
+    where its VM lives — its `redbull.io/kv-cluster` and `redbull.io/created-by`
+    labels, reported as `vm_kv_cluster` / `vm_created_by` (None when absent).
 
     Raises ServerScanAuthError (non-retryable) on a rejected token; server-scan
     unreachable is transient ServerScanError.
@@ -321,6 +330,22 @@ async def delete_bmc_secret(ref: BmcSecretRef) -> bool:
 
 
 @activity.defn
+async def check_assisted_service(request: AssistedServiceCheckRequest) -> AssistedServiceState:
+    """Whether the Assisted Installer on THIS MCE can take a host — observe-only, before any draw.
+
+    Reads the cluster-scoped AgentServiceConfig `agent` (absent, or its CRD
+    absent = `agent_service_config` False) and the pods of assisted-service and
+    assisted-image-service (by their `app` label, in ASSISTED_SERVICE_NAMESPACE),
+    reporting each component with no Ready pod in `not_ready`. Never raises on
+    what it finds — the workflow fails a missing config at once and waits,
+    bounded, for a component that is down. Raises only the cluster read's
+    BmhPrerequisiteMissingError (403: no `get` on agentserviceconfigs or `list`
+    on pods in that namespace — a chart older than the check).
+    """
+    ...
+
+
+@activity.defn
 async def check_infra_env(ref: InfraEnvRef) -> InfraEnvState:
     """Confirm the InfraEnv the run fills exists on THIS MCE, before any server is drawn.
 
@@ -335,6 +360,25 @@ async def check_infra_env(ref: InfraEnvRef) -> InfraEnvState:
     Raises InfraEnvNotFoundError (non-retryable) when it is absent, and the
     cluster read's BmhPrerequisiteMissingError (403: no `get` on infraenvs;
     404 of the type: the Assisted Installer is not installed on this MCE).
+    """
+    ...
+
+
+@activity.defn
+async def read_kubevirt_bmc_config(request: KubevirtBmcConfigRequest) -> KubevirtBmcConfig:
+    """How THIS MCE's worker reaches a VM's BMC — asked before add-server-to-mce has a VM made.
+
+    A VM is driven through its KV cluster's kubevirt-redfish. Returns the host
+    pattern (KUBEVIRT_BMC_HOST_TEMPLATE, naming `{kv_cluster}`), which the
+    workflow fills with the KV cluster create-vm chose; confirms the Redfish
+    user and password are set (create_bmc_secret reads them later) without
+    returning either. Reads settings only: nothing is called, nothing written.
+
+    Asked FIRST on purpose: a worker not configured for VMs, and a worker from
+    before this activity existed (which Temporal retries until the new one
+    polls), both stop the run while there is still no VM to remove.
+
+    Raises KubevirtBmcNotConfiguredError (non-retryable), naming each missing key.
     """
     ...
 
@@ -435,10 +479,27 @@ async def publish_infra_env_boot(request: InfraEnvBootRequest) -> InfraEnvBootSt
 
 
 @activity.defn
+async def check_bmc_credentials(request: BmhResourceRequest) -> BmcCredentialsCheck:
+    """Whether create_bmc_secret will find a login for this server's BMC.
+
+    Observe-only: the same lookup create_bmc_secret makes — the vendor's pair
+    (`<VENDOR>_BMC_USERNAME` / `_PASSWORD`), or for a STANDALONE server its OWN
+    entry, `<server>.username` / `<server>.password` in the Secret mounted at
+    STANDALONE_BMC_CREDENTIALS_DIR — read at call time, so an entry added to
+    the Secret counts once the kubelet has synced it, with no rollout. Missing
+    is `configured=False`, never an exception: add-server-to-mce asks right
+    after the server's lock and before anything is written for it, and gives
+    the lock back. Nothing of the credential leaves the worker.
+    """
+    ...
+
+
+@activity.defn
 async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
     """Create the BMC credentials Secret (`{vendor}-cred-{server}`).
 
     The credentials come from this worker's own configuration, per vendor —
+    or, for a STANDALONE server, per SERVER (check_bmc_credentials) —
     server-scan never holds them. Idempotent: an existing Secret is success
     (changed=False), NOT an overwrite, so a re-run never rotates a credential
     an operator has since corrected by hand. It is the one resource whose
@@ -447,7 +508,8 @@ async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
     rewrite it there is nothing a comparison could act on.
 
     Raises BmcCredentialsMissingError when no username/password is configured
-    for the server's vendor — deterministic, non-retryable.
+    for the server's vendor (or, STANDALONE, for the server) — deterministic,
+    non-retryable.
     """
     ...
 
@@ -481,7 +543,12 @@ async def create_baremetal_host(request: BmhResourceRequest) -> CreatedResource:
 
 @activity.defn
 async def create_nmstate_config(request: BmhResourceRequest) -> CreatedResource:
-    """Create the NMStateConfig (`nmstate-config-{server}`).
+    """Create the NMStateConfig, named after the server (`{server}`, lowercased).
+
+    Until 2026-11-25 the name was `nmstate-config-{server}`, and nothing renames
+    the object of a host installed then. So one still under that name which
+    MATCHES is success, nothing written (the result names it); one that differs
+    is BmhConflictError. A server never ends with two.
 
     Builds an 802.3ad bond over the selected members with the DHCP VLAN riding
     it. Interface names are logical placeholders (`nic1`, `nic2`): the config
@@ -507,7 +574,13 @@ async def replace_conflicting_nmstate_config(
     anything else for it (the PXE map, the NMStateConfig, the Secret, the
     BareMetalHost), in BOTH create orders.
 
-    `nmstate-config-<server>` absent: found=False, nothing written —
+    The server's NMStateConfig is `<server>`, or `nmstate-config-<server>` when
+    it was created before 2026-11-25; both names are read. One under the old
+    name follows the rules below, a replacement is always created under the
+    server's own name, and of two the old-named one is deleted — a server never
+    ends with two.
+
+    Absent: found=False, nothing written —
     create_nmstate_config makes it as always. Present and matching (MAC set,
     VLAN id, InfraEnv label, as create_nmstate_config compares): found=True,
     nothing written. Present and DIFFERING: delete exactly the object compared

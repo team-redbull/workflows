@@ -3,7 +3,7 @@
 The body is the hosted-cluster YAML itself. Pinned: the OpenAPI document
 offers `application/yaml` with EXAMPLE_CLUSTER_FILE as the example (what
 Swagger pre-fills); POSTing that example starts a run whose input carries the
-text byte for byte; `cluster` is canonicalised and `mce` checked; the edge
+text byte for byte; `cluster` and `mce` get their `ocp4-` when missing and are checked; the edge
 refuses only what could not be a cluster file (empty, too large, not UTF-8,
 not one YAML mapping) and a bad name; a duplicate is a 409.
 """
@@ -118,7 +118,17 @@ def test_any_folder_shaped_mce_is_accepted_verbatim(client, fake, mce):
     assert fake.args[-1].input.mce == mce.strip()
 
 
-@pytest.mark.parametrize("mce", ["", "OCP4-mce", "ocp4 mce", "../ocp4-mce", "ocp4-mce/x", "ocp4_mce", "*"])
+@pytest.mark.parametrize(
+    ("mce", "folder"),
+    [("prep-mce-site2-a", "ocp4-prep-mce-site2-a"), ("mce-site2", "ocp4-mce-site2"), (" mce-site4-prep ", "ocp4-mce-site4-prep")],
+)
+def test_an_mce_without_its_prefix_gets_it_like_the_cluster(client, fake, mce, folder):
+    response = client.post(PATH, params={**QUERY, "mce": mce}, content=EXAMPLE_CLUSTER_FILE.encode(), headers=YAML)
+    assert response.status_code == 202, response.text
+    assert fake.args[-1].input.mce == folder
+
+
+@pytest.mark.parametrize("mce", ["", " ", "OCP4-mce", "ocp4 mce", "../ocp4-mce", "ocp4-mce/x", "ocp4_mce", "*"])
 def test_an_mce_that_is_not_a_folder_name_is_refused(client, fake, mce):
     response = client.post(PATH, params={**QUERY, "mce": mce}, content=EXAMPLE_CLUSTER_FILE.encode(), headers=YAML)
     assert response.status_code == 422

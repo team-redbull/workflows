@@ -12,7 +12,6 @@ from __future__ import annotations
 import httpx
 import pytest
 import respx
-from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from temporalio.contrib.pydantic import pydantic_data_converter

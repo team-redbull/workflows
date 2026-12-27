@@ -121,9 +121,16 @@ class Waiter:
 
 
 class Harness(ManualTime):
-    """The real lock workflow, the stand-in runs, and a clock that moves only when told (tests/manual_time.py)."""
+    """The real lock workflow, the stand-in runs, and a clock that moves only when told (tests/manual_time.py).
 
-    def __init__(self, *, unsandboxed_lock: bool = False) -> None:
+    `real_time`: a real Temporal dev server, for many runs signalling the lock while it signals
+    them. The time-skipping server can hang there (a 30 s RPC timeout each time, sometimes for
+    good) or answer NotFound for a lock that is continuing as new — neither is the lock's doing
+    (2026-12-15, a red CI). Only for a scenario that needs no jump of the clock.
+    """
+
+    def __init__(self, *, unsandboxed_lock: bool = False, real_time: bool = False) -> None:
+        self.real_time = real_time
         self._unsandboxed_lock = unsandboxed_lock
         self.site = f"s{uuid.uuid4().hex[:8]}"  # a zone of its own per test: lock ids never collide
 
@@ -439,8 +446,8 @@ class TestContinueAsNew:
 
     async def test_requests_arriving_while_the_lock_continues_are_all_served(self, monkeypatch):
         monkeypatch.setattr(kv_zone_lock, "_GRANTS_PER_RUN", 2)
-        async with Harness(unsandboxed_lock=True) as h:
-            handles = await asyncio.gather(*(h.waiter(hold_seconds=1) for _ in range(24)))
+        async with Harness(unsandboxed_lock=True, real_time=True) as h:
+            handles = await asyncio.gather(*(h.waiter(hold_seconds=0) for _ in range(24)))
             outcomes = await h.results(*handles, limit=120)
             assert all(o.granted and o.grants_received == 1 for o in outcomes)
             spans = sorted((o.granted_at, o.released_at) for o in outcomes)
@@ -628,9 +635,9 @@ class TestStraySignals:
 class TestAStormOfRuns:
     async def test_forty_runs_asking_in_the_same_instant_are_each_served_once(self):
         """Forty runs race to START the lock; one wins and thirty-nine signal it."""
-        async with Harness() as h:
+        async with Harness(real_time=True) as h:
             handles = await asyncio.gather(*(h.waiter(hold_seconds=0) for _ in range(40)))
-            outcomes = await h.results(*handles, step=timedelta(seconds=2), limit=120)
+            outcomes = await h.results(*handles, limit=120)
             assert all(o.granted and o.grants_received == 1 for o in outcomes)
             assert len({o.lease_id for o in outcomes}) == 40
             ordered = sorted(outcomes, key=lambda o: o.granted_at)

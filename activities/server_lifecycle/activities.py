@@ -13,6 +13,8 @@ parameters, which is what makes them testable without a Temporal environment:
   * cluster_api.py    — every call to the target cluster's Kubernetes API,
                         including the idempotency rule and error classification.
   * bmh_resources.py  — the three resource BODIES, as pure functions.
+  * bmc_credentials.py — a STANDALONE server's own BMC login, from the
+                        Secret mounted at STANDALONE_BMC_CREDENTIALS_DIR.
   * hosted_resources.py — what uninstall-server-from-hc reads off CAPI Machines,
                         AgentMachines and HostedClusters, as pure functions.
   * hosted_cluster_api.py — the one read of a HOSTED cluster's own API server
@@ -27,7 +29,8 @@ import, so a missing key crash-loops the worker instead of failing a run) and
 
 BMC credentials are the one thing server-scan never returns — it holds inventory
 data only — so they come from this deployment's own Secret, per vendor, exactly
-as the operator's did.
+as the operator's did; a STANDALONE server's, which are its own, from a second
+Secret mounted as files, one entry per server.
 """
 
 from __future__ import annotations
@@ -38,6 +41,8 @@ from datetime import UTC, datetime, timedelta
 from temporalio import activity
 
 from activities.server_lifecycle import (
+    assisted_service,
+    bmc_credentials,
     cluster_api,
     hosted_cluster_api,
     hosted_resources,
@@ -78,11 +83,14 @@ from activities.server_lifecycle.server_scan import fetch_available_servers
 # update-nodepool's day1 reader and replicas editor: the cluster-upgrade hub limb's
 # technology module, called with this limb's own DAY1_* settings.
 from activities.upgrade_gitops import day1_repo
-from shared.bmc_address import k8s_resource_name, nmstate_config_name
+from shared.bmc_address import KUBEVIRT_BMC_VENDOR, k8s_resource_name, nmstate_config_names
+from shared.infraenv_names import CREATED_BY_LABEL, KV_CLUSTER_LABEL
 from shared.exceptions import (
     AgentBindingChangedError,
     AgentBoundToClusterError,
     BmcCredentialsMissingError,
+    BmhConflictError,
+    KubevirtBmcNotConfiguredError,
     BmhResourceError,
     BmhTeardownError,
     Day1ChangeRejectedError,
@@ -114,6 +122,9 @@ from shared.models.server_lifecycle import (
     AgentReleaseRequest,
     AgentState,
     AllocateServerRequest,
+    AssistedServiceCheckRequest,
+    AssistedServiceState,
+    BmcCredentialsCheck,
     BmcSecretRef,
     BmhRef,
     BmhResourceRequest,
@@ -137,6 +148,8 @@ from shared.models.server_lifecycle import (
     InfraEnvBootState,
     InfraEnvRef,
     InfraEnvState,
+    KubevirtBmcConfig,
+    KubevirtBmcConfigRequest,
     InstallCandidateRecord,
     InventoryHostState,
     MachineDeletion,
@@ -186,8 +199,29 @@ _TEARDOWN_GONE_TIMEOUT = 30.0
 _TEARDOWN_POLL_SECONDS = 3.0
 
 
-def _bmc_credentials(bmc_vendor: str) -> tuple[str, str]:
-    """This worker's configured BMC credentials for one vendor."""
+async def _bmc_credentials(bmc_vendor: str, server_name: str) -> tuple[str, str]:
+    """This worker's BMC login for one server: its vendor's pair, or a STANDALONE server's own."""
+    if bmc_vendor.upper() == "STANDALONE":
+        # Read per call (the mount changes under the pod), off the event loop.
+        login = await asyncio.to_thread(
+            bmc_credentials.read_server_login,
+            _settings.standalone_bmc_credentials_dir,
+            server_name,
+        )
+        if login is None:
+            username_key, password_key = bmc_credentials.entry_keys(server_name)
+            where = (
+                f"the Secret mounted at {_settings.standalone_bmc_credentials_dir}"
+                if _settings.standalone_bmc_credentials_dir
+                else "a Secret mounted at STANDALONE_BMC_CREDENTIALS_DIR (none is configured "
+                "on this worker: the chart's standaloneBmc.credentialsSecret)"
+            )
+            raise BmcCredentialsMissingError(
+                f"No BMC credentials for STANDALONE server {server_name}: every "
+                f"STANDALONE machine has its own login — add the keys {username_key} "
+                f"and {password_key} to {where}"
+            )
+        return login
     credentials = {
         "HP": (_settings.hp_bmc_username, _settings.hp_bmc_password),
         "DELL": (_settings.dell_bmc_username, _settings.dell_bmc_password),
@@ -195,6 +229,11 @@ def _bmc_credentials(bmc_vendor: str) -> tuple[str, str]:
         "INTERSIGHT": (
             _settings.intersight_bmc_username,
             _settings.intersight_bmc_password,
+        ),
+        # A VM on a KV cluster: its kubevirt-redfish user, the same on every one.
+        KUBEVIRT_BMC_VENDOR: (
+            _settings.kubevirt_bmc_username,
+            _settings.kubevirt_bmc_password,
         ),
     }
     username, password = credentials.get(bmc_vendor.upper(), ("", ""))
@@ -210,7 +249,7 @@ def _log_waived(request: BmhResourceRequest) -> None:
     """Say, on every create of such an install, which health refusals the request waived."""
     if request.allowed_unhealthy:
         activity.logger.warning(
-            "%s is installed with health checks WAIVED on request (allow_unhealthy): %s",
+            "%s is installed with health checks WAIVED on request (max_health): %s",
             request.server_name,
             "; ".join(f"{w.check}: {w.observed}" for w in request.allowed_unhealthy),
         )
@@ -355,6 +394,52 @@ async def _read(group: str, version: str, plural: str, kind: str, namespace: str
     )
 
 
+async def _read_nmstate_configs(namespace: str, server_name: str) -> list[dict]:
+    """A server's NMStateConfigs: under its own name, and under the name used until 2026-11-25.
+
+    Usually one. Both names are looked under wherever a server's NMStateConfig is
+    read or deleted, because nothing renames the object of a host installed
+    before (shared/bmc_address.nmstate_config_names).
+    """
+    found = []
+    for name in nmstate_config_names(server_name):
+        nmstate = await _read(
+            NMSTATE_GROUP, NMSTATE_VERSION, NMSTATE_PLURAL, _NMSTATE_KIND, namespace, name
+        )
+        if nmstate is not None:
+            found.append(nmstate)
+    return found
+
+
+async def _delete_nmstate_configs(namespace: str, server_name: str) -> list[str]:
+    """Delete a server's NMStateConfig under both of its names; which were there."""
+    removed = []
+    for name in nmstate_config_names(server_name):
+        if await cluster_api.delete_custom_object(
+            group=NMSTATE_GROUP,
+            version=NMSTATE_VERSION,
+            plural=NMSTATE_PLURAL,
+            kind=_NMSTATE_KIND,
+            namespace=namespace,
+            name=name,
+        ):
+            removed.append(f"{_NMSTATE_KIND}/{name}")
+    return removed
+
+
+def _created_at(resource: dict) -> str:
+    """A resource's creationTimestamp, for ordering: RFC 3339 in UTC sorts as text."""
+    return (resource.get("metadata") or {}).get("creationTimestamp") or ""
+
+
+def _all_host_macs(bmh: dict | None, nmstates: list[dict]) -> set[str]:
+    """Every MAC the host's BareMetalHost and its NMStateConfigs name."""
+    macs = set(host_macs(bmh, None))
+    for nmstate in nmstates:
+        macs |= set(host_macs(None, nmstate))
+    return macs
+
+
 async def _list_agents(namespace: str) -> list[dict]:
     return await cluster_api.list_custom_objects(
         group=AGENT_GROUP,
@@ -380,20 +465,13 @@ async def inspect_inventory_host(ref: BmhRef) -> InventoryHostState:
     """What one server has on this MCE — BMH, NMStateConfig, Agents. Reads only."""
     bmh_name = k8s_resource_name(ref.server_name)
     bmh = await _read(BMH_GROUP, BMH_VERSION, BMH_PLURAL, _BMH_KIND, ref.namespace, bmh_name)
-    nmstate = await _read(
-        NMSTATE_GROUP,
-        NMSTATE_VERSION,
-        NMSTATE_PLURAL,
-        _NMSTATE_KIND,
-        ref.namespace,
-        nmstate_config_name(ref.server_name),
-    )
+    nmstates = await _read_nmstate_configs(ref.namespace, ref.server_name)
     # server-scan's MACs find an Agent with no BMH / NMStateConfig left to
     # take a MAC from.
     scan_macs = await server_scan.server_macs_by_name(
         _settings.server_scan_url, _settings.server_scan_api_token, ref.server_name
     )
-    macs = sorted(set(host_macs(bmh, nmstate)) | set(scan_macs))
+    macs = sorted(_all_host_macs(bmh, nmstates) | set(scan_macs))
     agents = [
         AgentBinding(
             name=(agent.get("metadata") or {}).get("name", ""),
@@ -402,17 +480,21 @@ async def inspect_inventory_host(ref: BmhRef) -> InventoryHostState:
         for agent in await _list_agents(ref.namespace)
         if agent_belongs_to_host(agent, bmh_name, macs)
     ]
+    # A VM's host says where its VM lives (add-server-to-mce labels it).
+    labels = ((bmh or {}).get("metadata") or {}).get("labels") or {}
     state = InventoryHostState(
         bmh_found=bmh is not None,
-        nmstate_found=nmstate is not None,
+        nmstate_found=bool(nmstates),
         powered_on=((bmh or {}).get("status") or {}).get("poweredOn"),
         agents=agents,
         server_scan_macs=scan_macs,
-        # Always set explicitly — the workflow keys on its presence.
+        # Always set explicitly — the workflow keys on their presence.
         macs=macs,
+        vm_kv_cluster=labels.get(KV_CLUSTER_LABEL) or None,
+        vm_created_by=labels.get(CREATED_BY_LABEL) or None,
     )
     activity.logger.info(
-        "%s in %s: bmh=%s nmstate=%s poweredOn=%s agents=%s server-scan macs=%d",
+        "%s in %s: bmh=%s nmstate=%s poweredOn=%s agents=%s server-scan macs=%d vm=%s/%s",
         bmh_name,
         ref.namespace,
         state.bmh_found,
@@ -420,6 +502,8 @@ async def inspect_inventory_host(ref: BmhRef) -> InventoryHostState:
         state.powered_on,
         [(a.name, a.cluster_deployment) for a in agents],
         len(scan_macs),
+        state.vm_kv_cluster,
+        state.vm_created_by,
     )
     return state
 
@@ -546,17 +630,7 @@ async def delete_host_resources(request: HostDeleteRequest) -> HostDeletion:
     bmh = await _read(BMH_GROUP, BMH_VERSION, BMH_PLURAL, _BMH_KIND, namespace, bmh_name)
     bmc_secret = (((bmh or {}).get("spec") or {}).get("bmc") or {}).get("credentialsName")
 
-    removed: list[str] = []
-    nmstate_name = nmstate_config_name(request.server_name)
-    if await cluster_api.delete_custom_object(
-        group=NMSTATE_GROUP,
-        version=NMSTATE_VERSION,
-        plural=NMSTATE_PLURAL,
-        kind=_NMSTATE_KIND,
-        namespace=namespace,
-        name=nmstate_name,
-    ):
-        removed.append(f"{_NMSTATE_KIND}/{nmstate_name}")
+    removed: list[str] = await _delete_nmstate_configs(namespace, request.server_name)
     # No `detached` annotation and no finalizer touched: metal3 deprovisions
     # the host — powers it off, deletes its ironic node — before it lets the
     # object go, and the workflow waits for exactly that.
@@ -589,6 +663,44 @@ async def delete_bmc_secret(ref: BmcSecretRef) -> bool:
         "deleted: it outlived its BareMetalHost" if deleted else "already gone with its host",
     )
     return deleted
+
+
+@activity.defn
+async def check_assisted_service(request: AssistedServiceCheckRequest) -> AssistedServiceState:
+    """The AgentServiceConfig and a Ready pod of each Assisted Installer component — observe-only."""
+    config = await cluster_api.read_cluster_custom_object(
+        group=assisted_service.AGENT_SERVICE_CONFIG_GROUP,
+        version=assisted_service.AGENT_SERVICE_CONFIG_VERSION,
+        plural=assisted_service.AGENT_SERVICE_CONFIG_PLURAL,
+        kind=assisted_service.AGENT_SERVICE_CONFIG_KIND,
+        name=assisted_service.AGENT_SERVICE_CONFIG_NAME,
+    )
+    pods_namespace = _settings.assisted_service_namespace
+    ready: list[str] = []
+    not_ready: list[str] = []
+    for component in assisted_service.COMPONENTS:
+        pods = await cluster_api.list_pods(
+            pods_namespace, assisted_service.label_selector(component)
+        )
+        names, problem = assisted_service.component_verdict(component, pods)
+        ready.extend(f"{component}: {name}" for name in names)
+        if problem:
+            not_ready.append(problem)
+    activity.logger.info(
+        "Assisted Installer on MCE %s for InfraEnv %s/%s: AgentServiceConfig %s %s; %s",
+        _settings.mce_cluster,
+        request.namespace,
+        request.infra_env,
+        assisted_service.AGENT_SERVICE_CONFIG_NAME,
+        "exists" if config is not None else "MISSING",
+        "; ".join(not_ready) if not_ready else f"ready in {pods_namespace}: {', '.join(ready)}",
+    )
+    return AssistedServiceState(
+        agent_service_config=config is not None,
+        pods_namespace=pods_namespace,
+        not_ready=not_ready,
+        ready=ready,
+    )
 
 
 @activity.defn
@@ -627,6 +739,35 @@ async def check_infra_env(ref: InfraEnvRef) -> InfraEnvState:
         cluster_ref=cluster_ref,
         agent_labels=agent_labels,
     )
+
+
+@activity.defn
+async def read_kubevirt_bmc_config(request: KubevirtBmcConfigRequest) -> KubevirtBmcConfig:
+    """How this worker reaches a VM's BMC; refuses before any VM is made when it cannot."""
+    missing = [
+        key
+        for key, value in (
+            ("KUBEVIRT_BMC_HOST_TEMPLATE", _settings.kubevirt_bmc_host_template),
+            ("KUBEVIRT_BMC_USERNAME", _settings.kubevirt_bmc_username),
+            ("KUBEVIRT_BMC_PASSWORD", _settings.kubevirt_bmc_password),
+        )
+        if not value
+    ]
+    if missing:
+        raise KubevirtBmcNotConfiguredError(
+            f"InfraEnv {request.namespace}/{request.infra_env} is filled with VMs, and this "
+            f"MCE's server-lifecycle-worker ({_settings.mce_cluster}) is not configured to "
+            f"reach a VM's BMC: {', '.join(missing)} not set. Set them in its chart "
+            "(the kubevirt-redfish host of a KV cluster, naming {kv_cluster}, and the "
+            "Redfish user); no VM was created"
+        )
+    activity.logger.info(
+        "VMs for InfraEnv %s/%s are reached at %s",
+        request.namespace,
+        request.infra_env,
+        _settings.kubevirt_bmc_host_template,
+    )
+    return KubevirtBmcConfig(host_template=_settings.kubevirt_bmc_host_template)
 
 
 @activity.defn
@@ -760,15 +901,14 @@ async def publish_infra_env_boot(request: InfraEnvBootRequest) -> InfraEnvBootSt
     infra_env = await _read_infra_env(request.namespace, request.infra_env)
 
     if request.server_name:
-        awaited = nmstate_config_name(request.server_name)
-        nmstate = await _read(
-            NMSTATE_GROUP,
-            NMSTATE_VERSION,
-            NMSTATE_PLURAL,
-            _NMSTATE_KIND,
-            request.namespace,
-            awaited,
-        )
+        # The image must postdate the host's NMStateConfig: its newest, should
+        # it have one under each name (a create by a limb from before the
+        # rename, then one by this limb).
+        nmstates = await _read_nmstate_configs(request.namespace, request.server_name)
+        nmstate = max(nmstates, key=_created_at, default=None)
+        awaited = (nmstate or {}).get("metadata", {}).get("name") or nmstate_config_names(
+            request.server_name
+        )[0]
         waiting = infraenv_image_wait_reason(infra_env, nmstate)
     else:
         awaited = "its current image"
@@ -811,10 +951,21 @@ async def publish_infra_env_boot(request: InfraEnvBootRequest) -> InfraEnvBootSt
 
 
 @activity.defn
+async def check_bmc_credentials(request: BmhResourceRequest) -> BmcCredentialsCheck:
+    """Whether create_bmc_secret will find a login for this server's BMC — observe-only."""
+    try:
+        await _bmc_credentials(request.bmc_vendor, request.server_name)
+    except BmcCredentialsMissingError as err:
+        activity.logger.warning("No BMC login for %s: %s", request.server_name, err)
+        return BmcCredentialsCheck(configured=False, detail=str(err))
+    return BmcCredentialsCheck(configured=True)
+
+
+@activity.defn
 async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
     """Create the BMC credentials Secret (`{vendor}-cred-{server}`)."""
     _log_waived(request)
-    username, password = _bmc_credentials(request.bmc_vendor)
+    username, password = await _bmc_credentials(request.bmc_vendor, request.server_name)
     return _log_outcome(
         await cluster_api.create_secret_if_absent(
             request.namespace, build_bmc_secret(request, username, password)
@@ -848,8 +999,27 @@ async def create_baremetal_host(request: BmhResourceRequest) -> CreatedResource:
 
 @activity.defn
 async def create_nmstate_config(request: BmhResourceRequest) -> CreatedResource:
-    """Create the NMStateConfig (`nmstate-config-{server}`)."""
+    """Create the NMStateConfig, named after the server.
+
+    One still under the name used until 2026-11-25 (`nmstate-config-{server}`)
+    that matches IS the server's NMStateConfig: success, nothing written, so a
+    host never ends with two. One that differs is the conflict it always was.
+    """
     _log_waived(request)
+    desired = build_nmstate_config(request)
+    _, legacy_name = nmstate_config_names(request.server_name)
+    legacy = await _read(
+        NMSTATE_GROUP, NMSTATE_VERSION, NMSTATE_PLURAL, _NMSTATE_KIND, request.namespace, legacy_name
+    )
+    if legacy is not None:
+        mismatches = nmstate_config_differences(desired, legacy)
+        if mismatches:
+            raise BmhConflictError(
+                f"{_NMSTATE_KIND} {legacy_name} already exists and does not match this "
+                "request: " + "; ".join(mismatches) + ". Nothing was overwritten — "
+                "reconcile the existing resource or install a different server"
+            )
+        return _log_outcome(CreatedResource(kind=_NMSTATE_KIND, name=legacy_name, changed=False))
     return _log_outcome(
         await cluster_api.create_custom_object_if_absent(
             group=NMSTATE_GROUP,
@@ -857,7 +1027,7 @@ async def create_nmstate_config(request: BmhResourceRequest) -> CreatedResource:
             plural=NMSTATE_PLURAL,
             kind=_NMSTATE_KIND,
             namespace=request.namespace,
-            body=build_nmstate_config(request),
+            body=desired,
             differences=nmstate_config_differences,
         )
     )
@@ -870,50 +1040,69 @@ async def replace_conflicting_nmstate_config(
     """Replace the server's NMStateConfig when it differs from this install.
 
     The contract, and why the order is what it is, is in
-    shared/interfaces/server_lifecycle.py.
+    shared/interfaces/server_lifecycle.py. The server may hold one under either
+    of its two names (nmstate_config_names): one that matches is left where it
+    is, whichever name it has; one that differs is deleted and the install's is
+    created under the server's own name; and of two, the old-named one goes.
     """
     resource = request.resource
     namespace = resource.namespace
     desired = build_nmstate_config(resource)
-    name = desired["metadata"]["name"]
-    existing = await _read(NMSTATE_GROUP, NMSTATE_VERSION, NMSTATE_PLURAL, _NMSTATE_KIND, namespace, name)
-    if existing is None:
+    name, legacy_name = nmstate_config_names(resource.server_name)
+    existing = {
+        (found.get("metadata") or {}).get("name"): found
+        for found in await _read_nmstate_configs(namespace, resource.server_name)
+    }
+    if not existing:
         return NmStateConfigReplacement(found=False)
-    differences = nmstate_config_differences(desired, existing)
-    if not differences:
+
+    # What goes, and why: every one that differs, and the old-named one of two.
+    reasons: dict[str, list[str]] = {}
+    for found_name, found in existing.items():
+        differences = nmstate_config_differences(desired, found)
+        if differences:
+            reasons[found_name] = differences
+        elif found_name == legacy_name and name in existing:
+            reasons[found_name] = [
+                f"{legacy_name}: a second NMStateConfig of {resource.server_name}, beside {name}"
+            ]
+    if not reasons:
         return NmStateConfigReplacement(found=True)
 
-    # Replace EXACTLY the object compared, then create it from this install and
-    # read it back. Delete-and-create rather than an update: the limb holds no
+    # Replace EXACTLY the objects compared, then create the install's and read
+    # it back. Delete-and-create rather than an update: the limb holds no
     # update verb, and a NEW creationTimestamp is what an IPMI blade's
     # boot-entry publish waits for the discovery image to postdate.
-    metadata = existing.get("metadata") or {}
-    activity.logger.warning(
-        "nmstateconfig-replacing %s/%s for %s: it differs: %s",
-        namespace,
-        name,
-        resource.server_name,
-        "; ".join(differences),
-    )
-    await cluster_api.delete_custom_object_exactly(
-        group=NMSTATE_GROUP,
-        version=NMSTATE_VERSION,
-        plural=NMSTATE_PLURAL,
-        kind=_NMSTATE_KIND,
-        namespace=namespace,
-        name=name,
-        uid=metadata.get("uid"),
-        resource_version=metadata.get("resourceVersion"),
-    )
-    await cluster_api.create_custom_object_if_absent(
-        group=NMSTATE_GROUP,
-        version=NMSTATE_VERSION,
-        plural=NMSTATE_PLURAL,
-        kind=_NMSTATE_KIND,
-        namespace=namespace,
-        body=desired,
-        differences=nmstate_config_differences,
-    )
+    differences = [line for lines in reasons.values() for line in lines]
+    for found_name in reasons:
+        metadata = existing[found_name].get("metadata") or {}
+        activity.logger.warning(
+            "nmstateconfig-replacing %s/%s for %s: %s",
+            namespace,
+            found_name,
+            resource.server_name,
+            "; ".join(reasons[found_name]),
+        )
+        await cluster_api.delete_custom_object_exactly(
+            group=NMSTATE_GROUP,
+            version=NMSTATE_VERSION,
+            plural=NMSTATE_PLURAL,
+            kind=_NMSTATE_KIND,
+            namespace=namespace,
+            name=found_name,
+            uid=metadata.get("uid"),
+            resource_version=metadata.get("resourceVersion"),
+        )
+    if name not in existing or name in reasons:
+        await cluster_api.create_custom_object_if_absent(
+            group=NMSTATE_GROUP,
+            version=NMSTATE_VERSION,
+            plural=NMSTATE_PLURAL,
+            kind=_NMSTATE_KIND,
+            namespace=namespace,
+            body=desired,
+            differences=nmstate_config_differences,
+        )
     written = await _read(NMSTATE_GROUP, NMSTATE_VERSION, NMSTATE_PLURAL, _NMSTATE_KIND, namespace, name)
     if written is None or nmstate_config_differences(desired, written):
         raise BmhResourceError(
@@ -1054,16 +1243,7 @@ async def teardown_bmh_resources(ref: BmhRef) -> TeardownResult:
 
     # 2. The NMStateConfig: no finalizer, no ownerReference, so nothing else
     #    removes it and it goes immediately.
-    nmstate_name = nmstate_config_name(ref.server_name)
-    if await cluster_api.delete_custom_object(
-        group=NMSTATE_GROUP,
-        version=NMSTATE_VERSION,
-        plural=NMSTATE_PLURAL,
-        kind=_NMSTATE_KIND,
-        namespace=namespace,
-        name=nmstate_name,
-    ):
-        removed.append(f"{_NMSTATE_KIND}/{nmstate_name}")
+    removed.extend(await _delete_nmstate_configs(namespace, ref.server_name))
 
     # 3. The host itself, then wait for it to really go.
     if await cluster_api.delete_custom_object(
@@ -1226,18 +1406,11 @@ async def inspect_bound_host(ref: BmhRef) -> BoundHostState:
     """The host on this MCE and, if it is one, the hosted-cluster node it is. Reads only."""
     bmh_name = k8s_resource_name(ref.server_name)
     bmh = await _read(BMH_GROUP, BMH_VERSION, BMH_PLURAL, _BMH_KIND, ref.namespace, bmh_name)
-    nmstate = await _read(
-        NMSTATE_GROUP,
-        NMSTATE_VERSION,
-        NMSTATE_PLURAL,
-        _NMSTATE_KIND,
-        ref.namespace,
-        nmstate_config_name(ref.server_name),
-    )
+    nmstates = await _read_nmstate_configs(ref.namespace, ref.server_name)
     scan_macs = await server_scan.server_macs_by_name(
         _settings.server_scan_url, _settings.server_scan_api_token, ref.server_name
     )
-    macs = sorted(set(host_macs(bmh, nmstate)) | set(scan_macs))
+    macs = sorted(_all_host_macs(bmh, nmstates) | set(scan_macs))
     matched = [
         agent
         for agent in await _list_agents(ref.namespace)

@@ -123,13 +123,17 @@ class ValuesBranchNotFoundError(OrchestratorError):
     """The branch a limb asked a repo for does not exist on the remote:
     `git ls-remote --exit-code --heads` found no `refs/heads/<branch>`.
 
-    The CALLER classifies it. The workflows RETRY it: the branch is `main`, a
-    sig's default branch or one the run itself just checked, so a missing one
-    is a repo to fix, not a run to fail (tests/test_error_classification.py);
-    upgrade-gitops's write_incident turns it into a note (Brain holds no
-    gate). It was non-retryable for allocate-segment's caller-named branch,
-    gone since 2026-11-11. Any OTHER ls-remote failure (auth, DNS, a timeout)
-    is ValuesRepoGitError.
+    The CALLER classifies it. The workflows RETRY it where the branch is
+    `main`, a sig's default branch or one the run itself just checked: a
+    missing one is a repo to fix, not a run to fail
+    (tests/test_error_classification.py); upgrade-gitops's write_incident
+    turns it into a note (Brain holds no gate). It is NON-RETRYABLE for ONE
+    call, allocate-pflex-segment's read of the csi folder: there the CALLER
+    named the branch, and one that does not exist is a wrong request (that
+    workflow keeps two retry policies, and retries a missing default branch
+    of the redbull sig like everyone else). allocate-segment's caller-named
+    branch, the earlier non-retryable case, went on 2026-11-11. Any OTHER
+    ls-remote failure (auth, DNS, a timeout) is ValuesRepoGitError.
     """
 
 
@@ -216,6 +220,11 @@ class AllocationNotConfirmed(OrchestratorError):
 
     Raised BEFORE the git write, so the values repo never records a vlan the
     Segments Manager does not confirm. The message lists every mismatch.
+
+    allocate-pflex-segment raises it too, for its own read-back: the cluster
+    must be listed on exactly ONE PowerFlex array, the one asked for, with the
+    /24s the allocation returned, one per network of the array — again before
+    its git write (nncp-pf's values.yaml).
     """
 
 
@@ -417,6 +426,16 @@ class BmhRequestInvalidError(OrchestratorError):
     """
 
 
+class InvalidHostNetworkError(OrchestratorError):
+    """An NMStateConfig was asked for a number of NICs nothing selects. Deterministic.
+
+    The limb writes one of two layouts: ONE NIC with the VLAN on it (a
+    VirtualMachine) or a bond of TWO (a bare-metal server). The workflow sends
+    one or two members; any other count would be a bond nobody decided on, so
+    it is refused before anything is written. Non-retryable.
+    """
+
+
 class InvalidMacError(OrchestratorError):
     """A MAC selected for the bond is not a MAC.
 
@@ -550,6 +569,95 @@ class InfraEnvAgentLabelsError(OrchestratorError):
     site in its labels is in no InfraEnv's. A label missing, or not one
     lowercase word of letters and digits, fails the run before anything is
     allocated; the message names each. A named install needs none of them.
+    Its `topology.kubernetes.io/zone`, when present, must be `az<N>` too
+    (it narrows the draw to that zone in server-scan).
+    """
+
+
+class AgentServiceConfigMissingError(OrchestratorError):
+    """WORKFLOW-RAISED. The MCE has no AgentServiceConfig `agent`.
+
+    The infrastructure operator deploys assisted-service and the image service
+    only from it, so no host could boot a discovery image or register an Agent
+    there. add-server-to-mce fails at once, before anything is allocated or made;
+    nothing to wait for — a person creates it.
+    """
+
+
+class AssistedServiceNotRunningError(OrchestratorError):
+    """WORKFLOW-RAISED. assisted-service or assisted-image-service had no Ready pod for 10 minutes.
+
+    add-server-to-mce waits for both, bounded, before anything is allocated or
+    made (a rollout restarts them in about a minute); past the deadline the run
+    fails naming each component and its pods' states. Nothing was held.
+    """
+
+
+class NamedServerOnKubevirtInfraEnvError(OrchestratorError):
+    """WORKFLOW-RAISED. add-server-to-mce was asked for a NAMED server on a KubeVirt InfraEnv.
+
+    An InfraEnv whose agentLabels say `redbull.io/size: kv<cpu>` is filled with
+    VirtualMachines the run makes itself (create-vm, as its child): there is no
+    server to name. Refused before anything is read from server-scan or made on a
+    KV cluster. Ask without `server_names` (a pool draw) to get a new VM; a VM
+    that already exists has no install path yet.
+    """
+
+
+class MceNameNotConventionalError(OrchestratorError):
+    """WORKFLOW-RAISED. The MCE's name does not say its site and lifecycle, which a VM needs.
+
+    add-server-to-mce makes a KubeVirt InfraEnv's VM on a KV cluster of the
+    MCE's own site and lifecycle, and both are read from the MCE's name,
+    `ocp4-<lifecycle>-mce-<site>-<id>` (the naming convention; create-vm's route
+    requires the same). An MCE named otherwise fails the run before any VM is
+    made. Bare-metal installs need no such name.
+    """
+
+
+class KubevirtBmcNotConfiguredError(OrchestratorError):
+    """This MCE's server-lifecycle-worker cannot reach a VM's BMC: it is not configured. Deterministic.
+
+    A VM is driven through its KV cluster's kubevirt-redfish, so the worker
+    needs that host's pattern (KUBEVIRT_BMC_HOST_TEMPLATE) and the Redfish
+    user (KUBEVIRT_BMC_USERNAME / KUBEVIRT_BMC_PASSWORD). All three are
+    optional, so a worker without them still serves every bare-metal
+    workflow; add-server-to-mce asks for them BEFORE it has a VM made, so
+    this fails the run with nothing created. Non-retryable: set them in the
+    chart, then run again. The message names each missing key.
+    """
+
+
+class CreateVmAlreadyRunningError(OrchestratorError):
+    """WORKFLOW-RAISED. add-server-to-mce's create-vm child is already running under its id.
+
+    The child's id is derived from the parent's (`create-vm-for-<parent id>`),
+    so one already running there belongs to an EARLIER run of the same id that
+    was terminated while its child went on. The message names the id: let it
+    finish (it is cancelled when its parent closes, and removes its own VM),
+    then run again. Nothing was made by this run.
+    """
+
+
+class CreateVmFailedError(OrchestratorError):
+    """WORKFLOW-RAISED. add-server-to-mce's create-vm child did not produce a VM.
+
+    The message carries the child's own failure type and message — no KV cluster
+    of the zone had room (NoKvClusterFitsError), the zone's lock was not had in
+    time, the root disk never bound — and its id; the child's history has the
+    table of clusters it judged. create-vm leaves no VM behind when it does not
+    complete, so there is nothing to undo, and nothing was written on the MCE.
+    """
+
+
+class VmNameClashError(OrchestratorError):
+    """WORKFLOW-RAISED. A BareMetalHost of the new VM's name is already on the MCE.
+
+    A VM's name is unique on its KV cluster by a check, and across a site's KV
+    clusters only by chance (8 random characters): this is that chance — or a
+    host left under the name by hand. The existing host is another machine's
+    and is left alone; the VM just made is deleted. Run again: the next VM
+    draws another name.
     """
 
 
@@ -1464,8 +1572,11 @@ class KvClusterApiError(OrchestratorError):
 class KvClusterAccessError(OrchestratorError):
     """A KV cluster's API server refused its vm-lifecycle worker's ServiceAccount (403).
 
-    Deterministic, non-retryable: the chart's ClusterRole is missing a verb,
-    which a retry does not grant.
+    Deterministic: the chart's ClusterRole is missing a verb, which a retry
+    does not grant — create-vm lists it as non-retryable. delete-vm and
+    remove-server-from-mce's check of a VM RETRY it (2026-11-30): their caller
+    has deleted, or is about to delete, the host whose labels are the only
+    record of where the VM lives, so they wait for the chart to be synced.
     """
 
 
@@ -1590,6 +1701,10 @@ class KvClusterWorkerAbsentError(OrchestratorError):
     cluster's worker is not running, cannot reach Temporal, or is deployed
     under another `kvCluster` than the day1 file name. Names the queue.
     Nothing was read and nothing was deleted; run again once it polls.
+
+    Only a run recorded before 2026-11-30 can raise it: since then the
+    inspection has no schedule-to-start limit and waits for the worker, for as
+    long as it takes (the operator: "wait forever").
     """
 
 
@@ -1615,6 +1730,42 @@ class VmDeletionTimeoutError(OrchestratorError):
     shut down, a pod still mounting a claim, a finalizer nobody removes. Names
     each object left with its finalizers and the pods using it. A re-run
     resumes: it inspects again and waits for the same objects.
+
+    Only a run recorded before `delete-vm-waits-forever` (2026-11-30) can
+    raise it: since then the run keeps waiting for those objects, round after
+    round, and says in its progress what holds them.
+    """
+
+
+class DeleteVmAlreadyRunningError(OrchestratorError):
+    """WORKFLOW-RAISED. remove-server-from-mce's delete-vm child is already running under its id.
+
+    The id is `delete-vm-<kv cluster>_<vm name>`: one already running there was
+    started by hand, or by an earlier removal that was stopped while its child
+    went on. The removal still finishes its MCE half and then fails with this,
+    naming the id; that run deletes the VM by itself.
+    """
+
+
+class DeleteVmFailedError(OrchestratorError):
+    """WORKFLOW-RAISED. remove-server-from-mce's delete-vm child failed for a reason no wait fixes.
+
+    Raised at the END of the removal, after its MCE half (the Agent, the PXE
+    map, the final check) is done: the host is out of the MCE, the VM is not
+    deleted. Carries the child's own failure type and message, the KV cluster,
+    the VM and its run-id label, so a person can start delete-vm again with
+    them. A storage leftover (VmVolumesLeftInStorageError) is NOT this: the VM
+    is deleted then, and the removal completes listing the volumes.
+    """
+
+
+class VmHostLabelsIncompleteError(OrchestratorError):
+    """WORKFLOW-RAISED. A BareMetalHost carries one of the two labels that say where its VM lives, not both.
+
+    add-server-to-mce writes `redbull.io/kv-cluster` and `redbull.io/created-by`
+    together on a VM's BareMetalHost. One without the other cannot be followed
+    to its VM, and removing the host would lose the only record of it, so the
+    removal stops with NOTHING changed and names the label that is missing.
     """
 
 
@@ -1858,3 +2009,151 @@ class NodeJoinTimeoutError(OrchestratorError):
     """The server did not become a Ready Node of the UPI cluster in time. The message
     names the Node's last state and the CSRs seen. Deterministic for the run — a
     person looks at the server's console."""
+
+
+# --- segment-lifecycle: allocate-pflex-segment -------------------------------
+# A cluster's PowerFlex storage networks: the Segments Manager's layer 2 arrays
+# (activities/segment_lifecycle/layer2_api.py) and two day2 sig repos, read and
+# written on the cluster-lifecycle limb (csi_folder.py, nncp_values.py).
+
+
+class Layer2ArrayNotFoundError(OrchestratorError):
+    """The Segments Manager has no storage array of the name csi.yaml points at
+    (`GET /api/layer2-segments?storage_name=` answered an empty list, or the
+    allocation answered 404 and the list then confirmed it). Deterministic —
+    non-retryable: the array is created there first
+    (`POST /api/layer2-segments`), or csi.yaml names the wrong one. A 404 from
+    a Segments Manager WITHOUT the layer 2 routes is not this: that one is the
+    retryable SegmentsManagerError."""
+
+
+class Layer2ArrayFullError(OrchestratorError):
+    """The storage array has no free cluster slot: the allocation answered 503
+    and the array then read back `free == 0`. Deterministic — non-retryable: a
+    slot frees only when a cluster is released from the array. A 503 with a
+    free slot still reported (the Segments Manager's database unreachable) is
+    the retryable SegmentsManagerError."""
+
+
+class Layer2ClusterOnAnotherArrayError(OrchestratorError):
+    """The cluster is already attached to ANOTHER array of the vendor: the
+    allocation answered 409 and the list of the cluster's arrays then named a
+    different one. The Segments Manager allows a cluster one array per vendor.
+    Deterministic — non-retryable: it is released there first
+    (release-pflex-segment), or csi.yaml names the wrong array. A 409 with no other array holding the
+    cluster (a concurrent allocation) is the retryable SegmentsManagerError."""
+
+
+class Layer2AllocationRejectedError(OrchestratorError):
+    """The Segments Manager refused the layer 2 allocation as invalid (400 or
+    422): a site it does not know, a cluster or storage name it does not
+    accept, or an array that is not of the site and vendor asked for.
+    Deterministic — non-retryable; its own message is carried, bounded."""
+
+
+class CsiFileNotFoundError(OrchestratorError):
+    """The branch the request named has no `csi/csi.yaml` in the cluster's
+    folder of the block sig — or what is there is not a regular file of the
+    clone (a symlink, a directory) or is larger than a deploy config can be.
+    Deterministic — non-retryable: the path or the branch of the request is
+    wrong, or the file is not pushed yet."""
+
+
+class CsiStorageNameError(OrchestratorError):
+    """csi.yaml does not say which storage array the cluster uses: it is not
+    one YAML mapping, it has no `extraValuesFile`, or that value's file name
+    is not `values-<storage-name>.yaml`. Deterministic — non-retryable. The
+    YAML parser's own text is never carried: the branch is caller-named."""
+
+
+class Day2PathInvalidError(OrchestratorError):
+    """A request reached the cluster-lifecycle limb with a site, env, kind,
+    MCE, cluster folder or branch that could not name one day2 folder or one
+    branch. The API edge refuses these with a 422, so this is a run started
+    around the router. Refused before any git call. Deterministic —
+    non-retryable."""
+
+
+class NncpClusterFolderMissingError(OrchestratorError):
+    """The cluster has no folder in the redbull sig: `…/mces/<mce>/<cluster>`
+    for a hosted cluster, the MCE's own `…/mces/<mce>` for an MCE. A folder is
+    a registration, and registering a cluster is not allocate-pflex-segment's.
+    Raised by `inspect_nncp_target` before anything is allocated, and again by
+    `publish_nncp_values` in the clone it would push from. Deterministic —
+    non-retryable."""
+
+
+class NncpValuesConflictError(OrchestratorError):
+    """`nncp-pf/values.yaml` already exists for the cluster and does not record
+    this allocation: another `cluster_seg`, other `id`/`ip` pairs, a key
+    written twice, or a file that is not one YAML mapping. Nothing was pushed.
+    Deterministic — non-retryable: a person decides which is right (the file
+    is never overwritten)."""
+
+
+class NncpValuesInvalidError(OrchestratorError):
+    """`publish_nncp_values` was handed values it does not write: a
+    `cluster_seg` or a segment `ip` that is not the first three octets of an
+    IPv4 /24, a segment `id` that is not a VLAN, or the same VLAN twice. The
+    workflow derives them from the Segments Manager's answers and refuses a
+    non-/24 itself, so this is a run started around it. Refused before any git
+    call. Deterministic — non-retryable."""
+
+
+class ClusterSegmentNotFoundError(OrchestratorError):
+    """WORKFLOW-RAISED. The Segments Manager holds no layer 3 segment of the
+    cluster's type (HC for a hosted cluster, MCE for an MCE) under the name
+    allocate-pflex-segment looks up: the day2 folder name without `ocp4-`.
+    Raised before anything is allocated or written."""
+
+
+class ClusterSegmentUnusableError(OrchestratorError):
+    """WORKFLOW-RAISED. The cluster's layer 3 segment cannot be written as
+    `cluster_seg`: it is not an IPv4 /24, or the Segments Manager holds it at
+    another site than the csi path's. Raised before anything is allocated."""
+
+
+class Layer2ArrayMismatchError(OrchestratorError):
+    """WORKFLOW-RAISED. The storage array csi.yaml points at is not a PowerFlex
+    array, is not at the csi path's site, or does not have the four networks a
+    PowerFlex array has. Raised before anything is allocated."""
+
+
+# --- segment-lifecycle: release-pflex-segment -------------------------------
+# allocate-pflex-segment's undo: the block branch must have deleted the csi
+# folder, the redbull sig loses nncp-pf (and a hosted cluster's nmstate), and
+# the cluster is detached from its PowerFlex array.
+
+
+class CsiFolderStillPresentError(OrchestratorError):
+    """The block sig branch the request named still has the cluster's `csi/`
+    folder — csi.yaml, any other file in it, or a symbolic link at its path.
+    release-pflex-segment releases a cluster only once its WHOLE csi folder is
+    deleted on that branch. Raised before anything is deleted or released.
+    Deterministic — non-retryable: delete the folder on the branch, push, run
+    again."""
+
+
+class Layer2ReleaseRejectedError(OrchestratorError):
+    """The Segments Manager refused the layer 2 release as invalid (400 or
+    422). Deterministic — non-retryable; its own message is carried, bounded."""
+
+
+class CsiStorageNameMismatchError(OrchestratorError):
+    """WORKFLOW-RAISED. csi.yaml on the block sig's default branch names one
+    storage array, and the Segments Manager has the cluster on another — or on
+    an array at another site than the csi path's. allocate-pflex-segment
+    attached the cluster to the array that file names, so the two must agree.
+    Raised before anything is deleted or released."""
+
+
+class Layer2AllocationAmbiguousError(OrchestratorError):
+    """WORKFLOW-RAISED. The Segments Manager lists the cluster on more than one
+    PowerFlex array, which it does not allow: a person decides which is right.
+    Raised before anything is deleted or released."""
+
+
+class Layer2ReleaseNotConfirmedError(OrchestratorError):
+    """WORKFLOW-RAISED. After the release, the Segments Manager still lists the
+    cluster on a PowerFlex array. The redbull sig's folders are already
+    deleted; a re-run releases again."""

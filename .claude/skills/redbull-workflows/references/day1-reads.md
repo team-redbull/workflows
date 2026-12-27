@@ -65,7 +65,9 @@ through `scratch.run_command`.
 A write keeps `fresh_main()` / `git_repo.fresh_clone(...)`, one per attempt, and its block
 reaches `commit_and_push` (AC008). A read that decides a later write in ANOTHER activity
 is fine on a snapshot: that write re-checks in its own fresh clone (the blob
-compare-and-set).
+compare-and-set). A read of a branch that is NOT `main` and is read once (provision-cluster's
+branch per cluster, on a re-run) takes `git_repo.read_once(...)`: a snapshot would keep a
+clone of every such branch for the pod's life.
 
 ## Tests
 

@@ -3,11 +3,13 @@
 # the DOMAIN: one activity-worker deployment (`segment-lifecycle-worker`) owns that
 # domain's dependency + credential set, and every workflow in the domain routes
 # its activities there. Each WORKFLOW gets its OWN workflow queue, so every
-# workflow in this domain (initialize, allocate, release) registers on its own
+# workflow in this domain (initialize, allocate, release, allocate-pflex, release-pflex) registers on its own
 # queue while reusing the same limb.
 INITIALIZE_SEGMENT_WORKFLOW_QUEUE = "initialize-segment-workflow"
 ALLOCATE_SEGMENT_WORKFLOW_QUEUE = "allocate-segment-workflow"
 RELEASE_SEGMENT_WORKFLOW_QUEUE = "release-segment-workflow"
+ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE = "allocate-pflex-segment-workflow"
+RELEASE_PFLEX_SEGMENT_WORKFLOW_QUEUE = "release-pflex-segment-workflow"
 SEGMENT_LIFECYCLE_ACTIVITY_QUEUE = "segment-lifecycle-activity"
 
 # -- Server-lifecycle domain --

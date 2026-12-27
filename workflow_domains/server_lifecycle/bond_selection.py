@@ -36,8 +36,9 @@ with workflow.unsafe.imports_passed_through():
 # No NIC count is asked of server-scan: /servers/available already requires the
 # network health category HEALTHY, i.e. at least two links observed up.
 #
-# `allow_link_down` (add-server-to-mce's hidden `allow_unhealthy`, CLAUDE.md §4)
-# relaxes ONLY the link state. The bond keeps its two members on two distinct
+# `allow_link_down` (a server server-scan allocated, or a run recorded with
+# add-server-to-mce's retired `allow_unhealthy`, CLAUDE.md §4) relaxes ONLY the
+# link state. The bond keeps its two members on two distinct
 # physical ports — a bond with one member DOWN, which the fabric's LAG carries
 # on the remaining link — and never becomes bmhgen's non-bonded layout above.
 BOND_MEMBER_COUNT = 2
@@ -76,7 +77,8 @@ def select_bond_members(
     mapped on the site's PXE VM. Port distinctness only ever rejects a LATER
     interface, so it can never displace the first.
 
-    `allow_link_down` — only ever set for a named install that asked for
+    `allow_link_down` — set for a server server-scan allocated (it vouched for
+    two link-up ports), and for a named install recorded with the retired
     `allow_unhealthy` — keeps every rule but link-UP: the interfaces are taken
     link-UP first and then by _WAIVED_LINK_ORDER, each group in server-scan's
     order (a stable sort). With two link-up NICs that is exactly the strict

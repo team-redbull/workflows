@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>release-pflex-segment — Redbull Workflows</title>
+<meta name="description" content="The release-pflex-segment workflow: once the block sig's branch deleted a cluster's csi folder, delete the cluster's nncp-pf (and nmstate) folders in the redbull sig and release it from its PowerFlex array in the Segments Manager.">
+<link rel="icon" href="/assets/favicon.svg?v=__DOC_VERSION__" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css?v=__DOC_VERSION__">
+</head>
+<body data-page="/segment-lifecycle/release-pflex-segment.html">
+
+<a class="skip-link" href="#main">Skip to content</a>
+
+<!-- Topbar: identical on every page. Brand + deployed version upper-left; the
+     "Workflows" menu is built from the catalogue in assets/nav.js. -->
+<header class="topbar">
+  <a class="brand" href="/">
+    <img class="brand-mark" src="/assets/redbull-logo.png?v=__DOC_VERSION__" alt="" aria-hidden="true"
+         width="480" height="179">
+    <span class="brand-name">Redbull Workflows</span>
+    <span class="brand-ver" title="deployed image tag of this documentation site">__DOC_VERSION__</span>
+  </a>
+  <nav class="topnav" aria-label="Site">
+    <a class="topnav-link" href="/">Orchestrator guide</a>
+    <div class="wfmenu">
+      <button class="wfmenu-btn" id="wfmenu-btn" type="button"
+              aria-expanded="false" aria-haspopup="true" aria-controls="wfmenu-panel">
+        Workflows <span class="caret" aria-hidden="true">&#9662;</span>
+      </button>
+      <div class="wfmenu-panel" id="wfmenu-panel" role="menu" aria-label="Workflows by domain" hidden></div>
+    </div>
+    <noscript>
+      <a class="topnav-link" href="/segment-lifecycle/release-pflex-segment.html">release-pflex-segment</a>
+    </noscript>
+  </nav>
+</header>
+
+<main id="main">
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="eyebrow">Temporal workflow · domain: segment-lifecycle</div>
+    <h1>release-pflex-segment<span class="dim"> — what actually happens</span></h1>
+    <p class="lede">
+      <a href="/segment-lifecycle/allocate-pflex-segment.html">allocate-pflex-segment</a>'s undo. The
+      <code>block</code> tenant deletes a cluster's whole <code>csi</code> folder on a feature branch of its day2 sig.
+      One request — that folder's <b>path</b> and the <b>branch</b> that deleted it, the same body allocate takes —
+      deletes the cluster's <code>nncp-pf/</code> folder (and a hosted cluster's <code>nmstate/</code>) in the
+      <code>redbull</code> sig and releases the cluster from its PowerFlex array in the Segments Manager.
+    </p>
+    <div class="facts">
+      <div class="fact"><span class="k">Trigger</span><span class="v">POST /workflows/segment-lifecycle/release-pflex-segment</span></div>
+      <div class="fact"><span class="k">Workflow id</span><span class="v">release-pflex-segment-&lt;cluster&gt;</span></div>
+      <div class="fact"><span class="k">Workflow queue</span><span class="v">release-pflex-segment-workflow</span></div>
+      <div class="fact"><span class="k">Activity queues</span><span class="v">cluster-lifecycle-activity (git) · segment-lifecycle-activity (Segments Manager)</span></div>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- ======================= THE FLOW ======================= -->
+  <section id="flow">
+    <div class="sec-head">
+      <div class="eyebrow">The run, step by step</div>
+      <h2>From “block deleted a csi folder” to “the cluster's storage networks are free”</h2>
+      <p class="lede">Five steps on allocate's two limbs. Each card carries the <code>phase</code> that
+      <code>GET /workflows/runs/{workflow_id}</code> shows. Everything that can refuse the run is checked
+      <b>before</b> anything is deleted or released, and git goes <b>before</b> the pool: the cluster's network
+      config leaves git before its /24s can be handed to another cluster.</p>
+    </div>
+
+    <div class="flow">
+
+      <div class="step gate">
+        <div class="marker">1</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>inspect_csi_removal</h3>
+            <span class="phase">phase <b>checking-csi-removal</b></span>
+          </div>
+          <p>On the request's branch of the <code>block</code> sig, <b>nothing</b> may be left of
+          <code>&lt;cluster folder&gt;/csi/</code>: csi.yaml deleted alone, with another file still in the folder, is
+          refused like the whole folder kept — <code>CsiFolderStillPresentError</code>, naming what is left.</p>
+          <p>Then csi.yaml on the sig's <b>default branch</b>, where it stays until the merge request is merged, is
+          read for the array allocate attached the cluster to (<code>extraValuesFile:
+          values-&lt;storage-name&gt;.yaml</code>). No csi.yaml there — a re-run after the merge — is a normal answer;
+          one that names no array is <code>CsiStorageNameError</code>, never a skipped check.</p>
+          <div class="calls">
+            <div class="call nxt"><span class="verb">GIT</span><span class="path">clone the branch <em>· the block sig · read only · a new clone every attempt</em></span></div>
+            <div class="call nxt"><span class="verb">GIT</span><span class="path">ls-remote the default branch → the cached snapshot of that commit <em>· read only</em></span></div>
+          </div>
+          <p class="note">A symbolic link at the csi folder counts as "still there" and is never followed. The branch
+          is the caller's, so a missing one is permanent here (<code>ValuesBranchNotFoundError</code>).</p>
+        </div>
+      </div>
+
+      <div class="step gate">
+        <div class="marker">2</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>find_layer2_allocation</h3>
+            <span class="phase">phase <b>locating-allocation</b></span>
+          </div>
+          <p>Which PowerFlex array the Segments Manager has the cluster on, and its /24s there — <b>the only thing
+          released</b>. It must be the array csi.yaml on the default branch names (when there is one), and at the
+          csi path's site: otherwise <code>CsiStorageNameMismatchError</code>, naming both, and nothing is deleted or
+          released. Two arrays is <code>Layer2AllocationAmbiguousError</code>.</p>
+          <p>None: nothing to release — already released, or never attached. The run still removes the folders, and
+          says so in <code>warnings</code>.</p>
+          <div class="calls">
+            <div class="call sm"><span class="verb">GET</span><span class="path">/api/layer2-segments?cluster_name=ocp4-…&amp;vendor=PowerFlex <em>· public GET</em></span></div>
+          </div>
+          <p class="note"><b>Only <code>ocp4-&lt;cluster&gt;</code> is looked up</b>, as allocate attaches it. An
+          attachment made under the bare name (allocate before 2026-12-07) is not found, and is released by hand.</p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="marker">3</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>remove_nncp_folders</h3>
+            <span class="phase">phase <b>removing-nncp-folders</b></span>
+          </div>
+          <p>On the <code>redbull</code> sig's default branch, in one commit pushed directly:
+          <code>&lt;cluster folder&gt;/nncp-pf/</code> and, for a <b>hosted cluster</b>,
+          <code>&lt;cluster folder&gt;/nmstate/</code> are deleted <b>whole, whatever they hold</b> — every file is
+          listed in the result. An MCE's nmstate comes from the sig's <code>defaults/mces/</code> and is never touched,
+          and nothing else of the cluster's folder is.</p>
+          <div class="calls">
+            <div class="call nxt"><span class="verb">GIT</span><span class="path">clone the default branch → delete → commit → push <em>· the redbull sig · a rejected push is redone from a new clone</em></span></div>
+          </div>
+          <p class="note">A folder already gone — the cluster's own folder included — is success; with none there,
+          nothing is pushed. A symbolic link on either path is <code>NncpValuesConflictError</code>, nothing deleted.
+          If the cluster's folder held nothing else, git drops it too, and the result warns: allocate refuses the
+          cluster until it is registered there again.</p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="marker">4</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>release_layer2_segments</h3>
+            <span class="phase">phase <b>releasing-layer2-segments</b></span>
+          </div>
+          <p>Only when step 2 found the cluster attached: detaches it from the array, and its /24s are free for the
+          next cluster at once.</p>
+          <div class="calls">
+            <div class="call sm"><span class="verb">POST</span><span class="path">/api/layer2-segments/release <em>· Bearer · { storage_name, cluster_name: ocp4-&lt;cluster&gt; }</em></span></div>
+          </div>
+          <p class="note">Idempotent there: a cluster that is not attached is a 200 as well, so the answer's text is
+          never read — whether it released anything comes from steps 2 and 5. A 404 is told apart by a second read:
+          the array gone (permanent; a re-run completes) or not (retried).</p>
+        </div>
+      </div>
+
+      <div class="step gate">
+        <div class="marker">5</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>find_layer2_allocation</h3>
+            <span class="phase">phase <b>verifying-release</b></span>
+          </div>
+          <p>Reads back: the cluster must be on no PowerFlex array. Still listed is
+          <code>Layer2ReleaseNotConfirmedError</code>; the folders are already deleted, and a re-run releases again.</p>
+        </div>
+      </div>
+
+      <div class="step done">
+        <div class="marker">✓</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>Done</h3>
+            <span class="phase">phase <b>completed</b></span>
+          </div>
+          <p>The result says whether the cluster was released and from which array, the /24s freed, which files the
+          push removed, whether this run changed anything, and any warning.</p>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ======================= API ======================= -->
+  <section id="api">
+    <div class="sec-head">
+      <div class="eyebrow">HTTP surface</div>
+      <h2>How you start it and how you watch it</h2>
+      <p class="lede">Served by <code>workflows-orchestrator-api</code> (Swagger at <code>/docs</code>). Starting is
+      async: a 202 says a run began, not that it worked. The caller is normally block's own pipeline
+      (<a href="#block-ci">below</a>), which polls the run and reads its result.</p>
+    </div>
+
+    <div class="api">
+
+      <div class="endpoint">
+        <div class="endpoint-head">
+          <span class="method">POST</span>
+          <span class="path">/workflows/segment-lifecycle/release-pflex-segment</span>
+          <span class="ret">202 · 409 if already running · 423 while allocate runs · 422</span>
+        </div>
+        <div class="endpoint-body">
+          <p>allocate-pflex-segment's body, and nothing else: the cluster's csi folder (or its csi.yaml) and the
+          branch of the block sig that deleted it.</p>
+          <pre><span class="c">// request</span>
+{
+  "csi_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml",
+  "branch":   "remove-csi-prod-herzi-site1"
+}
+
+<span class="c">// 202 response</span>
+{ "workflow_id": "release-pflex-segment-prod-herzi-site1", "run_id": "…" }</pre>
+          <p class="note">A <b>422</b> for the same paths and branches allocate refuses (a UPI cluster's folder
+          included). A <b>409</b>: a release of that cluster is going. A <b>423</b>: the cluster's
+          <code>allocate-pflex-segment-&lt;cluster&gt;</code> is running — and allocate's route answers 423 while a
+          release runs. Not a 409 on purpose: block's pipeline takes a 409 from allocate's route as its own run
+          going, and would report an old run's outcome; a 423 is a refused start there.</p>
+        </div>
+      </div>
+
+      <div class="endpoint">
+        <div class="endpoint-head">
+          <span class="method">GET</span>
+          <span class="path">/workflows/runs/{workflow_id}</span>
+          <span class="ret">200 · 404 if unknown id</span>
+        </div>
+        <div class="endpoint-body">
+          <pre><span class="c">// RUNNING</span>
+{ "workflow_id": "release-pflex-segment-prod-herzi-site1",
+  "workflow_type": "ReleasePflexSegmentWorkflow", "status": "RUNNING",
+  "progress": { "phase": "removing-nncp-folders", "cluster": "prod-herzi-site1",
+                "storage_name": "pflex-site1-a" } }
+
+<span class="c">// COMPLETED</span>
+{ …, "status": "COMPLETED",
+  "result": {
+    "cluster": "prod-herzi-site1", "kind": "hosted", "site": "site1", "env": "prod",
+    "mce": "ocp4-prod-mce-site1-a", "vendor": "PowerFlex",
+    "released": true, "storage_name": "pflex-site1-a",
+    "segments": [ { "vlan_id": 347, "segment": "10.1.2.0/24" }, … ],
+    "csi_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi",
+    "csi_branch": "remove-csi-prod-herzi-site1", "csi_revision": "…", "csi_storage_name": "pflex-site1-a",
+    "values_branch": "main", "changed": true, "commit_sha": "…",
+    "removed_paths": [ "…/ocp4-prod-herzi-site1/nmstate/values.yaml", "…/ocp4-prod-herzi-site1/nncp-pf/values.yaml" ],
+    "warnings": [] } }</pre>
+          <p class="note"><code>released: false</code> (with a warning): the cluster was on no array.
+          <code>changed: false</code>: nothing was left in the redbull sig. Both false is a run with nothing left to
+          do — green, so a repeated pipeline stays green. A pipeline that polls needs its own deadline: an outage is
+          out-waited.</p>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ======================= FAILURE ======================= -->
+  <section id="failure">
+    <div class="sec-head">
+      <div class="eyebrow">When things go wrong</div>
+      <h2>Outages are out-waited. Real errors stop the run.</h2>
+      <p class="lede">Retries are unbounded (1 s → doubling → capped at 1 min). Retrying stops <em>only</em> for
+      errors classified as permanent — each fails the run after one attempt, under its own type.</p>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel alarm">
+        <h3>Before anything changes — nothing was deleted or released</h3>
+        <ul>
+          <li><code>ValuesBranchNotFoundError</code> — the block sig has no such branch (the caller named it)</li>
+          <li><code>CsiFolderStillPresentError</code> — something of the cluster's csi folder is still on the branch; the message lists it</li>
+          <li><code>CsiStorageNameError</code> — csi.yaml on the block sig's default branch names no array</li>
+          <li><code>CsiStorageNameMismatchError</code> — csi.yaml names another array than the one the cluster is on, or the array is at another site</li>
+          <li><code>Layer2AllocationAmbiguousError</code> — the cluster is on two PowerFlex arrays</li>
+          <li><code>NncpValuesConflictError</code> — a symbolic link where the redbull folders are</li>
+          <li><code>SegmentsManagerAuthError</code> at the first read — the worker's token</li>
+          <li><code>Day2PathInvalidError</code> — a run started outside the API with parts no path has</li>
+        </ul>
+      </div>
+      <div class="panel alarm">
+        <h3>After the folders are deleted</h3>
+        <ul>
+          <li><code>Layer2ReleaseRejectedError</code> — the Segments Manager refused the release (400/422)</li>
+          <li><code>Layer2ArrayNotFoundError</code> — the array was deleted after the cluster was read on it; a re-run completes</li>
+          <li><code>SegmentsManagerAuthError</code> — the worker's token</li>
+          <li><code>Layer2ReleaseNotConfirmedError</code> — still listed after the release; a re-run releases again</li>
+        </ul>
+      </div>
+    </div>
+    <div class="grid-2" style="margin-top:16px">
+      <div class="panel">
+        <h3>Retried, for as long as it lasts</h3>
+        <p style="font-size:var(--fs-14);color:var(--ink-2)"><code>SegmentsManagerError</code> — the Segments
+        Manager down or a 5xx. <code>ValuesRepoGitError</code> — GitLab unreachable, a refused token, a rejected
+        push. The <code>redbull</code> sig's default branch missing. A lagging worker ("activity not registered").</p>
+      </div>
+      <div class="panel">
+        <h3>Nothing to undo</h3>
+        <p style="font-size:var(--fs-14);color:var(--ink-2)">Every step is idempotent, so a re-run converges: the
+        folders are found gone, and the release reads the cluster on no array.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= REFERENCE ======================= -->
+  <section id="reference">
+    <div class="sec-head">
+      <div class="eyebrow">Reference</div>
+      <h2>Phases, and what it does not do</h2>
+    </div>
+
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>phase</th><th>Meaning</th><th>Normal duration</th></tr></thead>
+        <tbody>
+          <tr><td class="k">pending</td><td class="muted">Run accepted</td><td class="muted">instant</td></tr>
+          <tr><td class="k">checking-csi-removal</td><td class="muted">Cloning the block sig's branch; reading its default branch</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">locating-allocation</td><td class="muted">Reading which array the cluster is on</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">removing-nncp-folders</td><td class="muted">Deleting and pushing in the redbull sig</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">releasing-layer2-segments</td><td class="muted">Detaching the cluster from its array</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">verifying-release</td><td class="muted">Reading the release back</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">completed</td><td class="muted">Done; <code>result</code> is available</td><td class="muted">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid-2" style="margin-top:24px">
+      <div class="panel warn">
+        <h3>The nodes keep their NNCPs</h3>
+        <p>Deleting a chart folder in day2 removes its Argo&nbsp;CD Application but leaves what it deployed on the
+        cluster, and the Segments Manager hands the freed /24s to the next cluster at once. The run cannot see the
+        nodes: remove the cluster's NNCPs there before another cluster gets its networks.</p>
+      </div>
+      <div class="panel warn">
+        <h3>A merge request closed instead of merged</h3>
+        <p>The release runs before the merge. If the merge request is then closed, csi stays on block's
+        <code>main</code> with the networks deleted and freed, and nothing allocates them again (the file is never
+        "added" again): call allocate-pflex-segment's route by hand.</p>
+      </div>
+    </div>
+    <p class="note" style="margin-top:10px">The csi check proves only that the <b>branch</b> holds no csi folder:
+    a branch cut before the folder was ever added passes it too. Block's pipeline starts a release only for a
+    csi folder its merge request deletes; a call by hand must name the right branch.</p>
+    <p class="note" style="margin-top:10px">No new setting: the same workers, URLs and tokens as allocate-pflex-segment.
+    The day2 token must be able to read <code>block</code> and push <code>redbull</code>'s default branch.</p>
+  </section>
+
+  <!-- ======================= BLOCK'S CI ======================= -->
+  <section id="block-ci">
+    <div class="sec-head">
+      <div class="eyebrow">Who starts it</div>
+      <h2>Block's merge requests start it for every csi.yaml they delete</h2>
+      <p class="lede">Block's tenant CI (<code>.gitlab-ci-tenant.yml</code>, run as a child of every merge request's
+      pipeline) has two jobs, in two stages: <code>release-pflex-segment</code> first, then
+      <a href="/segment-lifecycle/allocate-pflex-segment.html#block-ci">allocate-pflex-segment</a>. Release first, so
+      a cluster's /24s are free before another cluster of the same merge request takes from that array; a failed
+      release job leaves the allocate job unrun. Both are kept, and tested, in this repo
+      (<code>deploy/block-sig-ci/</code>) and copied into the block repo as they are.</p>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel ok">
+        <h3>What the release job does</h3>
+        <p>It lists the <code>csi.yaml</code> files the merge request's branch <b>deletes</b> compared with its target,
+        <code>main</code>. A merge request that deletes none ends green in seconds. Then, for each file:</p>
+        <ul>
+          <li><b>Refuse a moved folder.</b> A cluster the same merge request also adds a csi.yaml for (moved to
+          another MCE's folder, say) is refused: a release and an allocation of one cluster in one merge request
+          would undo each other on every push. Move it in two merge requests.</li>
+          <li><b>Check first.</b> If the Segments Manager shows <code>ocp4-&lt;cluster&gt;</code> on no array and
+          the cluster's last release completed, nothing is started (<code>SKIPPED</code>).</li>
+          <li><b>Start, then wait.</b> Every remaining file is started at once, with <code>branch</code> = the merge
+          request's source branch, and all are waited for together, up to 30 minutes. A 409 is waited for; a 423
+          (the cluster's allocation is running) is a refused start. The job fails if any run fails, is refused, or is
+          still running at the deadline.</li>
+        </ul>
+      </div>
+      <div class="panel warn">
+        <h3>Delete the whole folder, and merge</h3>
+        <p>The workflow refuses while anything of the csi folder is left on the branch, so delete the folder, not
+        only <code>csi.yaml</code>. The release runs before the merge: a merge request closed instead of merged
+        leaves <code>csi.yaml</code> on <code>main</code> with the networks released, and nothing allocates them
+        again — start allocate-pflex-segment by hand then. Once a deletion is merged it is never "deleted" again,
+        so do not merge a merge request whose pipeline is red.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>deploy/block-sig-ci/scripts/release_pflex_segment.py</span>
+    <span>workflow_domains/segment_lifecycle/release_pflex_segment.py</span>
+    <span>activities/segment_lifecycle/layer2_api.py</span>
+    <span>activities/cluster_lifecycle/csi_folder.py</span>
+    <span>activities/cluster_lifecycle/nncp_values.py</span>
+    <span>shared/day2_paths.py</span>
+  </footer>
+
+</div>
+</main>
+
+<script src="/assets/nav.js?v=__DOC_VERSION__" defer></script>
+</body>
+</html>

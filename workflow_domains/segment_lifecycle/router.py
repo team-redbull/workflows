@@ -16,8 +16,8 @@ PATHS ARE `/workflows/<domain>/<workflow>`. The DOMAIN prefix lives in exactly
 one place (this router, mounted by workflow_domains/api.py) and every workflow in the
 domain adds its own path under it — a domain holds many workflows, so it can
 never be the endpoint of one of them. Each workflow (initialize, allocate,
-release) is one route here, and the next one is another route, not a
-redesign.
+release, allocate-pflex, release-pflex) is one route here, and the next one is another
+route, not a redesign.
 """
 
 from __future__ import annotations
@@ -27,35 +27,51 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from temporalio.client import Client
+from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.service import RPCError, RPCStatusCode
 
 from shared.cluster_names import name_token
 from shared.consts import (
+    ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
     ALLOCATE_SEGMENT_WORKFLOW_QUEUE,
     INITIALIZE_SEGMENT_WORKFLOW_QUEUE,
+    RELEASE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
     RELEASE_SEGMENT_WORKFLOW_QUEUE,
 )
+from shared.day2_paths import EXAMPLE_BRANCH, EXAMPLE_CSI_PATH, branch_problem, parse_csi_path
 from shared.models.segment_lifecycle import (
+    AllocatePflexSegmentInput,
+    AllocatePflexSegmentRunArgs,
     AllocateSegmentInput,
     AllocateSegmentRunArgs,
     InitializeSegmentInput,
     InitializeSegmentRunArgs,
+    ReleasePflexSegmentInput,
+    ReleasePflexSegmentRunArgs,
     ReleaseSegmentInput,
     ReleaseSegmentRunArgs,
 )
 from shared.workflow_ids import (
+    allocate_pflex_segment_workflow_id,
     allocate_segment_workflow_id,
     initialize_segment_workflow_id,
+    release_pflex_segment_workflow_id,
     release_segment_workflow_id,
 )
 from workflow_domains.routers.deps import get_temporal_client
 from workflow_domains.routers.models import StartWorkflowResponse
+from workflow_domains.segment_lifecycle.allocate_pflex_segment import (
+    AllocatePflexSegmentWorkflow,
+)
 from workflow_domains.segment_lifecycle.allocate_segment import (
     AllocateSegmentWorkflow,
 )
 from workflow_domains.segment_lifecycle.initialize_segment import (
     InitializeSegmentWorkflow,
+)
+from workflow_domains.segment_lifecycle.release_pflex_segment import (
+    ReleasePflexSegmentWorkflow,
 )
 from workflow_domains.segment_lifecycle.release_segment import (
     ReleaseSegmentWorkflow,
@@ -67,6 +83,8 @@ router = APIRouter(prefix="/workflows/segment-lifecycle", tags=["segment-lifecyc
 _INITIALIZE_SEGMENT_PATH = "/initialize-segment"
 _ALLOCATE_SEGMENT_PATH = "/allocate-segment"
 _RELEASE_SEGMENT_PATH = "/release-segment"
+_ALLOCATE_PFLEX_SEGMENT_PATH = "/allocate-pflex-segment"
+_RELEASE_PFLEX_SEGMENT_PATH = "/release-pflex-segment"
 
 
 # API-layer request/response models — these never cross the workflow boundary.
@@ -147,6 +165,86 @@ class ReleaseSegmentRequest(ReleaseSegmentInput):
     """
 
     model_config = ConfigDict(extra="forbid")
+
+
+class _PflexRequest(BaseModel):
+    """The body allocate- and release-pflex-segment share: a cluster's csi folder in the block
+    sig, and the branch of the block sig that added it (allocate) or deleted it (release).
+
+    Not an *Input subclass: a caller sends a PATH, and the run carries that
+    path's typed parts. It is parsed here, once (shared/day2_paths.py), so a
+    run never parses a path on replay and a path that names no hosted cluster
+    or MCE is a 422 now instead of a failed run.
+
+    Nothing else can be sent. Which sig is read and which is written, the
+    operator folders and the vendor are constants: this API has no auth and
+    the run ends in a push, so a caller chooses a cluster, never a repo.
+    `extra="forbid"` refuses a misspelt or hopeful field (`storage_name`,
+    `sig`) instead of silently ignoring it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    csi_path: str = Field(
+        min_length=1,
+        description=(
+            "The csi folder (or its csi.yaml) from the root of the block sig: "
+            "sites/<site>/<env>/mces/<mce>/<cluster>/csi for a hosted cluster, "
+            "sites/<site>/<env>/mces/<mce>/in-cluster/csi for the MCE itself."
+        ),
+        examples=[EXAMPLE_CSI_PATH],
+    )
+    branch: str = Field(
+        min_length=1,
+        description="The branch of the block sig the csi folder was pushed to.",
+        examples=[EXAMPLE_BRANCH],
+    )
+
+    @field_validator("csi_path")
+    @classmethod
+    def _csi_path_names_a_cluster_folder(cls, value: str) -> str:
+        parse_csi_path(value)  # Day2PathError is a ValueError: a 422 saying which shape is served
+        return value
+
+    @field_validator("branch")
+    @classmethod
+    def _branch_is_a_plain_branch_name(cls, value: str) -> str:
+        problem = branch_problem(value)
+        if problem is not None:
+            raise ValueError(problem)
+        return value
+
+    def _parts(self) -> dict[str, str | None]:
+        """The path's parts and the branch, as both runs' inputs take them."""
+        location = parse_csi_path(self.csi_path)
+        return {
+            "site": location.site, "env": location.env, "kind": location.kind, "mce": location.mce,
+            "cluster_folder": location.cluster_folder, "cluster": location.cluster, "branch": self.branch,
+        }
+
+
+class AllocatePflexSegmentRequest(_PflexRequest):
+    """The allocate-pflex-segment request body: the csi folder block added, and
+    the branch of the block sig it is on."""
+
+    def run_input(self) -> AllocatePflexSegmentInput:
+        """The run's input: the path's parts, and the branch."""
+        return AllocatePflexSegmentInput(**self._parts())
+
+
+class ReleasePflexSegmentRequest(_PflexRequest):
+    """The release-pflex-segment request body: the csi folder block deleted, and
+    the branch of the block sig that deleted it — the same body as allocate's."""
+
+    branch: str = Field(
+        min_length=1,
+        description="The branch of the block sig that deleted the cluster's whole csi folder.",
+        examples=["remove-csi-prod-herzi-site1"],
+    )
+
+    def run_input(self) -> ReleasePflexSegmentInput:
+        """The run's input: the path's parts, and the branch."""
+        return ReleasePflexSegmentInput(**self._parts())
 
 
 class BulkInitializeSegmentInput(BaseModel):
@@ -390,6 +488,142 @@ async def start_release_segment(
                 "Segment-lifecycle workflow already running: "
                 f"{_release_segment_workflow_id(release_input)}"
             ),
+        )
+    return StartWorkflowResponse(
+        workflow_id=handle.id, run_id=handle.result_run_id or ""
+    )
+
+
+@router.post(
+    _ALLOCATE_PFLEX_SEGMENT_PATH,
+    response_model=StartWorkflowResponse,
+    status_code=202,
+)
+async def start_allocate_pflex_segment(
+    pflex_request: AllocatePflexSegmentRequest,
+    client: Client = Depends(get_temporal_client),
+) -> StartWorkflowResponse:
+    """Allocate a cluster's PowerFlex storage networks and write its nncp-pf
+    values — returns immediately (202).
+
+    The body names the csi folder the block sig added for the cluster
+    (`csi_path`, a hosted cluster's or an MCE's `in-cluster` one) and the
+    `branch` of the block sig it is on. The run reads the storage array's name
+    from that folder's csi.yaml (`extraValuesFile: values-<storage-name>.yaml`),
+    attaches the cluster to the array in the Segments Manager, and writes
+    `nncp-pf/values.yaml` beside the csi folder's place in the redbull sig, on
+    its default branch: the cluster's layer 3 segment as `cluster_seg` and one
+    `id`/`ip` pair per storage network.
+
+    Poll GET /workflows/runs/{workflow_id} for progress and the result. A
+    cluster with no folder in the redbull sig, no layer 3 segment, an unknown
+    or full array, or an existing values.yaml recording something else is a
+    FAILED run there, not a 4xx here: this route refuses only a path that is
+    not a hosted cluster's or an MCE's csi folder (a UPI cluster's included)
+    and a branch that is not a plain branch name. A second request for the
+    cluster while its run is going is a 409; one after it completed converges
+    (`changed: false`, nothing pushed). While release-pflex-segment runs for
+    the cluster, it is a 423 naming that run.
+
+    This API has no auth of its own (CLAUDE.md §9), and this route ends in a
+    Segments Manager allocation and a push to the redbull sig's default branch.
+    """
+    run_input = pflex_request.run_input()
+    workflow_id = allocate_pflex_segment_workflow_id(run_input.cluster)
+    await _refuse_while_running(
+        client, release_pflex_segment_workflow_id(run_input.cluster),
+        "it is taking the cluster's storage networks away. Run allocate-pflex-segment once it has finished",
+    )
+    try:
+        handle = await client.start_workflow(
+            AllocatePflexSegmentWorkflow.run,
+            AllocatePflexSegmentRunArgs(input=run_input),
+            id=workflow_id,
+            task_queue=ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
+        )
+    except WorkflowAlreadyStartedError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Segment-lifecycle workflow already running: {workflow_id}",
+        )
+    return StartWorkflowResponse(
+        workflow_id=handle.id, run_id=handle.result_run_id or ""
+    )
+
+
+async def _running(client: Client, workflow_id: str) -> bool:
+    """Whether the run of that id is RUNNING (none ever started: no)."""
+    try:
+        description = await client.get_workflow_handle(workflow_id).describe()
+    except RPCError as exc:
+        if exc.status == RPCStatusCode.NOT_FOUND:
+            return False
+        raise
+    return description.status == WorkflowExecutionStatus.RUNNING
+
+
+async def _refuse_while_running(client: Client, sibling_id: str, why: str) -> None:
+    """423 while the cluster's SIBLING run (allocate's for a release, release's for an
+    allocation) is RUNNING: the two would race on one cluster's folders and array.
+
+    423, not 409, on purpose: block's pipeline takes any 409 from the allocate
+    route as "my run is already going" and adopts its id, so a 409 for a
+    RUNNING release would make it report an old allocate run's outcome. A 423
+    is a refused start there — the job fails, and a push after the run ends
+    starts it again. A small window between this check and the start remains."""
+    if await _running(client, sibling_id):
+        raise HTTPException(status_code=423, detail=f"{sibling_id} is running: {why}")
+
+
+@router.post(
+    _RELEASE_PFLEX_SEGMENT_PATH,
+    response_model=StartWorkflowResponse,
+    status_code=202,
+)
+async def start_release_pflex_segment(
+    pflex_request: ReleasePflexSegmentRequest,
+    client: Client = Depends(get_temporal_client),
+) -> StartWorkflowResponse:
+    """Take a cluster's PowerFlex storage networks away: delete its nncp-pf
+    (and a hosted cluster's nmstate) folder in the redbull sig, and release
+    it from its array — returns immediately (202).
+
+    The body is allocate-pflex-segment's: the cluster's csi folder in the
+    block sig (`csi_path`) and the `branch` of the block sig that DELETED the
+    whole folder. The run refuses while anything of the folder is left on that
+    branch. The array released is the one the Segments Manager has the
+    cluster on, which must be the one csi.yaml on the block sig's default
+    branch names while it is still there.
+
+    Poll GET /workflows/runs/{workflow_id} for progress and the result. The
+    csi folder still on the branch, csi.yaml naming another array, or a
+    symbolic link in the redbull sig is a FAILED run there, not a 4xx here:
+    this route refuses only a path that is not a hosted cluster's or an MCE's
+    csi folder (a UPI cluster's included) and a branch that is not a plain
+    branch name (422). A second request while the cluster's release runs is a
+    409; while its allocate-pflex-segment runs, a 423. A run with nothing left
+    to do completes (`released: false`, `changed: false`).
+
+    This API has no auth of its own (CLAUDE.md §9), and this route ends in a
+    push to the redbull sig's default branch and a Segments Manager release.
+    """
+    run_input = pflex_request.run_input()
+    workflow_id = release_pflex_segment_workflow_id(run_input.cluster)
+    await _refuse_while_running(
+        client, allocate_pflex_segment_workflow_id(run_input.cluster),
+        "it is giving the cluster its storage networks. Run release-pflex-segment once it has finished",
+    )
+    try:
+        handle = await client.start_workflow(
+            ReleasePflexSegmentWorkflow.run,
+            ReleasePflexSegmentRunArgs(input=run_input),
+            id=workflow_id,
+            task_queue=RELEASE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
+        )
+    except WorkflowAlreadyStartedError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Segment-lifecycle workflow already running: {workflow_id}",
         )
     return StartWorkflowResponse(
         workflow_id=handle.id, run_id=handle.result_run_id or ""

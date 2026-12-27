@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>allocate-pflex-segment — Redbull Workflows</title>
+<meta name="description" content="The allocate-pflex-segment workflow: allocate a cluster's PowerFlex storage networks in the Segments Manager from the csi folder the block sig added, and write the cluster's nncp-pf values in the redbull sig.">
+<link rel="icon" href="/assets/favicon.svg?v=__DOC_VERSION__" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css?v=__DOC_VERSION__">
+</head>
+<body data-page="/segment-lifecycle/allocate-pflex-segment.html">
+
+<a class="skip-link" href="#main">Skip to content</a>
+
+<!-- Topbar: identical on every page. Brand + deployed version upper-left; the
+     "Workflows" menu is built from the catalogue in assets/nav.js. -->
+<header class="topbar">
+  <a class="brand" href="/">
+    <img class="brand-mark" src="/assets/redbull-logo.png?v=__DOC_VERSION__" alt="" aria-hidden="true"
+         width="480" height="179">
+    <span class="brand-name">Redbull Workflows</span>
+    <span class="brand-ver" title="deployed image tag of this documentation site">__DOC_VERSION__</span>
+  </a>
+  <nav class="topnav" aria-label="Site">
+    <a class="topnav-link" href="/">Orchestrator guide</a>
+    <div class="wfmenu">
+      <button class="wfmenu-btn" id="wfmenu-btn" type="button"
+              aria-expanded="false" aria-haspopup="true" aria-controls="wfmenu-panel">
+        Workflows <span class="caret" aria-hidden="true">&#9662;</span>
+      </button>
+      <div class="wfmenu-panel" id="wfmenu-panel" role="menu" aria-label="Workflows by domain" hidden></div>
+    </div>
+    <noscript>
+      <a class="topnav-link" href="/segment-lifecycle/allocate-pflex-segment.html">allocate-pflex-segment</a>
+    </noscript>
+  </nav>
+</header>
+
+<main id="main">
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="eyebrow">Temporal workflow · domain: segment-lifecycle</div>
+    <h1>allocate-pflex-segment<span class="dim"> — what actually happens</span></h1>
+    <p class="lede">
+      The <code>block</code> tenant adds a <code>csi</code> folder for a cluster in its day2 sig. One request —
+      that folder's <b>path</b> and the <b>branch</b> it is on — attaches the cluster to the PowerFlex storage array
+      the folder names, in the Segments Manager, and writes the cluster's four storage networks into
+      <code>nncp-pf/values.yaml</code> for the same cluster in the <code>redbull</code> sig — for a hosted cluster
+      with an empty <code>nmstate/values.yaml</code> beside it. A hosted cluster or an MCE itself; nothing else.
+    </p>
+    <div class="facts">
+      <div class="fact"><span class="k">Trigger</span><span class="v">POST /workflows/segment-lifecycle/allocate-pflex-segment</span></div>
+      <div class="fact"><span class="k">Workflow id</span><span class="v">allocate-pflex-segment-&lt;cluster&gt;</span></div>
+      <div class="fact"><span class="k">Workflow queue</span><span class="v">allocate-pflex-segment-workflow</span></div>
+      <div class="fact"><span class="k">Activity queues</span><span class="v">cluster-lifecycle-activity (git) · segment-lifecycle-activity (Segments Manager)</span></div>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- ======================= THE FLOW ======================= -->
+  <section id="flow">
+    <div class="sec-head">
+      <div class="eyebrow">The run, step by step</div>
+      <h2>From “block added a csi folder” to “nncp-pf has its values”</h2>
+      <p class="lede">Seven steps on two limbs: the git steps run on the cluster-lifecycle worker, which holds the
+      day2 token, and the Segments Manager steps on the segment-lifecycle worker, which holds that token. Each card
+      carries the <code>phase</code> that <code>GET /workflows/runs/{workflow_id}</code> shows. Everything that can
+      refuse the run without an allocation is checked <b>before</b> the allocation.</p>
+    </div>
+
+    <div class="flow">
+
+      <div class="step">
+        <div class="marker">1</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>read_csi_folder</h3>
+            <span class="phase">phase <b>reading-csi-folder</b></span>
+          </div>
+          <p>Reads <code>&lt;cluster folder&gt;/csi/csi.yaml</code> on the request's branch of the <code>block</code>
+          sig, and takes the storage array's name from its <code>extraValuesFile</code>: the file's name must be
+          <code>values-&lt;storage-name&gt;.yaml</code> (folders before it are allowed). The branch is the caller's,
+          because pushing to block's default branch is forbidden: its pipeline runs on a feature branch.</p>
+          <div class="calls">
+            <div class="call nxt"><span class="verb">GIT</span><span class="path">ls-remote refs/heads/&lt;branch&gt; → clone that branch <em>· the block sig · read only · a new clone every attempt</em></span></div>
+          </div>
+          <p class="note">The branch name comes from a request on an API with no auth, so the file must be a regular
+          file inside the clone (a symlink is refused), at most 256 KiB, and nothing the YAML parser says about it
+          enters an error.</p>
+        </div>
+      </div>
+
+      <div class="step gate">
+        <div class="marker">2</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>inspect_nncp_target</h3>
+            <span class="phase">phase <b>checking-nncp-target</b></span>
+          </div>
+          <p>Reads the <code>redbull</code> sig's default branch: the folder that <b>registers</b> the cluster there
+          must exist — <code>…/mces/&lt;mce&gt;/&lt;cluster&gt;</code> for a hosted cluster, the MCE's own folder
+          <code>…/mces/&lt;mce&gt;</code> for an MCE. Missing is <code>NncpClusterFolderMissingError</code>, before
+          anything is allocated: a folder is a registration, and registering a cluster is not this workflow's.</p>
+          <div class="calls">
+            <div class="call nxt"><span class="verb">GIT</span><span class="path">ls-remote the default branch → the cached snapshot of that commit <em>· the redbull sig · read only</em></span></div>
+          </div>
+          <p class="note">It also looks for a deploy config for nncp-pf (<code>operators/nncp-pf/nncp-pf.yaml</code>,
+          a default's, or the cluster's own). None is not a failure: the run completes and says so in
+          <code>warnings</code>, because without one the cluster's Argo&nbsp;CD Application for nncp-pf has no chart
+          to render.</p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="marker">3</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>find_cluster_allocation</h3>
+            <span class="phase">phase <b>resolving-cluster-segment</b></span>
+          </div>
+          <p>The cluster's own layer&nbsp;3 segment, from the Segments Manager: type <code>HC</code> for a hosted
+          cluster, <code>MCE</code> for an MCE. Its first three octets become <code>cluster_seg</code>. None is
+          <code>ClusterSegmentNotFoundError</code>; one that is not a /24, or is held at another site than the
+          path's, is <code>ClusterSegmentUnusableError</code>.</p>
+          <div class="calls">
+            <div class="call sm"><span class="verb">GET</span><span class="path">/api/segments?status=Allocated&amp;type=… <em>· public GET · matched on the exact cluster name</em></span></div>
+          </div>
+          <p class="note"><b>Every Segments Manager call names the cluster WITH <code>ocp4-</code></b>, for a hosted
+          cluster and an MCE alike (<code>ocp4-prod-herzi-site1</code>): this lookup, the array attachment and its
+          read-back; only that spelling. The run's own name, its workflow id and the git paths stay without it
+          (<code>prod-herzi-site1</code>).</p>
+        </div>
+      </div>
+
+      <div class="step gate">
+        <div class="marker">4</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>get_layer2_array</h3>
+            <span class="phase">phase <b>checking-storage-array</b></span>
+          </div>
+          <p>The storage array csi.yaml names must exist in the Segments Manager
+          (<code>Layer2ArrayNotFoundError</code> otherwise), be a <b>PowerFlex</b> array, be at the path's site, and
+          have four networks — else <code>Layer2ArrayMismatchError</code>, every reason in one message. Creating the
+          array is a prerequisite, done in the Segments Manager.</p>
+          <div class="calls">
+            <div class="call sm"><span class="verb">GET</span><span class="path">/api/layer2-segments?storage_name=… <em>· public GET · matched exactly</em></span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="marker">5</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>allocate_layer2_segments</h3>
+            <span class="phase">phase <b>allocating-layer2-segments</b></span>
+          </div>
+          <p>Attaches the cluster to the array: the Segments Manager hands it one /24 out of each of the array's
+          four networks. Idempotent there per (array, cluster): a retry or a whole re-run gets the same four.</p>
+          <div class="calls">
+            <div class="call sm"><span class="verb">POST</span><span class="path">/api/layer2-segments/allocate <em>· Bearer · { cluster_name: ocp4-&lt;cluster&gt;, site, vendor, storage_name }</em></span></div>
+          </div>
+          <p class="note">Three of its status codes each mean two things, told apart by a second <b>read</b>, never
+          by the message: a <b>409</b> is the cluster on another PowerFlex array (permanent) or two allocations at
+          once (retried); a <b>503</b> is a full array (permanent) or the database down (retried); a <b>404</b> is the
+          array gone (permanent) or a Segments Manager without the layer&nbsp;2 routes (retried).</p>
+        </div>
+      </div>
+
+      <div class="step gate">
+        <div class="marker">6</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>find_layer2_allocation</h3>
+            <span class="phase">phase <b>verifying-allocation</b></span>
+          </div>
+          <p>Reads the allocation back before anything is written to git: the cluster must be listed on exactly
+          <b>one</b> PowerFlex array, the one asked for, with the same segments the allocation returned, one /24 per
+          network of the array. Anything else is <code>AllocationNotConfirmed</code>, and nothing is written.</p>
+          <div class="calls">
+            <div class="call sm"><span class="verb">GET</span><span class="path">/api/layer2-segments?cluster_name=ocp4-…&amp;vendor=PowerFlex <em>· public GET</em></span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="marker">7</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>publish_nncp_values</h3>
+            <span class="phase">phase <b>publishing-nncp-values</b></span>
+          </div>
+          <p>Writes <code>&lt;cluster folder&gt;/nncp-pf/values.yaml</code> — the csi folder's sibling — on the
+          <code>redbull</code> sig's default branch, in one commit, pushed directly:</p>
+          <pre>cluster_seg: "111.43.2"
+segments:
+  - id: 347
+    ip: "10.1.2"
+  - id: 348
+    ip: "10.2.2"
+  - id: 349
+    ip: "10.3.2"
+  - id: 350
+    ip: "10.4.2"</pre>
+          <p><code>id</code> is a network's VLAN and <code>ip</code> its /24, in the array's order of networks. Every
+          address is three octets on purpose: the fourth is the node's.</p>
+          <p><b>nmstate</b>: a <b>hosted cluster</b> gets an <b>empty</b>
+          <code>&lt;cluster folder&gt;/nmstate/values.yaml</code> beside nncp-pf's whenever it is missing — on every
+          run, however the Segments Manager stood: in the same commit as a new nncp-pf file, alone when nncp-pf's
+          already records the allocation. One already there is left alone, whatever it holds; a folder or a symbolic
+          link there fails the run before anything is written. An MCE never gets one: the redbull sig deploys nmstate
+          to every MCE from <code>defaults/mces/</code>.</p>
+          <div class="calls">
+            <div class="call nxt"><span class="verb">GIT</span><span class="path">clone the default branch → write → commit → push <em>· the redbull sig · a rejected push is redone from a new clone</em></span></div>
+          </div>
+          <p class="note">The registering folder is checked again in the same clone as the push. A values.yaml already
+          there is compared on the keys the run owns (<code>cluster_seg</code>, each <code>id</code> and
+          <code>ip</code>): equal is success with nothing pushed; other values, a key written twice, or a file that
+          does not parse is <code>NncpValuesConflictError</code> and nothing is overwritten.</p>
+        </div>
+      </div>
+
+      <div class="step done">
+        <div class="marker">✓</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>Done</h3>
+            <span class="phase">phase <b>completed</b></span>
+          </div>
+          <p>The result is what block's pipeline checks: the cluster, the array, <code>cluster_seg</code>, the four
+          segments, where the values were written, whether this run changed anything, and any warning.</p>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ======================= API ======================= -->
+  <section id="api">
+    <div class="sec-head">
+      <div class="eyebrow">HTTP surface</div>
+      <h2>How you start it and how you watch it</h2>
+      <p class="lede">Served by <code>workflows-orchestrator-api</code> (Swagger at <code>/docs</code>). Starting is
+      async: a 202 says a run began, not that it worked. The caller is normally block's own pipeline (below), which polls the
+      run and reads its result.</p>
+    </div>
+
+    <div class="api">
+
+      <div class="endpoint">
+        <div class="endpoint-head">
+          <span class="method">POST</span>
+          <span class="path">/workflows/segment-lifecycle/allocate-pflex-segment</span>
+          <span class="ret">202 · 409 if already running · 423 while a release runs · 422</span>
+        </div>
+        <div class="endpoint-body">
+          <p>Two fields, both required, and nothing else: which sig is read, which is written, the operator folders
+          and the vendor are constants, because this API has no auth and the run ends in a push.</p>
+          <pre><span class="c">// request</span>
+{
+  "csi_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml",
+  "branch":   "add-csi-prod-herzi-site1"
+}
+
+<span class="c">// 202 response</span>
+{ "workflow_id": "allocate-pflex-segment-prod-herzi-site1", "run_id": "…" }</pre>
+          <p>The path says which cluster, and is parsed once, here:</p>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>csi_path</th><th>cluster</th><th>layer 3 type</th></tr></thead>
+              <tbody>
+                <tr><td class="k">sites/&lt;site&gt;/&lt;env&gt;/mces/&lt;mce&gt;/&lt;cluster&gt;/csi/csi.yaml</td><td class="muted">the hosted cluster <code>&lt;cluster&gt;</code>, without <code>ocp4-</code></td><td class="k">HC</td></tr>
+                <tr><td class="k">sites/&lt;site&gt;/&lt;env&gt;/mces/&lt;mce&gt;/in-cluster/csi/csi.yaml</td><td class="muted">the MCE <code>&lt;mce&gt;</code> itself, without <code>ocp4-</code></td><td class="k">MCE</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="note">The folder (<code>…/csi</code>) is accepted as well as the file. A <b>422</b>: a UPI
+          cluster's folder (<code>…/upi/&lt;cluster&gt;/csi</code> — not supported, and the answer says so), any other
+          path, an env that is not <code>prod</code>, <code>prep</code>, <code>test</code> or <code>dev</code>, a branch that is not a
+          plain git branch name, a missing or an unknown field. A <b>409</b>: a run for that cluster is going,
+          whatever its branch — the id carries the cluster only, since a cluster is attached to one PowerFlex
+          array. A <b>423</b>: the cluster's <code>release-pflex-segment-&lt;cluster&gt;</code> is running (a 423, not
+          a 409, so block's pipeline does not adopt it as its own run).</p>
+        </div>
+      </div>
+
+      <div class="endpoint">
+        <div class="endpoint-head">
+          <span class="method">GET</span>
+          <span class="path">/workflows/runs/{workflow_id}</span>
+          <span class="ret">200 · 404 if unknown id</span>
+        </div>
+        <div class="endpoint-body">
+          <p>The same status endpoint every workflow uses. While RUNNING it returns the live phase; COMPLETED, the
+          result; FAILED, the failure's type and message.</p>
+          <pre><span class="c">// RUNNING</span>
+{ "workflow_id": "allocate-pflex-segment-prod-herzi-site1",
+  "workflow_type": "AllocatePflexSegmentWorkflow", "status": "RUNNING",
+  "progress": { "phase": "allocating-layer2-segments", "cluster": "prod-herzi-site1",
+                "storage_name": "pflex-site1-a" } }
+
+<span class="c">// COMPLETED</span>
+{ …, "status": "COMPLETED",
+  "result": {
+    "cluster": "prod-herzi-site1", "kind": "hosted", "site": "site1", "env": "prod",
+    "mce": "ocp4-prod-mce-site1-a", "vendor": "PowerFlex", "storage_name": "pflex-site1-a",
+    "cluster_segment": "111.43.2.0/24", "cluster_seg": "111.43.2",
+    "segments": [ { "vlan_id": 347, "segment": "10.1.2.0/24", "ip": "10.1.2" }, … ],
+    "csi_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml",
+    "csi_branch": "add-csi-prod-herzi-site1", "csi_revision": "…",
+    "values_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/nncp-pf/values.yaml",
+    "values_branch": "main", "changed": true, "commit_sha": "…", "warnings": [],
+    "nmstate_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/nmstate/values.yaml" } }</pre>
+          <p class="note"><b>A pipeline that polls needs its own deadline.</b> An outage of the Segments Manager or
+          of GitLab is out-waited, so the run stays RUNNING for as long as the outage lasts.</p>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ======================= FAILURE ======================= -->
+  <section id="failure">
+    <div class="sec-head">
+      <div class="eyebrow">When things go wrong</div>
+      <h2>Outages are out-waited. Real errors stop the run.</h2>
+      <p class="lede">Same rule as every workflow here: <b>retries are unbounded</b> (1 s → doubling → capped at
+      1 min), so an outage never fails a run. Retrying stops <em>only</em> for errors classified as permanent — each
+      of which fails the run after one attempt, under its own type.</p>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel alarm">
+        <h3>Before the allocation — nothing was allocated or written</h3>
+        <ul>
+          <li><code>ValuesBranchNotFoundError</code> — the block sig has no such branch (the caller named it)</li>
+          <li><code>CsiFileNotFoundError</code> — no <code>csi/csi.yaml</code> for the cluster on that branch, or not a regular file</li>
+          <li><code>CsiStorageNameError</code> — no <code>extraValuesFile</code>, or not <code>values-&lt;storage-name&gt;.yaml</code>; a file that does not parse</li>
+          <li><code>NncpClusterFolderMissingError</code> — the cluster has no folder in the redbull sig</li>
+          <li><code>ClusterSegmentNotFoundError</code> · <code>ClusterSegmentUnusableError</code> — the cluster's own layer&nbsp;3 segment</li>
+          <li><code>AmbiguousAllocationError</code> — the Segments Manager holds two such segments for the cluster</li>
+          <li><code>Layer2ArrayNotFoundError</code> · <code>Layer2ArrayMismatchError</code> — the storage array</li>
+          <li><code>Day2PathInvalidError</code> — a run started outside the API with parts no path has</li>
+        </ul>
+      </div>
+      <div class="panel alarm">
+        <h3>At the allocation and after</h3>
+        <ul>
+          <li><code>Layer2ArrayFullError</code> — the array has no free cluster slot</li>
+          <li><code>Layer2ClusterOnAnotherArrayError</code> — the cluster is attached to another PowerFlex array; it is moved only after a release there (<a href="/segment-lifecycle/release-pflex-segment.html">release-pflex-segment</a>)</li>
+          <li><code>Layer2AllocationRejectedError</code> — the Segments Manager refused the request (a name it does not accept, an array of another site or vendor)</li>
+          <li><code>SegmentsManagerAuthError</code> — the worker's token</li>
+          <li><code>AllocationNotConfirmed</code> — the read-back did not match; nothing written to git</li>
+          <li><code>NncpValuesConflictError</code> — values.yaml already records other values; nothing overwritten. Or, for a hosted cluster, a folder or a symbolic link where <code>nmstate/values.yaml</code> goes. The refusals that come after the allocation: the first needs the allocation to compare with</li>
+          <li><code>NncpValuesInvalidError</code> — values that are not three octets and VLAN ids (never from the API's own run)</li>
+        </ul>
+      </div>
+    </div>
+    <div class="grid-2" style="margin-top:16px">
+      <div class="panel">
+        <h3>Retried, for as long as it lasts</h3>
+        <p style="font-size:var(--fs-14);color:var(--ink-2)"><code>SegmentsManagerError</code> — the Segments
+        Manager down, a 5xx, or one deployed without the layer&nbsp;2 routes. <code>ValuesRepoGitError</code> — GitLab
+        unreachable, a refused token, a rejected push. And the <code>redbull</code> sig's default branch missing: a
+        repo to fix, not a run to fail. A lagging worker ("activity not registered") is waited for too.</p>
+      </div>
+      <div class="panel">
+        <h3>Nothing to clean up</h3>
+        <p style="font-size:var(--fs-14);color:var(--ink-2)">Nothing is undone on failure or cancel: the allocation
+        is kept and a re-run gets it again. A merge request that is dropped leaves the cluster attached and its
+        values.yaml in place: <a href="/segment-lifecycle/release-pflex-segment.html">release-pflex-segment</a>
+        takes them away once block's branch deletes the csi folder.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= REFERENCE ======================= -->
+  <section id="reference">
+    <div class="sec-head">
+      <div class="eyebrow">Reference</div>
+      <h2>Inputs, phases and what must exist first</h2>
+    </div>
+
+    <h3 style="margin-bottom:10px">Request body — <code>AllocatePflexSegmentRequest</code></h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Field</th><th>Type</th><th>Rules</th><th>What it's for</th></tr></thead>
+        <tbody>
+          <tr><td class="k">csi_path</td><td class="k">str</td><td class="muted">required; a hosted cluster's or an MCE's csi folder (or its <code>csi.yaml</code>) in the day2 tree; every part lowercase letters, digits and dashes</td><td class="muted">Which cluster: the site, the env, the MCE and the cluster come from it. The same folder is read in <code>block</code> and its sibling written in <code>redbull</code>.</td></tr>
+          <tr><td class="k">branch</td><td class="k">str</td><td class="muted">required; a plain git branch name</td><td class="muted">The branch of the <code>block</code> sig the csi folder is on.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin:28px 0 10px">Phases you'll see on the status endpoint</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>phase</th><th>Meaning</th><th>Normal duration</th></tr></thead>
+        <tbody>
+          <tr><td class="k">pending</td><td class="muted">Run accepted</td><td class="muted">instant</td></tr>
+          <tr><td class="k">reading-csi-folder</td><td class="muted">Cloning the block sig's branch, reading csi.yaml</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">checking-nncp-target</td><td class="muted">Reading the redbull sig's default branch</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">resolving-cluster-segment</td><td class="muted">Finding the cluster's layer 3 segment</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">checking-storage-array</td><td class="muted">Reading the storage array</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">allocating-layer2-segments</td><td class="muted">Attaching the cluster to the array</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">verifying-allocation</td><td class="muted">Reading the allocation back</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">publishing-nncp-values</td><td class="muted">Writing and pushing values.yaml</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">completed</td><td class="muted">Done; <code>result</code> is available</td><td class="muted">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin:28px 0 10px">What must exist before a run</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Where</th><th>What</th><th>Without it</th></tr></thead>
+        <tbody>
+          <tr><td class="k">Segments Manager</td><td class="muted">The layer 2 routes; the storage array, created under the name csi.yaml points at, PowerFlex, at the cluster's site</td><td class="muted">waits (no routes) · <code>Layer2ArrayNotFoundError</code> / <code>Layer2ArrayMismatchError</code></td></tr>
+          <tr><td class="k">Segments Manager</td><td class="muted">The cluster's layer 3 segment (<code>HC</code> or <code>MCE</code>), held under its name with <code>ocp4-</code></td><td class="muted"><code>ClusterSegmentNotFoundError</code></td></tr>
+          <tr><td class="k">block sig</td><td class="muted">The branch, with <code>csi/csi.yaml</code> naming <code>extraValuesFile: values-&lt;storage-name&gt;.yaml</code></td><td class="muted"><code>ValuesBranchNotFoundError</code> · <code>CsiFileNotFoundError</code> · <code>CsiStorageNameError</code></td></tr>
+          <tr><td class="k">redbull sig</td><td class="muted">The cluster's folder (an MCE: the MCE's folder) on the default branch</td><td class="muted"><code>NncpClusterFolderMissingError</code></td></tr>
+          <tr><td class="k">redbull sig</td><td class="muted">A deploy config for nncp-pf (<code>operators/nncp-pf/nncp-pf.yaml</code>)</td><td class="muted">completes, with a warning</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note" style="margin-top:10px">No new setting. The git steps use the cluster-lifecycle worker's
+    <code>DAY2_SIG_REPO_URL_TEMPLATE</code> (one GitLab project per sig: <code>block</code> is read,
+    <code>redbull</code> written) and its day2 token (<code>DAY2_GIT_TOKEN</code>, else the group token), which must
+    be able to read <code>block</code> and push <code>redbull</code>'s default branch. The Segments Manager steps use
+    the segment-lifecycle worker's <code>SEGMENTS_MANAGER_URL</code> / <code>SEGMENTS_MANAGER_API_TOKEN</code>.</p>
+  </section>
+
+  <!-- ======================= RE-RUNNING ======================= -->
+  <section id="rerun">
+    <div class="sec-head">
+      <div class="eyebrow">Operating it</div>
+      <h2>What happens if you run the same cluster again</h2>
+      <p class="lede">Idempotency is a rule of the orchestrator — see
+      <a href="/#principles">the three rules that surprise people</a>. A re-run converges with no human in the
+      loop.</p>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel ok">
+        <h3>Re-run after completion — nothing changes</h3>
+        <p>The Segments Manager returns the same four segments, the read-back verifies them, and the file in the
+        redbull sig already records them: the run completes with <code>changed: false</code> and no commit. Comments
+        and other keys someone added to values.yaml are left alone. A hosted cluster missing its
+        <code>nmstate/values.yaml</code> — published before nmstate was written, or whose earlier run stopped half-way
+        — gets it from the re-run, in a commit of its own (<code>changed: true</code>).</p>
+      </div>
+      <div class="panel warn">
+        <h3>What a re-run will not do</h3>
+        <p>Move a cluster to another array (the Segments Manager refuses until it is released from the first, by
+        release-pflex-segment), or overwrite a values.yaml that records other values. Both fail the run and name what they found.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= BLOCK'S CI ======================= -->
+  <section id="block-ci">
+    <div class="sec-head">
+      <div class="eyebrow">Who starts it</div>
+      <h2>Block's merge requests start it for every csi.yaml they add</h2>
+      <p class="lede">A sig repo's pipeline is the platform's: it runs for merge requests only, and its last job,
+      <code>tenant-ci</code>, runs the tenant's <code>.gitlab-ci-tenant.yml</code> as a child pipeline once the
+      platform's lints passed. Block's tenant file holds two jobs:
+      <a href="/segment-lifecycle/release-pflex-segment.html#block-ci">release-pflex-segment</a>'s first, for every
+      csi.yaml a merge request deletes, then <code>allocate-pflex-segment</code>, running
+      <code>scripts/allocate_pflex_segment.py</code>. Both are kept, and tested, in this repo
+      (<code>deploy/block-sig-ci/</code>) and copied into the block repo as they are.</p>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel ok">
+        <h3>What one merge request pipeline does</h3>
+        <p>It lists the <code>csi.yaml</code> files the merge request's branch <b>adds</b> compared with its target,
+        <code>main</code> (from where it left <code>main</code>). A merge request that adds none ends green in seconds. An edit to one already on <code>main</code> starts nothing, and a UPI cluster's is
+        ignored. Then, for each file:</p>
+        <ul>
+          <li><b>Check first.</b> If the Segments Manager shows <code>ocp4-&lt;cluster&gt;</code> already on the array
+          csi.yaml names, and the cluster's last run here did not fail, nothing is started (<code>SKIPPED</code>).
+          The read is public, so the job needs no token.</li>
+          <li><b>Start.</b> Every remaining file is started at once, with <code>branch</code> = the merge request's
+          source branch.
+          A 409 means a run is already going, and the job waits for that run.</li>
+          <li><b>Wait.</b> All runs are polled together, up to 30 minutes. The job fails if any run fails, is refused,
+          or is still running at the deadline. Every run's outcome is printed either way, and a red job makes the
+          merge request's pipeline red.</li>
+        </ul>
+      </div>
+      <div class="panel warn">
+        <h3>The check only saves a run. It never decides.</h3>
+        <p>If the check cannot prove the cluster is done, the run is started, and the workflow gives the real
+        answer. That covers the Segments Manager being unreadable, a csi.yaml it does not understand, a cluster on
+        no array, and a cluster on another array. A cluster whose run failed is started again by the next push to
+        the merge request, so fixing the cause and pushing is enough. Once a csi.yaml is on <code>main</code> it is
+        never "added" again, so a merge request with a red pipeline must not be merged. GitLab's "Pipelines must
+        succeed" enforces that, and blocks nothing else: every merge request of a sig repo has a pipeline.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>deploy/block-sig-ci/scripts/allocate_pflex_segment.py</span>
+    <span>workflow_domains/segment_lifecycle/allocate_pflex_segment.py</span>
+    <span>workflow_domains/segment_lifecycle/layer2_values.py</span>
+    <span>activities/segment_lifecycle/layer2_api.py</span>
+    <span>activities/cluster_lifecycle/csi_folder.py</span>
+    <span>activities/cluster_lifecycle/nncp_values.py</span>
+    <span>shared/day2_paths.py</span>
+  </footer>
+
+</div>
+</main>
+
+<script src="/assets/nav.js?v=__DOC_VERSION__" defer></script>
+</body>
+</html>

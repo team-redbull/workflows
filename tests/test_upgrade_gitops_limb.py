@@ -113,7 +113,7 @@ if sys.argv[1] == "validate":
         raise RuntimeError("the validator itself broke")
     if "EXIT-2" in text:
         sys.exit(2)
-    bad = [p for p in pages if re.search(r"ocp4-(prod|prep|test)-[a-z0-9]", p.read_text()) or "REFUSE-ME" in p.read_text()]
+    bad = [p for p in pages if re.search(r"ocp4-(prod|prep|test|dev)-[a-z0-9]", p.read_text()) or "REFUSE-ME" in p.read_text()]
     for p in bad:
         print(f"ERROR:   {p.relative_to(root)}: looks like a real cluster name")
     others = 100 if "NOISY" in text else 1 if "OTHERS-BROKEN" in text else 0
@@ -168,6 +168,12 @@ class TestTheIncidentPage:
             assert leak not in page, leak
         assert "<cluster>" in page and "<mce>" in page and "<ip>" in page and "<host>" in page
         assert "<redacted>" in page
+
+    @pytest.mark.parametrize("env", ["prod", "prep", "test", "dev"])
+    def test_another_clusters_name_in_any_environment_is_scrubbed(self, env):
+        other = f"ocp4-{env}-other-site1"
+        page = brain_repo.render(_incident(diagnosis=f"the same pruner failed on {other} last week"), NOW)
+        assert other not in page and "<cluster>" in page
 
     def test_the_frontmatter_brain_requires(self):
         head = brain_repo.render(_incident(), NOW).split("---")[1]

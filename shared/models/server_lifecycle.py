@@ -14,11 +14,19 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 _MAC_RE = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
+
+# server-scan's health tiers, best first (its HealthSeverity; its ADR-0063).
+# add-server-to-mce's `max_health` names the worst tier a server may have and
+# allows every better one, and server-scan hands out the best tier it has
+# first. UNKNOWN is in no tier (server-scan's ADR-0027): a server never
+# evaluated is never handed out.
+MaxHealth = Literal["HEALTHY", "WARNING", "MAJOR", "CRITICAL"]
+HEALTH_TIERS: tuple[str, ...] = get_args(MaxHealth)
 
 
 def mac_is_valid(mac: str) -> bool:
@@ -34,12 +42,13 @@ def mac_is_valid(mac: str) -> bool:
 class _QuietDefaults(BaseModel):
     """Leaves the fields named in `_quiet_defaults` OUT of a payload while they hold their default.
 
-    For add-server-to-mce's hidden `allow_unhealthy` (CLAUDE.md §4): a field
-    serialized as `false` / `[]` into EVERY run's input, progress, result and
-    create would show the knob to anyone browsing a run in the Temporal UI, which
-    is exactly what hiding it from the OpenAPI schema is for. Absent on the wire
-    decodes back to the same default, so nothing reading a payload changes — and
-    a run that does not use it records byte-for-byte what it recorded before.
+    Made for add-server-to-mce's `allow_unhealthy`, hidden until `max_health`
+    replaced it (2026-11-26): a field serialized as `false` / `[]` into EVERY
+    run's input, progress, result and create showed the knob to anyone browsing
+    a run in the Temporal UI. It still keeps the retired field, `candidate_count`
+    and the empty `allowed_unhealthy` lists out. Absent on the wire decodes back
+    to the same default, so nothing reading a payload changes — and a run that
+    does not use them records byte-for-byte what it recorded before.
     """
 
     _quiet_defaults: ClassVar[tuple[str, ...]] = ()
@@ -55,7 +64,12 @@ class _QuietDefaults(BaseModel):
 
 
 class WaivedHealthCheck(BaseModel):
-    """One health refusal add-server-to-mce did NOT apply, because the request asked (`allow_unhealthy`).
+    """One health refusal add-server-to-mce did NOT apply, because the request asked.
+
+    Since 2026-11-26 the request asks with `max_health`: a server whose tier is
+    worse than HEALTHY yet within it is recorded as `server-scan-health`. A run
+    recorded with the retired `allow_unhealthy` waived more, each with its own
+    `check`.
 
     `check` names the rule — `server-scan-health` (its health tier, every
     category worse than HEALTHY listed), `network-health` (its network
@@ -197,10 +211,16 @@ class AllocateServerRequest(BaseModel):
     `max_health` is the worst acceptable tier (HEALTHY: that tier only);
     server-scan also requires its network category Healthy whatever this
     says. `min_nic_macs` 2: a bond needs two MACs read.
+
+    `zone` (`az<N>`) narrows a pool draw to servers an admin put in that zone
+    in server-scan — a server with no zone never matches (server-scan PR #61).
+    None = any zone, and the key is then NOT sent: server-scan's body forbids
+    unknown fields, so one from before the filter refuses it with a 422.
     """
 
     pattern: str | None = None
     name: str | None = None
+    zone: str | None = None
     max_health: str = "HEALTHY"
     min_nic_macs: int = Field(default=2, ge=0, le=16)
     holder: str = Field(min_length=1, max_length=64)
@@ -313,6 +333,13 @@ class BmhResourceRequest(_QuietDefaults):
     `allowed_unhealthy` builds nothing: it is carried so each create's input in
     history — and the limb's log — says which health refusals this install
     waived. Left out of the payload when empty (_QuietDefaults).
+
+    `labels` go on the BareMetalHost only. `installed_by` is the add-server-to-mce
+    RUN id, and labels all three objects `redbull.io/installed-by` (the naming
+    convention's §3, AD37): the Inventory Controller matches an install run still
+    open to the Agent it already produced, and counts the machine once. A run id,
+    because a pool slot's workflow id is used again by later runs. None from a
+    brain predating it: nothing is labelled.
     """
 
     _quiet_defaults: ClassVar[tuple[str, ...]] = ("allowed_unhealthy",)
@@ -328,6 +355,20 @@ class BmhResourceRequest(_QuietDefaults):
     bond_mode: str = "802.3ad"
     labels: dict[str, str] = Field(default_factory=dict)
     allowed_unhealthy: list[WaivedHealthCheck] = Field(default_factory=list)
+    installed_by: str | None = None
+
+
+class BmcCredentialsCheck(BaseModel):
+    """check_bmc_credentials: whether this worker has a login for the server's BMC.
+
+    `configured=False` is an observation, not an error: the workflow turns it
+    into the candidate's `no-bmc-credentials` reason before anything is written
+    for it. `detail` says where the login was looked for (a vendor's two keys,
+    or a STANDALONE server's own entry) — never a credential.
+    """
+
+    configured: bool
+    detail: str = ""
 
 
 class NmStateConfigReplaceRequest(BaseModel):
@@ -512,6 +553,50 @@ class InfraEnvState(BaseModel):
     agent_labels: dict[str, str] = Field(default_factory=dict)
 
 
+class AssistedServiceCheckRequest(BaseModel):
+    """check_assisted_service: which install asks — carried for the worker's log."""
+
+    infra_env: str = Field(min_length=1)
+    namespace: str = Field(min_length=1)
+
+
+class AssistedServiceState(BaseModel):
+    """The Assisted Installer on this MCE, as read — observe-only, never raised on.
+
+    `agent_service_config`: the AgentServiceConfig `agent` exists (the only name
+    the infrastructure operator reconciles; without it nothing deploys
+    assisted-service and no host can register). `not_ready`: one line per
+    component (`assisted-service`, `assisted-image-service`) with NO Ready pod in
+    `pods_namespace`, naming each pod found and its state; empty = both up.
+    The workflow judges it: a missing config fails at once, a component down is
+    waited for, bounded.
+    """
+
+    agent_service_config: bool
+    pods_namespace: str
+    not_ready: list[str] = Field(default_factory=list)
+    ready: list[str] = Field(default_factory=list)
+
+
+class KubevirtBmcConfigRequest(BaseModel):
+    """read_kubevirt_bmc_config: which install asks — carried for the worker's log and its refusal."""
+
+    infra_env: str = Field(min_length=1)
+    namespace: str = Field(min_length=1)
+
+
+class KubevirtBmcConfig(BaseModel):
+    """How this MCE's worker reaches a VM's BMC: the kubevirt-redfish host of a KV cluster.
+
+    `host_template` is `host[:port]` naming `{kv_cluster}` once
+    (shared/bmc_address.kubevirt_bmc_endpoint fills it). Not a secret — the
+    Redfish user and password stay in the worker's Secret and are only ever
+    confirmed to be set, never returned.
+    """
+
+    host_template: str = Field(min_length=1)
+
+
 class CreatedResource(BaseModel):
     """The outcome of one idempotent create.
 
@@ -658,6 +743,14 @@ class InventoryHostState(BaseModel):
     # of a limb that predates it, which the workflow tells apart by
     # `model_fields_set` and falls back to `server_scan_macs` for (CLAUDE.md §5).
     macs: list[str] = Field(default_factory=list)
+    # Where the host's VM lives, from its BareMetalHost's labels (add-server-to-mce
+    # writes them on a VM's host): `redbull.io/kv-cluster` (the KV cluster's day1
+    # file name) and `redbull.io/created-by` (the create-vm run id the VM carries).
+    # None on a bare-metal host or when the BMH is gone. Always emitted by the
+    # limb; absent from a limb predating them, which the workflow tells apart by
+    # `model_fields_set` (CLAUDE.md §5).
+    vm_kv_cluster: str | None = None
+    vm_created_by: str | None = None
 
     @property
     def bound_agents(self) -> list[AgentBinding]:
@@ -748,6 +841,12 @@ class RemoveServerFromMceProgress(BaseModel):
 
     phase: str
     activity_queue: str | None = None
+    # A VM's host: where its VM lives and the delete-vm child removing it.
+    vm_kv_cluster: str | None = None
+    delete_vm_workflow_id: str | None = None
+    # What the run waits on when it waits long: a VM's BareMetalHost metal3 has not
+    # let go past the usual deadline (metal3's state and error).
+    waiting_on: str | None = None
 
 
 class RemoveServerFromMceResult(BaseModel):
@@ -778,6 +877,20 @@ class RemoveServerFromMceResult(BaseModel):
     # None/False on a found=false run and on runs recorded before the release.
     lock_released: bool = False
     lock_detail: str | None = None
+    # A VM's host (its BareMetalHost labelled with where its VM lives): the VM is
+    # deleted by the delete-vm child, right after metal3 let the host go.
+    # `vm_removed` is True once that VM is gone (deleted, or already absent) —
+    # ALWAYS emitted, False for a bare-metal host, so a caller tells an older
+    # removal that never deleted a VM by the key's absence (add-server-to-mce's
+    # cancel rollback deletes the VM itself then). `vm_storage_left` is
+    # delete-vm's own account of what stayed in the storage array (a Retain
+    # PersistentVolume, a snapshot, a volume the driver had not yet removed):
+    # the VM is deleted and the removal completes, naming them.
+    vm_removed: bool = False
+    vm_kv_cluster: str | None = None
+    vm_name: str | None = None
+    delete_vm_workflow_id: str | None = None
+    vm_storage_left: str | None = None
 
 
 class PublishInfraEnvToPxeServerInput(BaseModel):
@@ -837,11 +950,18 @@ class AddServerToMceInput(_QuietDefaults):
     `vlan_id` field — a caller-supplied VLAN could contradict the segment the
     MCE actually owns.
 
-    `allow_unhealthy` is the HIDDEN option (CLAUDE.md §4): install the named
-    server although its own condition fails a health check — fewer than two
-    link-up NICs, a RAID or storage fault, any health tier server-scan reports —
-    never past a safety refusal. Only with `server_name`. False for every run
-    recorded before it, and left out of the payload while false.
+    `max_health` is the worst server-scan health tier the server may have
+    (CLAUDE.md §4): HEALTHY takes that tier only; WARNING, MAJOR or CRITICAL
+    accept it and every better one, and server-scan hands out the best it has
+    first. For a pool draw and a named server alike; server-scan still requires
+    the network HEALTHY at every tier. Its default, HEALTHY, is what every run
+    recorded before it (2026-11-26) asked for, so their input decodes to it.
+
+    `allow_unhealthy` was the hidden option `max_health` replaced: install the
+    named server although its own condition failed a health check — fewer than
+    two link-up NICs, a RAID or storage fault, any tier — never past a safety
+    refusal. The API refuses it now; it stays only because runs recorded with
+    it carry it, and is left out of the payload while false.
 
     `candidate_count` sized the candidate draw of a run recorded before
     `add-server-allocates-one-server` (2026-11-17). A run started since asks
@@ -858,6 +978,7 @@ class AddServerToMceInput(_QuietDefaults):
     server_name: str | None = None
     candidate_count: int = Field(default=3, ge=1, le=20)
     labels: dict[str, str] = Field(default_factory=dict)
+    max_health: MaxHealth = "HEALTHY"
     allow_unhealthy: bool = False
 
 
@@ -883,11 +1004,19 @@ class AddServerToMceProgress(_QuietDefaults):
     Temporal".
 
     `allowed_unhealthy` lists the health refusals waived for the server being
-    installed (`allow_unhealthy`) — here as well as on the result, because a
-    run that FAILS has no result to say it. Left out while empty.
+    installed — its tier, when worse than HEALTHY within `max_health` (or,
+    for a run recorded with it, what `allow_unhealthy` waived) — here as well
+    as on the result, because a run that FAILS has no result to say it. Left
+    out while empty.
     """
 
-    _quiet_defaults: ClassVar[tuple[str, ...]] = ("allowed_unhealthy",)
+    _quiet_defaults: ClassVar[tuple[str, ...]] = (
+        "allowed_unhealthy",
+        "kv_cluster",
+        "create_vm_workflow_id",
+        "create_vm_run_id",
+        "vm_rollback",
+    )
 
     phase: str
     server_name: str | None = None
@@ -896,6 +1025,16 @@ class AddServerToMceProgress(_QuietDefaults):
     # A CANCELLED run has no result: what its rollback did (or could not) is
     # here, from phase `cancelled` on. None until the run is cancelled.
     cancel_rollback: str | None = None
+    # A KubeVirt InfraEnv's run only (left out otherwise): the create-vm child
+    # that makes its VM and that child's run id — the VM's
+    # `redbull.io/created-by` label — from the moment it starts; the KV cluster
+    # once the VM is there; and, for a run that FAILED after its VM existed,
+    # what was undone (the VM deleted, or kept and why). A failed run has no
+    # result, so this is where a VM left behind is named.
+    kv_cluster: str | None = None
+    create_vm_workflow_id: str | None = None
+    create_vm_run_id: str | None = None
+    vm_rollback: str | None = None
 
 
 class AddServerToMceResult(_QuietDefaults):
@@ -906,9 +1045,17 @@ class AddServerToMceResult(_QuietDefaults):
     written this time.
     """
 
-    _quiet_defaults: ClassVar[tuple[str, ...]] = ("allowed_unhealthy",)
+    _quiet_defaults: ClassVar[tuple[str, ...]] = (
+        "allowed_unhealthy",
+        "kv_cluster",
+        "create_vm_workflow_id",
+        "create_vm_run_id",
+        "stray_cleanups",
+    )
 
-    server_id: str
+    # server-scan's id of the server. None for a VM the run had made (a KubeVirt
+    # InfraEnv): server-scan allocated nothing, and lists the VM only later.
+    server_id: str | None = None
     server_name: str
     infra_env: str
     namespace: str
@@ -938,7 +1085,8 @@ class AddServerToMceResult(_QuietDefaults):
     # for result payloads recorded before the field existed.
     pxe_registered: bool = False
     # Every health refusal waived for this server, with what was observed —
-    # only ever non-empty when the request asked (`allow_unhealthy`).
+    # only ever non-empty when the request asked: its tier, worse than HEALTHY
+    # within `max_health` (or what a run recorded with `allow_unhealthy` waived).
     allowed_unhealthy: list[WaivedHealthCheck] = Field(default_factory=list)
     # What differed in an NMStateConfig this run found under the server's name
     # and replaced. Empty when there was none or it matched, and in results
@@ -952,6 +1100,15 @@ class AddServerToMceResult(_QuietDefaults):
     lock_released: bool | None = None
     server_scan_state: str | None = None
     lock_detail: str | None = None
+    # A KubeVirt InfraEnv's run only (left out otherwise): the KV cluster the
+    # VM is on, the create-vm child that made it and that child's run id — the
+    # VM's `redbull.io/created-by` label, which is what finds and deletes it
+    # later — and the child's own delete-stray-vm cleanups, if a KV cluster it
+    # moved on from could not say whether a VM had landed there.
+    kv_cluster: str | None = None
+    create_vm_workflow_id: str | None = None
+    create_vm_run_id: str | None = None
+    stray_cleanups: list[str] = Field(default_factory=list)
 
 
 # --- uninstall-server-from-hc ---------------------------------------------------------

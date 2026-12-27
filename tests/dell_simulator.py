@@ -371,7 +371,7 @@ def idrac_app(sim: IdracSim) -> FastAPI:
     return app
 
 
-def services_app(ome: OmeSim, scan: ScanSim, region_names: dict[str, str] | None = None) -> FastAPI:
+def services_app(ome: OmeSim, scan: ScanSim) -> FastAPI:
     """OME under /api, the naming service under /namer, server-scan under /scan/api/v1."""
     app = FastAPI()
     idrac = ome.idrac

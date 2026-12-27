@@ -16,12 +16,11 @@ whatever the request asks:
   * it is in maintenance (an operator's explicit "do not touch");
   * ANOTHER run's install lock is live on it.
 
-HEALTH — the server's own condition. Waived only for a named install that
-asked (`allow_unhealthy`, CLAUDE.md §4), and every waiver is recorded with
-what was observed:
+HEALTH — the server's own condition:
 
-  * `server-scan-health` — its health tier is not HEALTHY (RAID, disk,
-    storage, power, … — the categories worse than HEALTHY are listed);
+  * `server-scan-health` — its health tier is worse than the run's
+    `max_health` allows (RAID, disk, storage, power, … — the categories worse
+    than HEALTHY are listed);
   * `network-health` — its network category is not HEALTHY (fewer than two
     link-up NICs actually read);
   * `bmc-reachable` — server-scan cannot reach the BMC (from where it runs;
@@ -30,6 +29,13 @@ what was observed:
     live recheck did it (the manager no longer finds the machine);
   * `bond-link-up` — a bond member whose link is not UP (bond_selection).
 
+Since 2026-11-26 a request asks with `max_health` (CLAUDE.md §4): a tier worse
+than HEALTHY within it is no finding at all, only recorded
+(accepted_below_healthy); the network, the BMC and the live recheck are never
+waived, as server-scan waives none of them at any tier. A run recorded with
+the retired `allow_unhealthy` waived every finding above, each recorded with
+what was observed.
+
 The run's OWN live lock — left by an earlier run on the same workflow id — is
 neither: re-taking it is an extension (server-scan's own rule), so it is no
 reason to refuse.
@@ -37,12 +43,14 @@ reason to refuse.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from temporalio import workflow
 
 with workflow.unsafe.imports_passed_through():
     from shared.models.server_lifecycle import (
+        HEALTH_TIERS,
         AcquiredServer,
         BondMember,
         InstallCandidateRecord,
@@ -117,22 +125,58 @@ def holds_own_lock(record: InstallCandidateRecord, workflow_id: str) -> bool:
     return record.lock.live and record.lock.workflow_id == workflow_id
 
 
-def health_findings(record: InstallCandidateRecord) -> list[WaivedHealthCheck]:
-    """Every HEALTH reason the record shows why `/servers/available` refused it."""
+def tiers_up_to(max_health: str) -> tuple[str, ...]:
+    """The tiers `max_health` allows, best first — that one and every better; none for any other value.
+
+    server-scan's own rule (its `tiers_up_to`), so a tier this run accepts is one
+    its allocation hands out.
+    """
+    if max_health not in HEALTH_TIERS:
+        return ()
+    return HEALTH_TIERS[: HEALTH_TIERS.index(max_health) + 1]
+
+
+def _tier_observed(health: Mapping[str, str]) -> str:
+    """`overall MAJOR (storage=MAJOR, power=WARNING)`: the tier and every category worse than HEALTHY."""
+    worse = [
+        f"{category}={severity}"
+        for category, severity in health.items()
+        if category != "overall" and severity in _WORSE_THAN_HEALTHY
+    ]
+    overall = health.get("overall", "UNKNOWN")
+    return f"overall {overall}" + (f" ({', '.join(worse)})" if worse else "")
+
+
+def accepted_below_healthy(
+    health: Mapping[str, str], max_health: str
+) -> WaivedHealthCheck | None:
+    """The record a server worse than HEALTHY yet within `max_health` is installed with, or None.
+
+    None for a HEALTHY server, and for a tier outside `max_health` — that one
+    is a refusal (health_findings), never something to record and go on with.
+    """
+    overall = health.get("overall", "UNKNOWN")
+    if overall not in _WORSE_THAN_HEALTHY or overall not in tiers_up_to(max_health):
+        return None
+    return WaivedHealthCheck(
+        check="server-scan-health",
+        observed=f"{_tier_observed(health)}, accepted by max_health {max_health}",
+    )
+
+
+def health_findings(
+    record: InstallCandidateRecord, max_health: str = _HEALTHY
+) -> list[WaivedHealthCheck]:
+    """Every HEALTH reason the record shows why `/servers/available` refused it.
+
+    The tier counts only when `max_health` does not allow it; the network
+    category and the BMC's reachability count at every tier, as in server-scan.
+    """
     findings: list[WaivedHealthCheck] = []
     health = record.health
-    overall = health.get("overall", "UNKNOWN")
-    if overall != _HEALTHY:
-        worse = [
-            f"{category}={severity}"
-            for category, severity in health.items()
-            if category != "overall" and severity in _WORSE_THAN_HEALTHY
-        ]
+    if health.get("overall", "UNKNOWN") not in tiers_up_to(max_health):
         findings.append(
-            WaivedHealthCheck(
-                check="server-scan-health",
-                observed=f"overall {overall}" + (f" ({', '.join(worse)})" if worse else ""),
-            )
+            WaivedHealthCheck(check="server-scan-health", observed=_tier_observed(health))
         )
     network = health.get("network", "UNKNOWN")
     if network != _HEALTHY:

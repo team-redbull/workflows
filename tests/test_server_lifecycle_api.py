@@ -231,10 +231,13 @@ def test_every_run_input_is_exactly_add_server_to_mce_input(client, fake, extra)
 def test_every_run_field_can_be_sent():
     # The request is its own model, not a subclass of the run's input, so a
     # field added to AddServerToMceInput must be added to it too. The
-    # exceptions: `server_name` (the request takes `server_names`) and
+    # exceptions: `server_name` (the request takes `server_names`),
     # `candidate_count` (on the input only for runs recorded before the
-    # allocation; the request refuses it).
-    run_fields = set(AddServerToMceInput.model_fields) - {"server_name", "candidate_count"}
+    # allocation) and `allow_unhealthy` (only for runs recorded before
+    # `max_health` replaced it); the request refuses both.
+    run_fields = set(AddServerToMceInput.model_fields) - {
+        "server_name", "candidate_count", "allow_unhealthy",
+    }
     assert run_fields <= set(router_module.AddServerToMceRequest.model_fields)
 
 
@@ -435,44 +438,129 @@ class TestInstallServerByName:
 
 
 class TestRemoveServer:
+    """remove-server-from-mce takes `server_names` as add-server-to-mce does (the operator, 2026-11-26).
+
+    One name is one run and a 409 while it runs; a list is one run per name and
+    a per-run report. Each run's input is still ONE server.
+    """
+
     PATH = "/workflows/server-lifecycle/remove-server-from-mce"
-    BODY = {"server_name": "ocp-cisco-m6-bat-yam-64c-512gb-FCH0001",
-            "mce_cluster": "ocp4-mce-bat-yam-01"}
+    SERVER = "ocp-cisco-m6-bat-yam-64c-512gb-FCH0001"
+    BODY = {"server_names": SERVER, "mce_cluster": "ocp4-mce-bat-yam-01"}
 
-    @pytest.fixture
-    def client(self, fake: _FakeClient) -> TestClient:
-        from shared.consts import REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE
-
-        async def start_workflow(_run, args, *, id: str, task_queue: str):
-            assert task_queue == REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE
-            fake.args.append(args)
-            return _FakeHandle(id)
-
-        fake.start_workflow = start_workflow
-        app = FastAPI()
-        app.include_router(router_module.router)
-        app.dependency_overrides[get_temporal_client] = lambda: fake
-        return TestClient(app)
-
-    def test_without_a_namespace_it_removes_from_inventory(self, client, fake):
-        response = client.post(self.PATH, json=self.BODY)
-        assert response.status_code == 202
-        assert fake.args[0].input.namespace == "inventory"
+    @staticmethod
+    def _id(name: str) -> str:
         # One id per machine, however its serial was typed.
-        assert response.json()["workflow_id"] == "remove-server-from-mce-ocp-cisco-m6-bat-yam-64c-512gb-fch0001"
+        return f"remove-server-from-mce-{name.lower()}"
 
-    def test_an_explicit_namespace_is_kept(self, client, fake):
-        client.post(self.PATH, json={**self.BODY, "namespace": "lab-kv"})
-        assert fake.args[0].input.namespace == "lab-kv"
+    def _post(self, fake, body):
+        # _FakeUninstallClient is Temporal as any start route meets it: one
+        # RUNNING workflow per id, the queue and input recorded.
+        return _uninstall_client(fake).post(self.PATH, json={**self.BODY, **body})
+
+    def test_one_name_is_one_run_on_its_own_queue_and_id(self):
+        from shared.consts import REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE
+        from shared.models.server_lifecycle import RemoveServerFromMceInput
+
+        fake = _FakeUninstallClient()
+        response = self._post(fake, {})
+
+        assert response.status_code == 202
+        assert response.json() == {"workflow_id": self._id(self.SERVER), "run_id": "run-1"}
+        [(_, queue, run_input)] = fake.started
+        assert queue == REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE
+        # Exactly the history model: one server, the namespace defaulted here.
+        assert type(run_input) is RemoveServerFromMceInput
+        assert run_input == RemoveServerFromMceInput(
+            server_name=self.SERVER, mce_cluster="ocp4-mce-bat-yam-01", namespace="inventory"
+        )
+
+    def test_an_explicit_namespace_is_kept(self):
+        fake = _FakeUninstallClient()
+        self._post(fake, {"namespace": "lab-kv"})
+        assert fake.started[0][2].namespace == "lab-kv"
 
     @pytest.mark.parametrize("typed", ["prod-mce-bat-yam", "ocp4-prod-mce-bat-yam"])
-    def test_the_mce_is_accepted_with_or_without_its_ocp4_prefix(self, client, fake, typed):
-        response = client.post(self.PATH, json={**self.BODY, "mce_cluster": typed})
-        assert response.status_code == 202
-        assert fake.args[0].input.mce_cluster == "ocp4-prod-mce-bat-yam"
+    def test_the_mce_is_accepted_with_or_without_its_ocp4_prefix(self, typed):
+        fake = _FakeUninstallClient()
+        assert self._post(fake, {"mce_cluster": typed}).status_code == 202
+        assert fake.started[0][2].mce_cluster == "ocp4-prod-mce-bat-yam"
 
-    def test_unknown_fields_are_refused(self, client):
-        assert client.post(self.PATH, json={**self.BODY, "force": True}).status_code == 422
+    def test_one_name_already_being_removed_is_409(self):
+        fake = _FakeUninstallClient(running={self._id(self.SERVER)})
+        response = self._post(fake, {"server_names": self.SERVER.lower()})
+        assert response.status_code == 409 and self.SERVER.lower() in response.json()["detail"]
+
+    def test_a_start_temporal_refuses_is_502_with_its_reason(self):
+        fake = _FakeUninstallClient(fail_on=self._id(self.SERVER))
+        response = self._post(fake, {})
+        assert response.status_code == 502 and "Temporal unavailable" in response.json()["detail"]
+
+    def test_a_list_is_one_run_per_name_with_a_report(self):
+        third = "ocp-cisco-m6-bat-yam-64c-512gb-WZP3"
+        fake = _FakeUninstallClient(running={self._id(NAMES[1])}, fail_on=self._id(third))
+        response = self._post(fake, {"server_names": [*NAMES, third], "namespace": "lab-kv"})
+
+        assert response.status_code == 202
+        body = response.json()
+        assert (body["started"], body["already_running"], body["failed"]) == (1, 1, 1)
+        assert [(r["server_name"], r["workflow_id"], r["status"]) for r in body["results"]] == [
+            (NAMES[0], self._id(NAMES[0]), "started"),
+            (NAMES[1], self._id(NAMES[1]), "already_running"),
+            (third, self._id(third), "failed"),
+        ]
+        assert body["results"][2]["error"] == "Temporal unavailable"
+        # A refused name stops none of the others; each run is ONE server.
+        assert [(i, run_input.server_name, run_input.namespace) for i, _, run_input in fake.started] == [
+            (self._id(NAMES[0]), NAMES[0], "lab-kv")
+        ]
+
+    def test_a_list_of_one_is_still_a_report(self):
+        body = self._post(_FakeUninstallClient(), {"server_names": [self.SERVER]}).json()
+        assert body["started"] == 1 and len(body["results"]) == 1
+
+    @pytest.mark.parametrize(
+        ("body", "words"),
+        [
+            ({"server_names": []}, "lists no server"),
+            ({"server_names": ""}, "cannot be empty"),
+            ({"server_names": [NAMES[0], NAMES[0].lower()]}, "more than once"),
+            ({"server_names": [f"ocp-x-{n}" for n in range(21)]}, "at most 20"),
+            ({"server_names": None}, "server_names"),
+            ({"mce_cluster": ""}, "mce_cluster"),
+            ({"force": True}, "extra"),
+            ({"count": 2}, "extra"),
+        ],
+    )
+    def test_anything_else_is_422_and_starts_nothing(self, body, words):
+        fake = _FakeUninstallClient()
+        response = self._post(fake, body)
+        assert response.status_code == 422
+        assert words in response.text
+        assert fake.started == []
+
+    def test_server_names_is_required(self):
+        fake = _FakeUninstallClient()
+        response = _uninstall_client(fake).post(self.PATH, json={"mce_cluster": "ocp4-mce-bat-yam-01"})
+        assert response.status_code == 422 and "server_names" in response.text
+        assert fake.started == []
+
+    def test_the_old_server_name_field_points_at_server_names(self):
+        fake = _FakeUninstallClient()
+        response = _uninstall_client(fake).post(
+            self.PATH, json={"server_name": self.SERVER, "mce_cluster": "ocp4-mce-bat-yam-01"}
+        )
+        assert response.status_code == 422
+        assert "`server_name` is now `server_names`" in response.text
+        assert fake.started == []
+
+    def test_every_run_field_can_be_sent(self):
+        # Its own model, not a subclass of the run's input: a field added to
+        # RemoveServerFromMceInput must be added to the request too.
+        from shared.models.server_lifecycle import RemoveServerFromMceInput
+
+        run_fields = set(RemoveServerFromMceInput.model_fields) - {"server_name"}
+        assert run_fields <= set(router_module.RemoveServerFromMceRequest.model_fields)
 
 
 class TestPublishInfraEnvBoot:
@@ -654,6 +742,42 @@ class TestUpdateNodePool:
         assert response.status_code == 422 and "`scale_down_policy` OR `server_names`" in response.text
         assert fake.started == []
 
+    _EXAMPLE = {
+        "mce_cluster": "string", "cluster": "string", "nodepool": "string",
+        "replicas": "integer", "scale_down_policy": "", "server_names": "",
+    }
+
+    def test_swagger_offers_placeholders_not_a_made_up_cluster(self):
+        # The operator, 2026-11-26: Swagger otherwise makes up a random string
+        # matching `cluster`'s and `nodepool`'s pattern for the Example Value.
+        spec = self._client(_FakeNodePoolClient()).get("/openapi.json").json()
+        body = spec["paths"][self.PATH]["post"]["requestBody"]
+        media = body["content"]["application/json"]
+        assert media["example"] == self._EXAMPLE
+        # Merged into the generated body: the schema is still the model's.
+        assert media["schema"] == {"$ref": "#/components/schemas/UpdateNodePoolRequest"}
+        assert body["required"] is True
+
+    def test_the_example_sent_unedited_is_a_422_naming_replicas_only(self):
+        fake = _FakeNodePoolClient()
+        response = self._client(fake).post(self.PATH, json=self._EXAMPLE)
+        assert response.status_code == 422
+        assert [error["loc"] for error in response.json()["detail"]] == [["body", "replicas"]]
+        assert fake.started == []
+
+    def test_the_example_filled_in_leaves_the_empty_fields_unsent(self):
+        fake = _FakeNodePoolClient()
+        filled = self._EXAMPLE | self.BODY
+        assert self._client(fake).post(self.PATH, json=filled).status_code == 202
+        [(_id, _queue, run_input)] = fake.started
+        assert (run_input.scale_down_policy, run_input.server_names) == (None, None)
+
+    @pytest.mark.parametrize("empty", ["scale_down_policy", "server_names"])
+    def test_one_empty_field_next_to_the_other_set_is_no_conflict(self, empty):
+        fake = _FakeNodePoolClient()
+        other = {"scale_down_policy": "fewest-pods"} if empty == "server_names" else {"server_names": "ocp-a"}
+        assert self._client(fake).post(self.PATH, json=self.BODY | other | {empty: ""}).status_code == 202
+
 
 # --- uninstall-server-from-hc -----------------------------------------------------------------
 
@@ -806,64 +930,83 @@ class TestUninstallServer:
         assert run_fields <= set(router_module.UninstallServerFromHcRequest.model_fields)
 
 
-class TestTheHiddenAllowUnhealthy:
-    """`allow_unhealthy`: an option on purpose absent from every public surface (CLAUDE.md §4).
+class TestMaxHealth:
+    """`max_health`: the worst server-scan tier a run accepts (the operator, 2026-11-26).
 
-    The operator's "easter egg": a person in an incident who knows it can install
-    a NAMED server whose own health fails a check. Nobody browsing Swagger, the
-    docs site or a UI should find it — but it must keep working, so it is
-    pinned here rather than looking like dead code.
+    It replaced the hidden `allow_unhealthy`: a level, shown in Swagger with its
+    default, for a pool draw and named servers alike.
     """
 
-    def test_it_is_not_in_the_openapi_schema(self, client):
-        spec = client.get("/openapi.json")
+    _TIERS = ["HEALTHY", "WARNING", "MAJOR", "CRITICAL"]
 
-        assert spec.status_code == 200
-        assert "unhealthy" not in spec.text.lower()
-        schema = spec.json()["components"]["schemas"]["AddServerToMceRequest"]
+    def test_swagger_shows_it_with_every_tier_and_healthy_as_the_default(self, client):
+        schema = client.get("/openapi.json").json()["components"]["schemas"]["AddServerToMceRequest"]
+        field = schema["properties"]["max_health"]
+
+        assert field["enum"] == self._TIERS
+        assert field["default"] == "HEALTHY"
+        assert "max_health" not in schema.get("required", [])
         assert "allow_unhealthy" not in schema["properties"]
 
-    def test_it_is_not_in_the_whole_apis_openapi_either(self):
-        # The real entrypoint, every domain mounted. openapi() builds the
-        # document without running the lifespan, so no Temporal is needed.
-        from workflow_domains.api import app
+    def test_unsent_every_run_asks_for_healthy(self, client, fake):
+        assert client.post(PATH, json=BODY).status_code == 202
+        assert fake.args[0].input.max_health == "HEALTHY"
 
-        assert "unhealthy" not in json.dumps(app.openapi()).lower()
-
-    @pytest.mark.parametrize("names", [NAMES[0], NAMES])
-    def test_a_named_install_carries_it_into_each_run(self, client, fake, names):
-        response = client.post(PATH, json={**BODY, "server_names": names, "allow_unhealthy": True})
+    @pytest.mark.parametrize("tier", _TIERS)
+    @pytest.mark.parametrize(
+        "extra",
+        [{}, {"count": 2}, {"server_names": NAMES[0]}, {"server_names": NAMES}],
+        ids=["pool", "count", "one-name", "names"],
+    )
+    def test_each_tier_is_carried_into_every_run(self, client, fake, tier, extra):
+        response = client.post(PATH, json={**BODY, **extra, "max_health": tier})
 
         assert response.status_code == 202
-        assert fake.args and all(a.input.allow_unhealthy is True for a in fake.args)
+        assert fake.args and all(a.input.max_health == tier for a in fake.args)
 
-    def test_unsent_it_is_false_and_not_even_in_the_runs_payload(self, client, fake):
-        # Serialized as `false` into every run's input it would show the knob to
-        # anyone browsing a run in the Temporal UI.
+    @pytest.mark.parametrize("sent", ["major", "Major", "mAjOr", "MAJOR"])
+    def test_any_case_is_accepted_and_the_run_carries_server_scans_spelling(self, client, fake, sent):
+        # The operator, 2026-11-26: case does not matter to the caller; the run's
+        # input — and so server-scan, history and the Temporal UI — sees MAJOR.
+        assert client.post(PATH, json={**BODY, "max_health": sent}).status_code == 202
+        assert fake.args[0].input.max_health == "MAJOR"
+
+    @pytest.mark.parametrize("value", ["UNKNOWN", "unknown", "INFO", "high", " MAJOR", "", 2, None])
+    def test_anything_but_a_tier_is_422(self, client, fake, value):
+        # UNKNOWN is in no tier (server-scan answers it with a 400); whitespace
+        # around a tier and a null are not one either.
+        response = client.post(PATH, json={**BODY, "max_health": value})
+        assert response.status_code == 422
+        assert "max_health" in response.text
+        assert not fake.args
+
+    @pytest.mark.parametrize("value", [True, False])
+    @pytest.mark.parametrize("extra", [{}, {"server_names": NAMES[0]}], ids=["pool", "named"])
+    def test_allow_unhealthy_was_replaced_and_says_by_what(self, client, fake, value, extra):
+        response = client.post(PATH, json={**BODY, **extra, "allow_unhealthy": value})
+
+        assert response.status_code == 422
+        assert "`allow_unhealthy` was removed" in response.text
+        assert "`max_health`" in response.text
+        assert not fake.args
+
+    def test_no_run_carries_allow_unhealthy_any_more(self, client, fake):
+        # On the run's input only for runs recorded with it: quiet at its
+        # default, so a new run's payload does not even name it.
         assert client.post(PATH, json={**BODY, "server_names": NAMES[0]}).status_code == 202
         run_input = fake.args[0].input
         assert run_input.allow_unhealthy is False
         assert b"allow_unhealthy" not in to_json(run_input)
 
-    @pytest.mark.parametrize("extra", [{}, {"count": 2}], ids=["pool", "count"])
-    def test_a_pool_draw_cannot_ask_for_it(self, client, fake, extra):
-        response = client.post(PATH, json={**BODY, **extra, "allow_unhealthy": True})
-
-        assert response.status_code == 422
-        assert "only applies to servers named in `server_names`" in response.text
-        assert not fake.args
-
-    def test_false_on_a_pool_draw_is_harmless(self, client, fake):
-        assert client.post(PATH, json={**BODY, "allow_unhealthy": False}).status_code == 202
-
 
 class TestTheHiddenExpertFields:
     """`namespace`, `labels`: out of Swagger, still working (the operator, 2026-11-09).
 
-    A request in Swagger is `infra_env` + `mce_cluster` + `count` or `server_names`.
-    The expert knobs are hidden there — and must keep their defaults unsent and
-    do exactly what they did when sent, so they are pinned here. (`candidate_count`
-    was the third, until each run was allocated one server: now a 422.)
+    A request in Swagger is `infra_env` + `mce_cluster` + `count` or `server_names`,
+    and `max_health`. The expert knobs are hidden there — and must keep their
+    defaults unsent and do exactly what they did when sent, so they are pinned
+    here. (`candidate_count` was the third, until each run was allocated one
+    server: now a 422.)
     """
 
     _HIDDEN = ("namespace", "labels")
@@ -872,7 +1015,9 @@ class TestTheHiddenExpertFields:
         spec = client.get("/openapi.json").json()
         schema = spec["components"]["schemas"]["AddServerToMceRequest"]
         assert not set(self._HIDDEN) & set(schema["properties"])
-        assert set(schema["properties"]) == {"infra_env", "mce_cluster", "server_names", "count"}
+        assert set(schema["properties"]) == {
+            "infra_env", "mce_cluster", "server_names", "count", "max_health",
+        }
         route = json.dumps(spec["paths"][PATH]) + json.dumps(schema)
         assert "candidate_count" not in route and "`labels`" not in route
 

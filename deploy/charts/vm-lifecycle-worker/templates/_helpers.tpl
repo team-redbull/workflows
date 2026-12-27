@@ -10,7 +10,7 @@ rest of the stack expects (CLAUDE.md §2: `-worker` names the pod). */}}
 {{- end -}}
 
 {{- define "vlw.serviceAccountName" -}}
-{{- default (include "vlw.fullname" .) .Values.serviceAccount.name -}}
+{{- default (include "vlw.fullname" .) (dig "name" "" (.Values.serviceAccount | default dict)) -}}
 {{- end -}}
 
 {{/* The limb's own ConfigMap, named after the DOMAIN (CLAUDE.md §2/§8, `<domain>-config`). */}}

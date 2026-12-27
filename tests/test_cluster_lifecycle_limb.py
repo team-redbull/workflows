@@ -19,7 +19,7 @@ import pytest
 from temporalio.testing import ActivityEnvironment
 
 from activities.cluster_lifecycle import activities as limb
-from activities.cluster_lifecycle import day1_clusters, day1_writer, day2_sigs, git_provider
+from activities.cluster_lifecycle import csi_folder, day1_clusters, day1_writer, day2_sigs, git_provider, nncp_values
 from shared.exceptions import Day1QueryInvalidError
 from shared.models.cluster_lifecycle import (
     ClusterFilePublishRequest,
@@ -35,7 +35,17 @@ from shared.models.cluster_lifecycle import (
     MergeRequestRequest,
     MergeRequestState,
 )
-from shared.models.segment_lifecycle import DhcpValues, SegmentType
+from shared.models.segment_lifecycle import (
+    CsiFolder,
+    CsiFolderRequest,
+    DhcpValues,
+    NncpSegment,
+    NncpTarget,
+    NncpTargetRequest,
+    NncpValuesPublication,
+    NncpValuesRequest,
+    SegmentType,
+)
 from shared.models.vm_lifecycle import KvClusterList, KvClusterListRequest
 
 CLUSTER = "ocp4-prep-e2e-site2-a"
@@ -64,9 +74,10 @@ async def test_inspect_hands_the_settings_and_the_request_to_the_writer(env, mon
     monkeypatch.setattr(day1_writer, "inspect", fake_inspect)
     target = await env.run(limb.inspect_cluster_target, ClusterTargetRequest(cluster=CLUSTER, mce="ocp4-prep-mce-site2-a", values="x: 1\n"))
     assert target.site == "site2"
+    # The sigs are this worker's DAY2_SIGS (conftest: ["redbull", "data-eng"]), never the request's or the file's.
     assert seen == {
         "repo_url": "https://git.test/team/gitops-day1-platform-config.git", "token": "test-git-token",
-        "cluster": CLUSTER, "mce": "ocp4-prep-mce-site2-a", "values": "x: 1\n",
+        "cluster": CLUSTER, "mce": "ocp4-prep-mce-site2-a", "values": "x: 1\n", "day2_sigs": ["redbull", "data-eng"],
     }
 
 
@@ -253,7 +264,7 @@ async def test_list_day1_clusters_answers_from_day1_main_with_the_commit_it_read
         ("ocp4-prod-kv-five-az1-b", "b", "az1", "kv", "five", "ocp4-prod-seed-five-az1-a"),
     ]
     first, second = listed.clusters
-    assert second.problems == [] and len(first.problems) == 1 and "zone 'az2'" in first.problems[0]  # listed, with its problem
+    assert first.problems == [] and second.problems == []  # a NodePool's zone label is not read
     assert (first.cluster_name, first.hosted_cluster, first.hosted_cluster_namespace, first.path) == (
         "prod-kv-five-az1-a", "openshift-prod-kv-five-az1-a", "hcp-prod-kv-five-az1-a",
         f"{seed}/ocp4-prod-kv-five-az1-a.yaml")
@@ -286,8 +297,8 @@ async def test_list_kv_clusters_answers_a_zones_clusters_oldest_first_with_the_b
         f"{seed}/ocp4-prod-kv-five-az1-c.yaml": _ZONED.format(zone="az1"),
         f"{seed}/ocp4-prod-kv-five-az1-a.yaml": _ZONED.format(zone="az1"),
         f"{second}/ocp4-prod-kv-five-az1-b.yaml": _ZONED.format(zone="az1"),  # the zone's second seed: one order
-        f"{seed}/ocp4-prod-kv-five-az1-d.yaml": _ZONED.format(zone="az2"),     # its NodePools name another zone
-        f"{seed}/ocp4-prod-kv-five-az1-e.yaml": "mastertag: 4.19.1\n",        # no NodePool, so no zone at all
+        f"{seed}/ocp4-prod-kv-five-az1-d.yaml": _ZONED.format(zone="az2"),     # its NodePools name another zone: not read
+        f"{seed}/ocp4-prod-kv-five-az1-e.yaml": "mastertag: 4.19.1\n",        # no NodePool: not read either
         f"{seed}/ocp4-test-kubevirt-five.yaml": _ZONED.format(zone="az1"),     # a name off the convention
         f"{other}/ocp4-prod-kv-five-az2-f.yaml": _ZONED.format(zone="az2"),    # another zone's seed
         "sites/five/mces/ocp4-prep-seed-five-az1-a/hostedClusters/ocp4-prep-kv-five-az1-a.yaml":
@@ -304,24 +315,25 @@ async def test_list_kv_clusters_answers_a_zones_clusters_oldest_first_with_the_b
         ("ocp4-prod-kv-five-az1-a", "a", "az1"),
         ("ocp4-prod-kv-five-az1-b", "b", "az1"),
         ("ocp4-prod-kv-five-az1-c", "c", "az1"),
-        ("ocp4-prod-kv-five-az1-d", "d", None),          # listed, never confirmed for this zone
-        ("ocp4-prod-kv-five-az1-e", "e", None),
+        ("ocp4-prod-kv-five-az1-d", "d", "az1"),         # the folder and the name say az1
+        ("ocp4-prod-kv-five-az1-e", "e", "az1"),
         ("ocp4-test-kubevirt-five", None, None),         # no place in the order, last
     ]
     by_name = {c.name: c for c in listed.clusters}
     assert by_name["ocp4-prod-kv-five-az1-a"].problems == []
     assert by_name["ocp4-prod-kv-five-az1-b"].problems == []
-    assert "zone 'az2'" in by_name["ocp4-prod-kv-five-az1-d"].problems[0]
-    assert "no NodePool" in by_name["ocp4-prod-kv-five-az1-e"].problems[0]
+    assert by_name["ocp4-prod-kv-five-az1-d"].problems == []
+    assert by_name["ocp4-prod-kv-five-az1-e"].problems == []
     assert "ocp4-<lifecycle>-kv-<site>-<zone>-<id>" in by_name["ocp4-test-kubevirt-five"].problems[0]
     first = by_name["ocp4-prod-kv-five-az1-a"]
     assert (first.cluster_name, first.hosted_cluster, first.path) == (
         "prod-kv-five-az1-a", "openshift-prod-kv-five-az1-a", f"{seed}/ocp4-prod-kv-five-az1-a.yaml")
-    # What create-vm will use of it: exactly the three confirmed for the zone, oldest first.
+    # What create-vm will use of it: exactly the five confirmed for the zone, oldest first.
     from workflow_domains.vm_lifecycle.create_vm import usable
 
     assert [c.name for c in listed.clusters if usable(c, "az1")] == [
-        "ocp4-prod-kv-five-az1-a", "ocp4-prod-kv-five-az1-b", "ocp4-prod-kv-five-az1-c"]
+        "ocp4-prod-kv-five-az1-a", "ocp4-prod-kv-five-az1-b", "ocp4-prod-kv-five-az1-c",
+        "ocp4-prod-kv-five-az1-d", "ocp4-prod-kv-five-az1-e"]
 
     prep = await env.run(limb.list_kv_clusters, KvClusterListRequest(site="five", zone="az1", lifecycle="prep"))
     assert [(c.name, c.zone) for c in prep.clusters] == [("ocp4-prep-kv-five-az1-a", "az1")]
@@ -410,3 +422,103 @@ def test_the_boundary_models_take_what_an_older_or_newer_side_sends():
         "hosted_cluster_namespace": "ns", "path": "p", "future": True,
     })
     assert (entry.env, entry.zone, entry.id, entry.problems) == (None, None, None, [])
+
+
+# --- allocate-pflex-segment's three: shared with the segment-lifecycle domain -------------------
+
+_PFLEX_LOCATION = dict(site="site1", env="prod", kind="hosted", mce="ocp4-prod-mce-site1-a", cluster_folder="ocp4-prod-herzi-site1")
+_BLOCK_URL = "https://git.test/redbull/gitops-day2-prod/sigs/block.git"
+_REDBULL_URL = "https://git.test/redbull/gitops-day2-prod/sigs/redbull.git"
+
+
+async def test_the_csi_folder_is_read_in_the_block_sig_whatever_the_request(env, monkeypatch):
+    """Which sig is read is a constant: the request names a branch and a cluster, never a repo."""
+    seen = {}
+
+    async def fake_read(**kwargs):
+        seen.update(kwargs)
+        return CsiFolder(path="p/csi/csi.yaml", branch=kwargs["request"].branch, revision="c" * 40,
+                         extra_values_file="values-pflex-site1-a.yaml", storage_name="pflex-site1-a")
+
+    monkeypatch.setattr(csi_folder, "read", fake_read)
+    request = CsiFolderRequest(**_PFLEX_LOCATION, branch="feature/add-csi-herzi")
+    folder = await env.run(limb.read_csi_folder, request)
+    assert folder.storage_name == "pflex-site1-a"
+    assert seen == {"repo_url": _BLOCK_URL, "token": "test-git-token", "request": request}
+
+
+async def test_the_nncp_target_is_inspected_in_the_redbull_sig(env, monkeypatch):
+    seen = {}
+
+    async def fake_inspect(**kwargs):
+        seen.update(kwargs)
+        return NncpTarget(branch="main", revision="d" * 40, registering_folder="f", values_path="f/nncp-pf/values.yaml",
+                          values_exists=False, deploy_config=None, deploy_config_candidates=["operators/nncp-pf/nncp-pf.yaml"])
+
+    monkeypatch.setattr(nncp_values, "inspect", fake_inspect)
+    request = NncpTargetRequest(**_PFLEX_LOCATION)
+    target = await env.run(limb.inspect_nncp_target, request)
+    assert target.deploy_config is None and target.values_exists is False
+    assert seen == {"repo_url": _REDBULL_URL, "token": "test-git-token", "request": request}
+
+
+async def test_the_nncp_values_are_published_to_the_redbull_sig_with_the_day2_token(env, monkeypatch):
+    from shared.settings.cluster_lifecycle import ClusterLifecycleActivitySettings
+
+    monkeypatch.setenv("DAY2_GIT_TOKEN", "sig-token")
+    monkeypatch.setattr(limb, "_settings", ClusterLifecycleActivitySettings())
+    seen = {}
+
+    async def fake_publish(**kwargs):
+        seen.update(kwargs)
+        return NncpValuesPublication(path="f/nncp-pf/values.yaml", branch="main", changed=True, commit_sha="e" * 40)
+
+    monkeypatch.setattr(nncp_values, "publish", fake_publish)
+    request = NncpValuesRequest(
+        **_PFLEX_LOCATION, cluster="prod-herzi-site1", storage_name="pflex-site1-a", cluster_seg="111.43.2",
+        segments=[NncpSegment(id=347, ip="10.1.2")],
+    )
+    publication = await env.run(limb.publish_nncp_values, request)
+    assert publication.changed and publication.commit_sha == "e" * 40
+    assert seen == {"repo_url": _REDBULL_URL, "token": "sig-token", "request": request}
+
+
+
+# --- release-pflex-segment's two: the same sigs, the same token ------------------------------
+
+
+async def test_the_csi_removal_is_inspected_in_the_block_sig_whatever_the_request(env, monkeypatch):
+    from shared.models.segment_lifecycle import CsiRemoval, CsiRemovalRequest
+
+    seen = {}
+
+    async def fake_inspect(**kwargs):
+        seen.update(kwargs)
+        return CsiRemoval(path="p/csi", branch=kwargs["request"].branch, revision="c" * 40, default_branch="main",
+                          default_revision="d" * 40, csi_file="p/csi/csi.yaml", storage_name="pflex-site1-a")
+
+    monkeypatch.setattr(csi_folder, "inspect_removal", fake_inspect)
+    request = CsiRemovalRequest(**_PFLEX_LOCATION, branch="remove-csi-herzi")
+    removal = await env.run(limb.inspect_csi_removal, request)
+    assert removal.storage_name == "pflex-site1-a"
+    assert seen == {"repo_url": _BLOCK_URL, "token": "test-git-token", "request": request}
+
+
+async def test_the_nncp_folders_are_removed_in_the_redbull_sig_with_the_day2_token(env, monkeypatch):
+    from shared.models.segment_lifecycle import NncpRemoval, NncpRemovalRequest
+    from shared.settings.cluster_lifecycle import ClusterLifecycleActivitySettings
+
+    monkeypatch.setenv("DAY2_GIT_TOKEN", "sig-token")
+    monkeypatch.setattr(limb, "_settings", ClusterLifecycleActivitySettings())
+    seen = {}
+
+    async def fake_remove(**kwargs):
+        seen.update(kwargs)
+        return NncpRemoval(branch="main", folders=["f/nncp-pf"], removed=["f/nncp-pf/values.yaml"], changed=True,
+                           commit_sha="e" * 40)
+
+    monkeypatch.setattr(nncp_values, "remove", fake_remove)
+    request = NncpRemovalRequest(**_PFLEX_LOCATION, cluster="prod-herzi-site1", storage_name="pflex-site1-a")
+    removal = await env.run(limb.remove_nncp_folders, request)
+    assert removal.changed and removal.removed == ["f/nncp-pf/values.yaml"]
+    assert seen == {"repo_url": _REDBULL_URL, "token": "sig-token", "request": request}

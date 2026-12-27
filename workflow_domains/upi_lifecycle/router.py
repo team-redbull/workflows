@@ -12,7 +12,7 @@ import re
 from typing import Annotated, Any, Literal
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from temporalio.client import Client
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -37,6 +37,8 @@ from workflow_domains.upi_lifecycle.create_upi_cluster import CreateUpiClusterWo
 router = APIRouter(prefix="/workflows/upi-lifecycle", tags=["upi-lifecycle"])
 
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+# The two forms the installer takes in `rootDeviceHints.deviceName`; it refuses any other link.
+_ROOT_DEVICE = re.compile(r"/dev/([A-Za-z0-9_-]+|disk/by-path/[A-Za-z0-9._:+-]+)")
 MAX_MCE_VALUES_CHARS = 64 * 1024
 
 
@@ -136,7 +138,10 @@ class AddServerToUpiRequest(BaseModel):
                              examples=["ocp-r760-tlv-abc1234"])
     root_device: str = Field(min_length=1, description="The install disk, a `/dev/` path (nodes-config "
                              "`rootDeviceHints.deviceName`). Required, no default: `/dev/sdX` names can change "
-                             "between boots; a `/dev/disk/by-path/...` link is stable.", examples=["/dev/disk/by-path/pci-0000:00:17.0-ata-1"])
+                             "between boots. Best `/dev/disk/by-path/<ID_PATH>`, with the ID_PATH that `udevadm info "
+                             "-q property -n /dev/sda` prints on the server: the installer matches exactly that link. "
+                             "`/dev/disk/by-id/...` is refused, the installer does not take it.",
+                             examples=["/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0"])
     bond_mode: Literal["802.3ad", "active-backup"] = Field(default="802.3ad", description="bond0's mode; the "
                                                            "switch ports are configured for 802.3ad.")
     join_timeout_minutes: int = Field(default=90, ge=10, le=480, description="How long the run waits for the "
@@ -165,12 +170,21 @@ class AddServerToUpiRequest(BaseModel):
     @field_validator("root_device")
     @classmethod
     def _root_device(cls, value: str) -> str:
-        if not re.fullmatch(r"/dev/[A-Za-z0-9/_.:-]+", value):
-            raise ValueError(f"root_device {value!r} must be a /dev/ path")
+        if not _ROOT_DEVICE.fullmatch(value):
+            raise ValueError(f"root_device {value!r} must be /dev/<name> or /dev/disk/by-path/<ID_PATH>: the "
+                             "installer takes no other form")
         return value
 
     def run_input(self) -> AddServerToUpiInput:
         return AddServerToUpiInput(**self.model_dump())
+
+
+def _each_parameter_once(request: Request) -> None:
+    """A repeated query parameter is a 422: the last one would win silently, and one of them picks the disk to wipe."""
+    names = [name for name, _ in request.query_params.multi_items()]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise HTTPException(status_code=422, detail=f"sent more than once: {', '.join(repeated)}")
 
 
 def _conflict(workflow: str, workflow_id: str) -> HTTPException:
@@ -206,7 +220,8 @@ async def start_create_upi_cluster(
     return StartWorkflowResponse(workflow_id=handle.id, run_id=handle.result_run_id or "")
 
 
-@router.post("/add-server-to-upi", status_code=202, response_model=StartWorkflowResponse)
+@router.post("/add-server-to-upi", status_code=202, response_model=StartWorkflowResponse,
+             dependencies=[Depends(_each_parameter_once)])
 async def start_add_server_to_upi(
     params: Annotated[AddServerToUpiRequest, Query()], client: Client = Depends(get_temporal_client)
 ) -> StartWorkflowResponse:

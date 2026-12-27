@@ -174,7 +174,7 @@
 
   <section id="start">
     <div class="sec-head"><h2>How you start it and how you watch it</h2></div>
-    <pre><code>POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&amp;server_name=ocp-r760-tlv-abc1234&amp;root_device=/dev/disk/by-path/pci-0000:00:17.0-ata-1
+    <pre><code>POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&amp;server_name=ocp-r760-tlv-abc1234&amp;root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
 
 required   cluster                the UPI cluster, as create-upi-cluster was given it
            server_name            the server in server-scan; lowercased, also the Node's name
@@ -186,7 +186,11 @@ optional   bond_mode              802.3ad (default) | active-backup
 <p>Query parameters, no body, like provision-cluster: Swagger shows one input per parameter, and an optional one left
 empty is not sent. <code>root_device</code> has no default: <code>/dev/sdX</code> names can change between boots and
 between vendors (a server with a boot RAID card, a data RAID and virtual-media drives), so the caller names the disk; a
-<code>/dev/disk/by-path/...</code> link is stable. Node labels and a hostname are not parameters (2026-12-27): the Node is named after its server, so a
+<code>/dev/disk/by-path/...</code> link is stable. Take it from the server itself: <code>/dev/disk/by-path/</code> plus the
+<code>ID_PATH</code> that <code>udevadm info -q property -n /dev/sda</code> prints. The installer compares the whole string, and up
+to OpenShift 4.22 with that link only: a SATA disk has a second one (<code>…-ata-1</code> beside <code>…-ata-1.0</code>) that it does
+not know, and a disk it cannot find ends in <code>NodeJoinTimeoutError</code>. <code>/dev/disk/by-id/...</code> is a 422: the
+installer takes no such link. A parameter sent twice is a 422 too. Node labels and a hostname are not parameters (2026-12-27): the Node is named after its server, so a
 Ready Node of that name is the server.</p>
 <p>One server a run; several servers are several requests (their runs go in parallel). The cluster's
 <code>upi-server-worker</code> must be deployed in it (<code>deploy/charts/upi-server-worker</code>), or the run waits,

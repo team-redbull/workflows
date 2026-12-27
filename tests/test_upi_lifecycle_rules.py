@@ -149,7 +149,7 @@ def test_the_edge_refuses_what_the_run_would():
         CreateUpiClusterRequest(cluster="Bad_Name", site="tlv", kind="standalone")
     with pytest.raises(ValueError, match="only for kind `mce`"):
         CreateUpiClusterRequest(cluster="ocp4-x", site="tlv", kind="standalone", mce_values="a: 1")
-    disk = "/dev/disk/by-path/pci-0000:00:17.0-ata-1"
+    disk = "/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0"
     run = AddServerToUpiRequest(cluster="ocp4-x", server_name="OCP-R760-1", root_device=disk).run_input()
     assert (run.server_name, run.root_device) == ("OCP-R760-1", disk)
     with pytest.raises(ValueError):

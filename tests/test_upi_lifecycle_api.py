@@ -11,7 +11,7 @@ from workflow_domains.routers.deps import get_temporal_client
 from workflow_domains.upi_lifecycle import router as router_module
 
 PATH = "/workflows/upi-lifecycle/add-server-to-upi"
-DISK = "/dev/disk/by-path/pci-0000:00:17.0-ata-1"
+DISK = "/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0"
 PARAMS = {"cluster": "ocp4-prod-mce-tlv-a", "server_name": "OCP-R760-TLV-ABC1234", "root_device": DISK}
 
 
@@ -53,6 +53,12 @@ def test_the_required_parameters_start_a_run_with_the_defaults(client, fake):
     assert (run.hostname, run.bond_mode, run.join_timeout_minutes, run.node_labels) == (None, "802.3ad", 90, {})
 
 
+@pytest.mark.parametrize("disk", ["/dev/sda", "/dev/nvme0n1", "/dev/disk/by-path/pci-0000:3b:00.0-nvme-1"])
+def test_the_disk_forms_the_installer_takes(client, fake, disk):
+    assert client.post(PATH, params={**PARAMS, "root_device": disk}).status_code == 202
+    assert fake.args[0].input.root_device == disk
+
+
 def test_an_empty_optional_parameter_is_not_given(client, fake):
     response = client.post(PATH, params={**PARAMS, "requested_by": "", "bond_mode": "active-backup"})
 
@@ -63,6 +69,8 @@ def test_an_empty_optional_parameter_is_not_given(client, fake):
 @pytest.mark.parametrize("params", [
     {k: v for k, v in PARAMS.items() if k != "root_device"},   # no default install disk
     {**PARAMS, "root_device": "sda"},                          # not a /dev/ path
+    {**PARAMS, "root_device": "/dev/disk/by-id/wwn-0x5000"},   # the installer takes no by-id link
+    {**PARAMS, "root_device": [DISK, "/dev/sda"]},             # the last one would win
     {**PARAMS, "node_labels": "a=b"},                          # not a parameter
     {**PARAMS, "hostname": "worker-1"},                        # nor this: the Node is named after its server
     {**PARAMS, "server_name": "ocp_r760"},                     # so the server's name must be one a Node can have

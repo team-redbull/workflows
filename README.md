@@ -1106,7 +1106,7 @@ refused until a person destroys it. See the
 ### `add-server-to-upi` — one bare-metal server into a UPI cluster as a Node
 
 ```
-POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_name=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:00:17.0-ata-1
+POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_name=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
 ```
 
 Query parameters, no body (optional: `bond_mode`, `join_timeout_minutes`, `requested_by`);

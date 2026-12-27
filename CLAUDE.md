@@ -256,6 +256,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   operator, 2026-12-27): `/dev/sdX` can name another disk on another boot or vendor, and choosing
   the disk from server-scan's storage data was judged too complicated, so the caller names it.
   The worker refuses a run without one (`NodeImageBuildError`); do not add a default back.
+  Only `/dev/<name>` or `/dev/disk/by-path/<ID_PATH>`: the installer refuses by-id, and up to 4.22
+  matches a by-path only as udev's ID_PATH (not a SATA disk's second, `ata-1` link).
   The same day its route took QUERY parameters like provision-cluster's (Swagger: one input
   each) and dropped `node_labels` (a query string has no map; the operator sets none).
 - **Brain is ONE deployment for every domain**, not one per workflow — the `workflows-orchestrator`

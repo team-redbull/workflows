@@ -230,7 +230,10 @@ jobs:
   # convention slip is a red run here, not a workflow stuck RUNNING in production.
   # `main` runs the whole suite, a branch the tests its change can reach (`changes`).
   # Eight at once on the runner's four CPUs (pytest-xdist): most of a test's time is
-  # waiting for its own Temporal test server, not computing.
+  # waiting for its own Temporal test server, not computing. That server, starved of CPU,
+  # now and then loses a timer (2026-12-28: one 31 minutes overdue on its own clock), so a
+  # test that fails with tests/manual_time.py's two messages for a stuck server is run
+  # again, twice at most; any other failure is final. The summary counts the reruns.
   # Before it, seconds long, the dead-code gates (configured in pyproject.toml, pinned in
   # requirements-dev.txt): unused code fails the run like a red test.
   test:
@@ -260,7 +263,10 @@ jobs:
       - name: Tests (all on main, on a branch the ones the change can reach)
         env:
           TESTS: ${{ needs.changes.outputs.tests }}
-        run: python -m pytest -q -n 8 --durations=10 ${TESTS}
+        run: >-
+          python -m pytest -q -n 8 --durations=10
+          --reruns 2 --only-rerun "runs were still going after" --only-rerun "the test server did not jump"
+          ${TESTS}
 
   build-workflow-brain:
     # FIRST, and alone: every other image's job waits for this one. A new brain is

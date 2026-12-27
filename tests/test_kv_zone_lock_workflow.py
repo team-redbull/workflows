@@ -681,7 +681,7 @@ class TestAStormOfRuns:
                     if rng.random() < 0.5:
                         await h.advance(timedelta(seconds=rng.randrange(1, 90)))
             alive = [(kind, handle) for kind, handle in zip(kinds, handles, strict=True) if kind != "terminated"]
-            outcomes = await h.results(*(handle for _, handle in alive), step=timedelta(seconds=20), limit=240)
+            outcomes = await h.results(*(handle for _, handle in alive), step=timedelta(seconds=20), limit=90)
             held = []
             for (kind, _), outcome in zip(alive, outcomes, strict=True):
                 if kind != "give-up":

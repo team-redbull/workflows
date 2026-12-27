@@ -3302,7 +3302,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   IT RUNS EVERYTHING: a requirements file, `tests/conftest.py`, a history, a page, a deleted module,
   a crash of the script. NOT one job per domain: a new test file would have to be assigned by hand,
   one left out would never run, and `shared/` belongs to none. Tests therefore run in ANY order and
-  beside each other: one may not lean on what another imported or left behind.
+  beside each other: one may not lean on what another imported or left behind. The
+  time-skipping test server loses a timer now and then when short of CPU, so CI reruns a test,
+  twice at most, that fails with one of `tests/manual_time.py`'s two messages for a stuck server;
+  never widen that to other failures.
 - **Unused code fails CI's `test` job** (2026-12-05), in three gates that run before the suite:
   `ruff check .` (F401 and F841 only, unused imports and locals: the repo runs no style
   linter), `vulture` (unused functions, classes, methods, attributes and variables, at its

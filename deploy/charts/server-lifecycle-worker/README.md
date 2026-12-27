@@ -402,7 +402,7 @@ exactly that one. This worker then writes, for the VM:
 | object | name | what differs from a bare-metal host |
 | --- | --- | --- |
 | NMStateConfig | `<vm>` | ONE NIC, `enp1s0`, no bond; the VLAN (`enp1s0.<vlan>`, DHCP) straight on it. Created FIRST |
-| Secret | `kubevirt-cred-<vm>` | `KUBEVIRT_BMC_USERNAME` / `KUBEVIRT_BMC_PASSWORD` |
+| Secret | `<vm>` | `KUBEVIRT_BMC_USERNAME` / `KUBEVIRT_BMC_PASSWORD` |
 | BareMetalHost | `<vm>` | `bmc.address: redfish-virtualmedia://<host>/redfish/v1/Systems/<vm>`, boot MAC = the VM's |
 
 `<host>` is `kubevirt.bmcHostTemplate` with `{kv_cluster}` replaced by the KV

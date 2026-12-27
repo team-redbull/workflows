@@ -121,11 +121,34 @@ class TestTheActivities:
 
             return CreatedResource(kind="Secret", name=body["metadata"]["name"], changed=True)
 
+        async def _absent(namespace, name):
+            return False
+
         monkeypatch.setattr(activities.cluster_api, "create_secret_if_absent", _create)
+        monkeypatch.setattr(activities.cluster_api, "secret_exists", _absent)
         created = await ActivityEnvironment().run(activities.create_bmc_secret, _request())
 
-        assert created.name == f"standalone-cred-{SERVER.lower()}"
+        assert created.name == SERVER.lower()
         assert written[0]["data"] == {
             "username": base64.b64encode(b"ADMIN").decode(),
             "password": base64.b64encode(b"pw").decode(),
         }
+
+    async def test_a_secret_under_the_legacy_vendor_name_is_the_servers_own(self, tmp_path: Path, monkeypatch) -> None:
+        _secret(tmp_path, {f"{SERVER.lower()}.username": "ADMIN", f"{SERVER.lower()}.password": "pw"})
+        monkeypatch.setattr(activities._settings, "standalone_bmc_credentials_dir", str(tmp_path))
+        asked: list[str] = []
+
+        async def _exists(namespace, name):
+            asked.append(name)
+            return True
+
+        async def _never(namespace, body):
+            raise AssertionError("a second Secret was written")
+
+        monkeypatch.setattr(activities.cluster_api, "secret_exists", _exists)
+        monkeypatch.setattr(activities.cluster_api, "create_secret_if_absent", _never)
+        created = await ActivityEnvironment().run(activities.create_bmc_secret, _request())
+
+        assert asked == [f"standalone-cred-{SERVER.lower()}"]
+        assert (created.name, created.changed) == (f"standalone-cred-{SERVER.lower()}", False)

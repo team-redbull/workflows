@@ -83,7 +83,12 @@ from activities.server_lifecycle.server_scan import fetch_available_servers
 # update-nodepool's day1 reader and replicas editor: the cluster-upgrade hub limb's
 # technology module, called with this limb's own DAY1_* settings.
 from activities.upgrade_gitops import day1_repo
-from shared.bmc_address import KUBEVIRT_BMC_VENDOR, k8s_resource_name, nmstate_config_names
+from shared.bmc_address import (
+    KUBEVIRT_BMC_VENDOR,
+    k8s_resource_name,
+    legacy_bmc_secret_name,
+    nmstate_config_names,
+)
 from shared.infraenv_names import CREATED_BY_LABEL, KV_CLUSTER_LABEL
 from shared.exceptions import (
     AgentBindingChangedError,
@@ -963,9 +968,17 @@ async def check_bmc_credentials(request: BmhResourceRequest) -> BmcCredentialsCh
 
 @activity.defn
 async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
-    """Create the BMC credentials Secret (`{vendor}-cred-{server}`)."""
+    """Create the BMC credentials Secret, named after the server (lowercased).
+
+    One still under bmhgen's `{vendor}-cred-{server}` (written until 2026-12-28)
+    IS the server's Secret: success, nothing written, so a re-run of an install an
+    earlier run began never ends with two — the host that run made names it.
+    """
     _log_waived(request)
     username, password = await _bmc_credentials(request.bmc_vendor, request.server_name)
+    legacy = legacy_bmc_secret_name(request.bmc_vendor, request.server_name)
+    if await cluster_api.secret_exists(request.namespace, legacy):
+        return _log_outcome(CreatedResource(kind="Secret", name=legacy, changed=False))
     return _log_outcome(
         await cluster_api.create_secret_if_absent(
             request.namespace, build_bmc_secret(request, username, password)

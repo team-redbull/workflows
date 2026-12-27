@@ -692,7 +692,7 @@ class TestARunThatDoesNotEndWithAnAgentLeavesNoVm:
         assert failure.type == BmcCredentialsMissingError.__name__
         order = calls["order"]
         assert order.index("delete_host_resources") < order.index("delete_vm_on_cluster")
-        assert f"kubevirt-cred-{VM}" in [ref.name for ref in calls["delete_bmc_secret"]]
+        assert VM in [ref.name for ref in calls["delete_bmc_secret"]]
         assert "Removed from the MCE" in progress.vm_rollback
 
     async def test_a_vm_its_cluster_will_not_delete_is_named_with_its_label(self):

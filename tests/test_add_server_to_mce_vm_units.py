@@ -125,7 +125,7 @@ class TestTheObjectsAVmGets:
             "automatedCleaningMode": "disabled",
             "bmc": {
                 "address": f"redfish-virtualmedia://{HOST}/redfish/v1/Systems/{VM}",
-                "credentialsName": f"kubevirt-cred-{VM}",
+                "credentialsName": VM,
                 "disableCertificateVerification": True,
             },
             "bootMACAddress": MAC,

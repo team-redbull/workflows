@@ -234,7 +234,7 @@ test: `mtl` is bare metal), the run asks server-scan for nothing. It runs
 `create-vm` as an awaited child (`create-vm-for-<run id>`), which makes ONE
 Halted VM on a KV cluster of the InfraEnv's zone, and then writes for exactly
 that VM an NMStateConfig (one NIC `enp1s0`, the VLAN on it, no bond), the Secret
-`kubevirt-cred-<vm>` and a BareMetalHost whose BMC is the KV cluster's
+`<vm>` and a BareMetalHost whose BMC is the KV cluster's
 kubevirt-redfish (`redfish-virtualmedia://<KUBEVIRT_BMC_HOST_TEMPLATE>/redfish/v1/Systems/<vm>`),
 labelled `redbull.io/kv-cluster` and `redbull.io/created-by` (where its VM lives and which
 one, for `delete-vm` once the host is removed), and waits for its Agent. Every install, bare

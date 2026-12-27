@@ -227,15 +227,37 @@ def k8s_resource_name(server_name: str) -> str:
     return server_name.lower()
 
 
-def bmc_secret_name(bmc_vendor: str, server_name: str) -> str:
-    """`{vendor}-cred-{server}` — the Secret the BareMetalHost references.
+def bmc_secret_name(server_name: str) -> str:
+    """The server's own name, lowercased — the Secret the BareMetalHost references.
 
-    The stem is byte-identical to what bmhgen produced, so a cluster already
-    holding resources from the operator is converged by this workflow rather
-    than duplicated by it. See k8s_resource_name for the one case bmhgen never
-    met.
+    Named like the BareMetalHost and the NMStateConfig of the server, whatever its
+    vendor (the operator, 2026-12-28; the Secret is a different kind, so the three
+    never collide). Until then it was bmhgen's `{vendor}-cred-{server}`
+    (legacy_bmc_secret_name), which a host installed before keeps: every removal
+    reads the host's own `credentialsName`, never rebuilds it.
+    """
+    return k8s_resource_name(server_name)
+
+
+def legacy_bmc_secret_name(bmc_vendor: str, server_name: str) -> str:
+    """`{vendor}-cred-{server}` — bmhgen's name, written until 2026-12-28.
+
+    Never created any more. Read where an install meets what an earlier run of it
+    made (create_bmc_secret, baremetal_host_differences), until no cluster holds
+    one (`oc get secret -A | grep -- -cred-`).
     """
     return f"{bmc_vendor.lower()}-cred-{k8s_resource_name(server_name)}"
+
+
+def is_legacy_bmc_secret_name(existing: str | None, server_name: str) -> bool:
+    """Whether `existing` is the legacy Secret name of this server, under any vendor.
+
+    A BareMetalHost does not carry its vendor, and a conflict check has none to
+    rebuild the name with, so every vendor the legacy scheme could have used is tried.
+    """
+    return bool(existing) and any(
+        existing == legacy_bmc_secret_name(vendor, server_name) for vendor in sorted(BMC_VENDORS)
+    )
 
 
 def nmstate_config_name(server_name: str) -> str:

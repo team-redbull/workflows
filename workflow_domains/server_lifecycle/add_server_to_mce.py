@@ -2583,7 +2583,7 @@ class AddServerToMceWorkflow:
                 removed = list(teardown.removed)
                 # A Secret whose BareMetalHost was never made is named by no
                 # host, so the teardown cannot learn of it: by its own name.
-                secret_name = bmc_secret_name(KUBEVIRT_BMC_VENDOR, name)
+                secret_name = bmc_secret_name(name)
                 if vm.secret_sent and f"Secret/{secret_name}" not in removed and await workflow.execute_activity(
                     delete_bmc_secret,
                     BmcSecretRef(namespace=install_input.namespace, name=secret_name),
@@ -2741,7 +2741,7 @@ class AddServerToMceWorkflow:
                         delete_bmc_secret,
                         BmcSecretRef(
                             namespace=install_input.namespace,
-                            name=bmc_secret_name(KUBEVIRT_BMC_VENDOR, name),
+                            name=bmc_secret_name(name),
                         ),
                         task_queue=task_queue,
                         start_to_close_timeout=_ACTIVITY_TIMEOUT,

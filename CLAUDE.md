@@ -1628,7 +1628,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     worker**: `KUBEVIRT_BMC_HOST_TEMPLATE`, `host[:port]` naming `{kv_cluster}` (the day1 file
     name, with `ocp4-`) and nothing else in braces; `bmc.address` =
     `redfish-virtualmedia://<host>/redfish/v1/Systems/<vm name>` (`legacy` system ids, above);
-    vendor `KUBEVIRT` in `shared/bmc_address.py`, Secret `kubevirt-cred-<vm>` from ONE pair,
+    vendor `KUBEVIRT` in `shared/bmc_address.py`, Secret named `<vm>` from ONE pair,
     `KUBEVIRT_BMC_USERNAME` / `_PASSWORD`, the same Redfish user on every KV cluster. All three
     OPTIONAL on the limb (the `DAY1_*` precedent). The pattern is returned to the run by the
     preflight (not a secret) and filled in workflow code with `str.replace`, never `.format`.
@@ -1922,6 +1922,16 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   the InfraEnv label, so a re-run meeting objects an earlier run of the same install made converges
   as before — and those objects keep the EARLIER run's id: nothing relabels them (no update verb).
   No patch: only activities' inputs changed, every golden replays.
+- **The BMC Secret is named after its SERVER too: the server's own name, lowercased, for every vendor**
+  (the operator, 2026-12-28; it was bmhgen's `<vendor>-cred-<server>`, `kubevirt-cred-<vm>` for a VM).
+  A different kind, so it never collides with the BareMetalHost or NMStateConfig of that name.
+  A host installed before KEEPS the old name: every removal reads the host's own `credentialsName`
+  and never rebuilds it; `baremetal_host_differences` does not call a legacy `<vendor>-cred-<server>`
+  a conflict, and `create_bmc_secret` takes an existing one as the server's (nothing written, so a
+  re-run never leaves two). Only the KubeVirt branch's by-name delete rebuilds the name, and an
+  install it made before this change would have the old one: a Secret left behind there is the
+  accepted cost. Limb only, no workflow command changed, no patch. Delete `legacy_bmc_secret_name`
+  and `is_legacy_bmc_secret_name` once `oc get secret -A` shows no `*-cred-*` BMC Secret.
 - **An NMStateConfig is named after its SERVER, like its BareMetalHost** (the operator,
   2026-11-25: "just the server/vm name without nmstate-config prefix", bare metal and VM alike).
   Until then it was bmhgen's `nmstate-config-<server>`, and a host installed then KEEPS that

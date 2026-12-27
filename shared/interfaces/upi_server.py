@@ -92,7 +92,7 @@ async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
     """Render the host's nodes-config.yaml and build its ISO with `oc adm node-image create`.
 
     bond0 (`bond_mode`) over the two members, by MAC, with `bond0.<vlan>` on DHCP;
-    the install disk from `root_device` (else DEFAULT_ROOT_DEVICE). Built in a
+    the install disk from `root_device` (no default: None raises NodeImageBuildError). Built in a
     scratch folder of ISO_DIR and renamed to `<hostname>.iso` only when complete,
     beside `<hostname>.sha256` (the config's hash): an ISO already there for the
     SAME config is returned with `built=False`, so a retry builds nothing twice.

@@ -252,7 +252,12 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   limbs, not three (the operator, 2026-12-21: "if Redfish there this should also"): a hub
   `ucs-kvm-worker` existed for a day and was folded in — the worker that builds the ISO maps it
   (linked from its own volume, nothing downloaded), and every BMC credential lives in one place.
-  Do not split it out again.
+  Do not split it out again. add-server-to-upi's `root_device` is REQUIRED with no default (the
+  operator, 2026-12-27): `/dev/sdX` can name another disk on another boot or vendor, and choosing
+  the disk from server-scan's storage data was judged too complicated, so the caller names it.
+  The worker refuses a run without one (`NodeImageBuildError`); do not add a default back.
+  The same day its route took QUERY parameters like provision-cluster's (Swagger: one input
+  each) and dropped `node_labels` (a query string has no map; the operator sets none).
 - **Brain is ONE deployment for every domain**, not one per workflow — the `workflows-orchestrator`
   chart is standalone, deployed once. Each new domain adds `activities/<domain>/` + a
   `gitops/charts/<domain>-worker/` chart folder (plus its `gitops/services/` app.yaml) and registers

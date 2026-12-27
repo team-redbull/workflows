@@ -37,7 +37,7 @@ from activities.server_lifecycle import server_scan
 from activities.upi_server import node_api, node_image, nodes_config, redfish_media
 from activities.upi_server.ucs_kvm import iso_prep, kvm_session
 from activities.upi_server.ucs_kvm.boot_watch import BootWatchRules
-from shared.exceptions import BmcCredentialsMissingError, NodeJoinTimeoutError, UpiNodeApiError
+from shared.exceptions import BmcCredentialsMissingError, NodeImageBuildError, NodeJoinTimeoutError, UpiNodeApiError
 from shared.models.server_lifecycle import (
     AcquiredServer,
     AllocateServerRequest,
@@ -173,9 +173,16 @@ async def inspect_upi_node(request: UpiNodeInspectRequest) -> UpiNodeState:
 
 @activity.defn
 async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
+    if not request.root_device:
+        # Required on the request since 2026-12-27, with no default: only a run
+        # started before then reaches here without one.
+        raise NodeImageBuildError(
+            f"no install disk for {request.hostname}: add-server-to-upi needs `root_device` "
+            "(there is no default); start the run again with it"
+        )
     text = nodes_config.render(nodes_config.nodes_config(
         hostname=request.hostname,
-        root_device=request.root_device or _settings.default_root_device,
+        root_device=request.root_device,
         members=request.members,
         bond_mode=request.bond_mode,
         vlan_id=request.vlan_id,

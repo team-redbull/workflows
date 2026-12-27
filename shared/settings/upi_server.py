@@ -50,8 +50,6 @@ class UpiServerActivitySettings(BaseSettings):
     # `--registry-config`) and `--insecure` for a mirror with its own CA.
     node_image_registry_config: str = ""
     node_image_insecure: bool = False
-    # The install disk when a request names none (nodes-config rootDeviceHints).
-    default_root_device: str = "/dev/sda"
 
     # --- boot-from-iso's UCS path: a UCS-managed CISCO server (IPMI, no Redfish) ---
     # OPTIONAL as a whole: a cluster with no Cisco servers sets none of it, and a

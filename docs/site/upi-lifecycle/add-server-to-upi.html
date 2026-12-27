@@ -163,7 +163,7 @@
             <h3>finish_upi_node · extend_upi_server_lock</h3>
             <span class="phase">phase <b>finishing</b></span>
           </div>
-          <p>The Node's <code>node_labels</code> (read back) and the ISO deleted (best effort, noted): the media is already out, by the child; server-scan's lock extended to a day so the server is not drawn again before server-scan sees it in the cluster.</p>
+          <p>The Node's labels read back (none are set: the API takes none since 2026-12-27; a run started before sets its <code>node_labels</code>) and the ISO deleted (best effort, noted): the media is already out, by the child; server-scan's lock extended to a day so the server is not drawn again before server-scan sees it in the cluster.</p>
         </div>
       </div>
 
@@ -172,17 +172,20 @@
 
   <section id="start">
     <div class="sec-head"><h2>How you start it and how you watch it</h2></div>
-    <pre><code>POST /workflows/upi-lifecycle/add-server-to-upi
-{
-  "cluster": "ocp4-prod-mce-tlv-a",
-  "server_name": "ocp-r760-tlv-abc1234",
-  "hostname": null,                    // default: the server's name, lowercased (the Node's name)
-  "root_device": "/dev/sda",          // default DEFAULT_ROOT_DEVICE
-  "bond_mode": "802.3ad",             // or "active-backup"
-  "node_labels": {"node-role.kubernetes.io/storage": ""},
-  "join_timeout_minutes": 90
-}
+    <pre><code>POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&amp;server_name=ocp-r760-tlv-abc1234&amp;root_device=/dev/disk/by-path/pci-0000:00:17.0-ata-1
+
+required   cluster                the UPI cluster, as create-upi-cluster was given it
+           server_name            the server in server-scan; lowercased, also the Node's name
+           root_device            the install disk, a /dev/ path (no default)
+optional   hostname               the Node's name instead of the server's
+           bond_mode              802.3ad (default) | active-backup
+           join_timeout_minutes   90
+           requested_by
 → 202 {"workflow_id": "add-server-to-upi-ocp4-prod-mce-tlv-a_ocp-r760-tlv-abc1234", "run_id": "…"}</code></pre>
+<p>Query parameters, no body, like provision-cluster: Swagger shows one input per parameter, and an optional one left
+empty is not sent. <code>root_device</code> has no default: <code>/dev/sdX</code> names can change between boots and
+between vendors (a server with a boot RAID card, a data RAID and virtual-media drives), so the caller names the disk; a
+<code>/dev/disk/by-path/...</code> link is stable. Node labels are not a parameter (2026-12-27).</p>
 <p>One server a run; several servers are several requests (their runs go in parallel). The cluster's
 <code>upi-server-worker</code> must be deployed in it (<code>deploy/charts/upi-server-worker</code>), or the run waits,
 visible as a pending activity.</p>
@@ -195,7 +198,7 @@ visible as a pending activity.</p>
 <li><code>ServerNotAvailableError</code>, <code>ServerScanAuthError</code>, <code>AmbiguousServerNameError</code>, <code>ServerReservedError</code> — server-scan's answers.</li>
 <li><code>UnknownBmcVendorError</code>, <code>NoBondableInterfacesError</code> — the lock is given back.</li>
 <li><code>BootFromIsoFailedError</code> (the child&rsquo;s own error in the message, e.g. <code>RedfishAuthError</code>, <code>IsoNotReadError</code>), <code>BootFromIsoBusyError</code> — the boot.</li>
-<li><code>NodeImageBuildError</code> — oc's stderr in the message.</li>
+<li><code>NodeImageBuildError</code> — oc's stderr in the message; or no <code>root_device</code> (only a run started before it was required).</li>
 <li><code>NodeJoinTimeoutError</code> — the Node's last state and the CSRs approved; look at the server's console.</li>
 <li>After the allocation, a failure LEAVES the lock to its 4 h TTL and undoes nothing (half-done work may still name the machine).</li>
 </ul>

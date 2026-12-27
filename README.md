@@ -1099,9 +1099,11 @@ request and the wait for a person to merge it. See the
 ### `add-server-to-upi` — one bare-metal server into a UPI cluster as a Node
 
 ```
-POST /workflows/upi-lifecycle/add-server-to-upi
-{"cluster": "ocp4-prod-mce-tlv-a", "server_name": "ocp-r760-tlv-abc1234", "bond_mode": "802.3ad"}
+POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_name=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:00:17.0-ata-1
 ```
+
+Query parameters, no body (optional: `hostname`, `bond_mode`, `join_timeout_minutes`,
+`requested_by`); `root_device` is required, with no default.
 
 The cluster's node VLAN, the named server from server-scan (locked), two link-UP NICs
 on distinct ports for bond0 (add-server-to-mce's policy), an `oc adm node-image create`
@@ -1110,7 +1112,7 @@ the `boot-from-iso` child: Redfish virtual media with a one-time boot (DELL, HP,
 INTERSIGHT), or for a UCS-managed Cisco server (no Redfish) its KVM virtual DVD, mapped by
 Cisco's own KVM page in a headless browser beside the cluster's worker (2026-12-21) —
 this host's CSRs approved until its Node is Ready, the child released (the ISO ejected or
-unmapped), its labels. Every cluster call runs on the
+unmapped). Every cluster call runs on the
 cluster's own upi-server worker. See the [docs page](docs/site/upi-lifecycle/add-server-to-upi.html).
 
 ### `allocate-segment` — give a cluster a segment
@@ -1399,7 +1401,7 @@ would hide which segments actually got a workflow.
 | `VM_NETWORK_TEMPLATE`, `ARGOCD_NAMESPACE`, `WORK_VOLUME_SIZE`, `WORK_STORAGE_CLASS`, `INSTALLER_ACTIVE_DEADLINE_SECONDS`, `INSTALLER_CSR_TIMEOUT_MINUTES` | `upi-provisioning-config` | the port group from the segment, Argo CD's namespace, the work volume, the Jobs' bounds |
 | `UPI_CLUSTER` | `upi-server-config` (in each UPI cluster) | the cluster this worker runs in, EXACTLY as create-upi-cluster was given it — it names the queue |
 | `ISO_BASE_URL`, `ISO_DIR` | `upi-server-config` | where the BMCs fetch the node ISOs (the chart's Route), and where the worker writes them |
-| `NODE_IMAGE_REGISTRY_CONFIG`, `NODE_IMAGE_INSECURE`, `DEFAULT_ROOT_DEVICE` | `upi-server-config` | `oc adm node-image create`'s registry auth and `--insecure`; the install disk by default |
+| `NODE_IMAGE_REGISTRY_CONFIG`, `NODE_IMAGE_INSECURE` | `upi-server-config` | `oc adm node-image create`'s registry auth and `--insecure` |
 | `UCSC_HOST` | `upi-server-config` (with the chart's `ucs.enabled`) | boot-from-iso's UCS path: UCS Central, read-only. The UCS keys are optional as a whole: without them a UCS-managed Cisco server's boot fails `BmcCredentialsMissingError` |
 | `UCSC_USERNAME`/`UCSC_PASSWORD`, `UCSM_USERNAME`/`UCSM_PASSWORD` | Secret `upi-server-credentials` | UCS Central (reads profiles), and ONE UCS Manager account for every domain (KVM tokens, hard reset) |
 | `KVM_BROWSER_CDP_URL` | `upi-server-config` | the Chromium sidecar's DevTools endpoint, `http://127.0.0.1:9222`; loopback only, refused otherwise |

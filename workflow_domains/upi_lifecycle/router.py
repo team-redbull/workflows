@@ -9,9 +9,9 @@ to its shape here) — the history-decoded inputs are not (CLAUDE.md §5).
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from temporalio.client import Client
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -35,7 +35,6 @@ from workflow_domains.upi_lifecycle.create_upi_cluster import CreateUpiClusterWo
 router = APIRouter(prefix="/workflows/upi-lifecycle", tags=["upi-lifecycle"])
 
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
-_LABEL_KEY = re.compile(r"^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$")
 MAX_MCE_VALUES_CHARS = 64 * 1024
 
 
@@ -91,21 +90,41 @@ class CreateUpiClusterRequest(BaseModel):
 
 
 class AddServerToUpiRequest(BaseModel):
-    """The add-server-to-upi body. Strict."""
+    """The add-server-to-upi parameters: QUERY parameters, no body. Strict.
+
+    Query parameters like provision-cluster's (the operator, 2026-12-27), so
+    Swagger shows one input per field with its description; an optional field
+    left empty is not sent. `root_device` is required with no default: `/dev/sdX`
+    can name another disk on another boot or vendor, so the caller names the
+    disk. Node labels are not taken (a query string has no map, and the operator
+    does not set them); the history-decoded input keeps `node_labels` for runs
+    started before.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     cluster: str = Field(min_length=1, description="The UPI cluster, exactly as create-upi-cluster was given it: "
                          "its upi-server worker polls `upi-server-activity-<cluster>`.", examples=["ocp4-prod-mce-tlv-a"])
-    server_name: str = Field(min_length=1, max_length=253, description="The server's name in server-scan.")
-    hostname: str | None = Field(default=None, description="The Node's name; default the server's name, lowercased.")
-    root_device: str | None = Field(default=None, description="The install disk (`/dev/...`); default the worker's "
-                                    "DEFAULT_ROOT_DEVICE.")
+    server_name: str = Field(min_length=1, max_length=253, description="The server's name in server-scan. "
+                             "Lowercased, it is also the Node's name (unless `hostname` is given).",
+                             examples=["ocp-r760-tlv-abc1234"])
+    root_device: str = Field(min_length=1, description="The install disk, a `/dev/` path (nodes-config "
+                             "`rootDeviceHints.deviceName`). Required, no default: `/dev/sdX` names can change "
+                             "between boots; a `/dev/disk/by-path/...` link is stable.", examples=["/dev/disk/by-path/pci-0000:00:17.0-ata-1"])
+    hostname: str | None = Field(default=None, description="Optional: the Node's name. Empty = the server's "
+                                 "name, lowercased.")
     bond_mode: Literal["802.3ad", "active-backup"] = Field(default="802.3ad", description="bond0's mode; the "
                                                            "switch ports are configured for 802.3ad.")
-    node_labels: dict[str, str] = Field(default_factory=dict, description="Labels set on the Node once Ready.")
-    join_timeout_minutes: int = Field(default=90, ge=10, le=480)
-    requested_by: str | None = Field(default=None, max_length=128)
+    join_timeout_minutes: int = Field(default=90, ge=10, le=480, description="How long the run waits for the "
+                                      "Node to be Ready after the boot.")
+    requested_by: str | None = Field(default=None, max_length=128, description="Optional: who asked, kept in "
+                                     "the run's input.")
+
+    @field_validator("hostname", "requested_by", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        """`?hostname=` (an empty query value) means not given."""
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("cluster")
     @classmethod
@@ -121,17 +140,9 @@ class AddServerToUpiRequest(BaseModel):
 
     @field_validator("root_device")
     @classmethod
-    def _root_device(cls, value: str | None) -> str | None:
-        if value is not None and not re.fullmatch(r"/dev/[A-Za-z0-9/_.:-]+", value):
+    def _root_device(cls, value: str) -> str:
+        if not re.fullmatch(r"/dev/[A-Za-z0-9/_.:-]+", value):
             raise ValueError(f"root_device {value!r} must be a /dev/ path")
-        return value
-
-    @field_validator("node_labels")
-    @classmethod
-    def _labels(cls, value: dict[str, str]) -> dict[str, str]:
-        bad = [k for k in value if not _LABEL_KEY.fullmatch(k)]
-        if bad:
-            raise ValueError(f"node_labels keys that are not Kubernetes label keys: {', '.join(sorted(bad))}")
         return value
 
     @model_validator(mode="after")
@@ -178,21 +189,23 @@ async def start_create_upi_cluster(
 
 @router.post("/add-server-to-upi", status_code=202, response_model=StartWorkflowResponse)
 async def start_add_server_to_upi(
-    body: AddServerToUpiRequest, client: Client = Depends(get_temporal_client)
+    params: Annotated[AddServerToUpiRequest, Query()], client: Client = Depends(get_temporal_client)
 ) -> StartWorkflowResponse:
     """Join ONE named server to a UPI cluster as a Node — returns immediately (202).
 
-    The run finds the cluster's node VLAN, takes the server from server-scan
-    (locked), picks two link-UP NICs for bond0, builds the node-image ISO on the
-    cluster's upi-server worker, boots it through the BMC's virtual media,
-    approves the host's CSRs until its Node is Ready, labels it and completes.
-    A second request for the same server and cluster while its run goes is a 409.
+    Query parameters, no body: `cluster`, `server_name` and `root_device` are
+    required. The run finds the cluster's node VLAN, takes the server from
+    server-scan (locked), picks two link-UP NICs for bond0, builds the node-image
+    ISO on the cluster's upi-server worker, boots it through the BMC's virtual
+    media (or a Cisco's KVM), approves the host's CSRs until its Node is Ready
+    and completes. A second request for the same server and cluster while its
+    run goes is a 409.
     """
-    workflow_id = add_server_to_upi_workflow_id(body.cluster, body.server_name)
+    workflow_id = add_server_to_upi_workflow_id(params.cluster, params.server_name)
     try:
         handle = await client.start_workflow(
             AddServerToUpiWorkflow.run,
-            AddServerToUpiRunArgs(input=body.run_input()),
+            AddServerToUpiRunArgs(input=params.run_input()),
             id=workflow_id,
             task_queue=ADD_SERVER_TO_UPI_WORKFLOW_QUEUE,
         )

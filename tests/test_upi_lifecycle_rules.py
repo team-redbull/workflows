@@ -9,13 +9,15 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from temporalio.testing import ActivityEnvironment
 
 from activities.upi_provisioning import cluster_ready, installer_job
+from activities.upi_server import activities as upi_server_activities
 from activities.upi_server import node_api, nodes_config
-from shared.exceptions import InstallerConfigRejectedError
+from shared.exceptions import InstallerConfigRejectedError, NodeImageBuildError
 from shared.models.segment_lifecycle import SegmentEntry
 from shared.models.server_lifecycle import BondMember
-from shared.models.upi_lifecycle import InstallerStep, InstallerStepRequest, UpiNode
+from shared.models.upi_lifecycle import InstallerStep, InstallerStepRequest, NodeIsoRequest, UpiNode
 from workflow_domains.upi_lifecycle.router import AddServerToUpiRequest, CreateUpiClusterRequest
 
 REQ = InstallerStepRequest(cluster="ocp4-prod-mce-tlv-a", site="tlv", step=InstallerStep.PREPARE, run_token="abcd1234",
@@ -93,6 +95,22 @@ def test_the_edge_refuses_what_the_run_would():
         CreateUpiClusterRequest(cluster="ocp4-x", site="tlv", install_config={"segment": "1"})
     with pytest.raises(ValueError):
         CreateUpiClusterRequest(cluster="ocp4-x", site="tlv", kind="standalone", mce_values="a: 1")
-    assert AddServerToUpiRequest(cluster="ocp4-x", server_name="OCP-R760-1").run_input().server_name == "OCP-R760-1"
+    disk = "/dev/disk/by-path/pci-0000:00:17.0-ata-1"
+    run = AddServerToUpiRequest(cluster="ocp4-x", server_name="OCP-R760-1", root_device=disk).run_input()
+    assert (run.server_name, run.root_device) == ("OCP-R760-1", disk)
     with pytest.raises(ValueError):
-        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1", bond_mode="balance-rr")
+        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1", root_device=disk, bond_mode="balance-rr")
+    # root_device is required, with no default (2026-12-27), and must be a /dev/ path.
+    with pytest.raises(ValueError):
+        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1")
+    with pytest.raises(ValueError):
+        AddServerToUpiRequest(cluster="ocp4-x", server_name="s1", root_device="sda")
+
+
+async def test_the_worker_refuses_a_run_without_an_install_disk():
+    """A run started before root_device was required (2026-12-27) carries None: refused, no /dev/sda fallback."""
+    members = [BondMember(logical_name="nic1", mac="aa:00:00:00:00:01", port_key="a"),
+               BondMember(logical_name="nic2", mac="aa:00:00:00:00:02", port_key="b")]
+    request = NodeIsoRequest(hostname="w1", root_device=None, members=members, bond_mode="802.3ad", vlan_id=105)
+    with pytest.raises(NodeImageBuildError, match="root_device"):
+        await ActivityEnvironment().run(upi_server_activities.build_node_iso, request)

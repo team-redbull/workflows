@@ -3292,6 +3292,21 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   the reusable workflow's: an image job checks out the branch's head when it STARTS (`ref:
   github.ref_name`), not the run's commit, so an image can hold a commit pushed after its run
   began; that commit is listed by the next run, which builds it again.
+- **A branch push runs the tests its change can reach, four at a time; `main` runs the whole
+  suite** (the operator, 2026-12-27: one test after another took 11 minutes 30, on every push). A test's time is
+  mostly waiting for its own Temporal test server, so `test` runs `pytest -n 4` (pytest-xdist), one
+  per CPU of the runner (eight starved them of CPU: one test hung, one read a state too early). On a branch, `scripts/affected_tests.py` picks the test files that LOAD a
+  changed file, over the graph `image_changes.py` builds, plus every test that reads the repo as
+  files (the conventions, the image and chart checks). The base is the images' own, the last push
+  whose whole run succeeded, and for a branch with none yet its branch point, never its previous
+  push: what a red run did not prove is tested again. WHEN IT CANNOT TELL,
+  IT RUNS EVERYTHING: a requirements file, `tests/conftest.py`, a history, a page, a deleted module,
+  a crash of the script. NOT one job per domain: a new test file would have to be assigned by hand,
+  one left out would never run, and `shared/` belongs to none. Tests therefore run in ANY order and
+  beside each other: one may not lean on what another imported or left behind. The
+  time-skipping test server loses a timer now and then when short of CPU, so CI reruns a test,
+  twice at most, that fails with one of `tests/manual_time.py`'s two messages for a stuck server;
+  never widen that to other failures.
 - **Unused code fails CI's `test` job** (2026-12-05), in three gates that run before the suite:
   `ruff check .` (F401 and F841 only, unused imports and locals: the repo runs no style
   linter), `vulture` (unused functions, classes, methods, attributes and variables, at its

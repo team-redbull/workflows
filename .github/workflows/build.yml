@@ -8,8 +8,8 @@ name: Build and Push
 # upi-server per UPI cluster — and the documentation site (docs/Dockerfile), which
 # carries no code at all.
 
-# The job graph. `changes` decides which images this push builds and `test` runs the
-# suite; nothing is built or bumped until both pass. Every image is a row of
+# The job graph. `changes` decides which images this push builds and which tests it needs,
+# `test` runs them; nothing is built or bumped until both pass. Every image is a row of
 # .github/image-builds.json, the reusable workflow's inputs for it, so this file holds
 # none. The brain's row builds FIRST, on its own (`build-workflow-brain`): it is deployed
 # before any limb (CLAUDE.md §5). Beside it, `sync-upgrade-charts` ships the per-MCE
@@ -18,10 +18,9 @@ name: Build and Push
 # brain starts `build` straight after `test`. Last, `release-notes` writes what the run
 # shipped, image by image, and on `main` `release` publishes it as a GitHub Release.
 #
-#   changes ─┐
-#   test ────┴─┬─ build-workflow-brain ─┐
-#              └─ sync-upgrade-charts ──┴─ build (one job per changed image, in parallel)
-#                                                └─ release-notes ── release (main)
+#   changes ── test ─┬─ build-workflow-brain ─┐
+#                    └─ sync-upgrade-charts ──┴─ build (one job per changed image, in parallel)
+#                                                      └─ release-notes ── release (main)
 
 # An image is built only when a file IT LOADS changed (scripts/image_changes.py follows
 # the imports from each image's entrypoint), so most pushes build one or two images.
@@ -88,6 +87,9 @@ jobs:
       first: ${{ steps.filter.outputs.first }}
       matrix: ${{ steps.filter.outputs.matrix }}
       charts: ${{ steps.filter.outputs.charts }}
+      # What `test` hands pytest: `tests` (all of them, always so on the default branch),
+      # or the test files this branch's change can reach (scripts/affected_tests.py).
+      tests: ${{ steps.filter.outputs.tests }}
       # For `release-notes`: the diff base this job measured from ('' when it had none
       # and built every image), and the newest release of every image BEFORE anything
       # builds ('' when it could not be read).
@@ -127,7 +129,8 @@ jobs:
              && git merge-base --is-ancestor "${last_good}" "${GITHUB_SHA}"; then
             base="${last_good}"
             echo "base: the last successful run on ${GITHUB_REF_NAME} (${last_good})"
-          elif [ -n "${BEFORE}" ] \
+          elif [ "${GITHUB_REF_NAME}" = "${DEFAULT_BRANCH}" ] \
+             && [ -n "${BEFORE}" ] \
              && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ] \
              && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             base="${BEFORE}"
@@ -135,9 +138,10 @@ jobs:
           elif [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ] \
                && base="$(git merge-base "origin/${DEFAULT_BRANCH}" "${GITHUB_SHA}" 2>/dev/null)" \
                && [ -n "${base}" ]; then
-            # New or rewritten branch: everything it adds on top of the
-            # default branch IS its change set, which is both well defined
-            # and exactly what we want to test.
+            # A branch with no successful run yet, or a rewritten one: everything
+            # it adds on top of the default branch IS its change set. Never the
+            # previous push: its run failed, so what it changed is still unproven
+            # (2026-12-28: a second push then ran 739 tests of 4,900, and was green).
             echo "base: branch point off ${DEFAULT_BRANCH} (${base})"
           else
             # Only reachable when the default branch itself has no usable
@@ -190,7 +194,19 @@ jobs:
           if [ "${all}" = true ] || grep -qE '^(deploy/charts/(cluster-upgrade-worker|upgrade-agent-worker|vm-lifecycle-worker|upi-cluster-worker|upi-server-worker)/|scripts/sync_platform_charts\.sh$|\.github/workflows/build\.yml$)' <<<"${changed}"; then
             charts=true
           fi
+          # Which tests? On the default branch all of them: every released image is built
+          # there. On a branch the ones the change can reach, since the same base: a red
+          # run is no base, so what it did not prove is tested again. All of them when
+          # the script cannot answer.
+          tests=tests
+          if [ "${all}" = false ] && [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
+            if ! tests="$(printf '%s\n' "${changed}" | python3 scripts/affected_tests.py)" || [ -z "${tests}" ]; then
+              echo "::warning::scripts/affected_tests.py failed — running every test"
+              tests=tests
+            fi
+          fi
           {
+            echo "tests=${tests}"
             echo "images=${images}"
             echo "first=${first}"
             echo "matrix=${matrix}"
@@ -210,14 +226,20 @@ jobs:
           fi
           echo "versions=${versions}" | tee -a "${GITHUB_OUTPUT}"
 
-  # The suite runs on EVERY push, and every image job needs it: a red test never
-  # becomes an image, and never reaches redbull-platform's main (which deploys). It
-  # includes tests/test_conventions.py, the mechanical half of CLAUDE.md, so a
+  # Tests run on EVERY push, and every image job needs them: a red test never
+  # becomes an image, and never reaches redbull-platform's main (which deploys). They
+  # include tests/test_conventions.py, the mechanical half of CLAUDE.md, so a
   # convention slip is a red run here, not a workflow stuck RUNNING in production.
-  # A couple of minutes, so not worth a path filter: a docs-only push pays it too.
+  # `main` runs the whole suite, a branch the tests its change can reach (`changes`).
+  # Four at once, the runner's CPUs (pytest-xdist): most of a test's time is
+  # waiting for its own Temporal test server, not computing. That server, starved of CPU,
+  # now and then loses a timer (2026-12-28: one 31 minutes overdue on its own clock), so a
+  # test that fails with tests/manual_time.py's two messages for a stuck server is run
+  # again, twice at most; any other failure is final. The summary counts the reruns.
   # Before it, seconds long, the dead-code gates (configured in pyproject.toml, pinned in
   # requirements-dev.txt): unused code fails the run like a red test.
   test:
+    needs: changes
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -240,7 +262,13 @@ jobs:
       # files that image loads (scripts/image_changes.py's set).
       - name: Each image's dependencies (deptry)
         run: python scripts/check_image_dependencies.py
-      - run: python -m pytest -q
+      - name: Tests (all on main, on a branch the ones the change can reach)
+        env:
+          TESTS: ${{ needs.changes.outputs.tests }}
+        run: >-
+          python -m pytest -q -n 4 --durations=10
+          --reruns 2 --only-rerun "runs were still going after" --only-rerun "the test server did not jump"
+          ${TESTS}
 
   build-workflow-brain:
     # FIRST, and alone: every other image's job waits for this one. A new brain is

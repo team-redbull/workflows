@@ -41,7 +41,7 @@
   <div class="masthead-inner">
     <div class="eyebrow">Temporal workflow · domain: upi-lifecycle</div>
     <h1>add-server-to-upi<span class="dim"> — what actually happens</span></h1>
-    <p class="lede">You name a <b>UPI cluster</b> and a <b>server</b>. The run takes the server from server-scan, picks two link-UP NICs for <b>bond0</b>, builds an <code>oc adm node-image create</code> ISO with the cluster's VLAN on the bond (DHCP), boots it through the BMC's <b>Redfish virtual media</b>, approves the host's CSRs and ends when its <b>Node is Ready</b>. What the runbook did by hand, and what cluster-expender tried as a CLI.</p>
+    <p class="lede">You name a <b>UPI cluster</b> and a <b>server</b>, or a <b>flavor</b> and let the pool pick. The run takes the server from server-scan, picks two link-UP NICs for <b>bond0</b>, builds an <code>oc adm node-image create</code> ISO with the cluster's VLAN on the bond (DHCP), boots it through the BMC's <b>Redfish virtual media</b>, approves the host's CSRs and ends when its <b>Node is Ready</b>. What the runbook did by hand, and what cluster-expender tried as a CLI.</p>
     <div class="facts"><div class="fact"><span class="k">Trigger</span><span class="v">POST /workflows/upi-lifecycle/add-server-to-upi</span></div><div class="fact"><span class="k">Workflow id</span><span class="v">add-server-to-upi-&lt;cluster&gt;_&lt;server, lowercased&gt;</span></div><div class="fact"><span class="k">Workflow queue</span><span class="v">add-server-to-upi-workflow</span></div><div class="fact"><span class="k">Activity queues</span><span class="v">upi-server-activity-&lt;cluster&gt; (inside the cluster), segment-lifecycle-activity</span></div></div>
   </div>
 </header>
@@ -74,7 +74,7 @@
             <h3>inspect_upi_node</h3>
             <span class="phase">phase <b>checking-cluster</b></span>
           </div>
-          <p>The server's Node (its name, lowercased) already Ready: the server is in (a re-run) — straight to finishing, <code>already_joined</code> in the result. Asked before the allocation, because server-scan refuses a server a cluster holds.</p>
+          <p>The server's Node (its name, lowercased) already Ready: the server is in (a re-run) — straight to finishing, <code>already_joined</code> in the result. Asked before the allocation, because server-scan refuses a server a cluster holds. (A pool pick is asked after it: it has no server yet.)</p>
         </div>
       </div>
 
@@ -85,7 +85,7 @@
             <h3>allocate_upi_server</h3>
             <span class="phase">phase <b>allocating-server</b></span>
           </div>
-          <p>server-scan's <code>POST /servers/available</code> for the <b>named</b> server: locked for the run (holder <code>add-server-to-upi</code>, 4 h), live-checked, its BMC and <code>interfaces[]</code> returned. A lock an earlier run of the same server and cluster left is taken over.</p>
+          <p>server-scan's <code>POST /servers/available</code> for the <b>named</b> server, or a <b>pool pick</b>: a free server named <code>ocp-&lt;flavor&gt;-mtl-&lt;site&gt;-…</code> (the site is the segment's; <code>mtl</code> is every bare-metal server's size), in <code>zone</code> when given. Locked for the run (holder <code>add-server-to-upi</code>, 4 h), live-checked, its BMC and <code>interfaces[]</code> returned. A lock an earlier run of the same named server and cluster left is taken over. A picked server is given back when no Node can have its name (<code>InvalidServerNameError</code>), and never booted when it is already a Ready Node.</p>
         </div>
       </div>
 
@@ -174,15 +174,22 @@
 
   <section id="start">
     <div class="sec-head"><h2>How you start it and how you watch it</h2></div>
-    <pre><code>POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&amp;server_name=ocp-r760-tlv-abc1234&amp;root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
+    <pre><code>POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&amp;server_names=ocp-r760-tlv-abc1234&amp;root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
+POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&amp;flavor=c203&amp;zone=az1&amp;count=3&amp;root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
 
 required   cluster                the UPI cluster, as create-upi-cluster was given it
-           server_name            the server in server-scan; lowercased, also the Node's name
            root_device            the install disk, a /dev/ path (no default)
-optional   bond_mode              802.3ad (default) | active-backup
+one of     server_names           those servers in server-scan, 1 to 20 (server_names=a&amp;server_names=b), in
+                                  parallel; lowercased, a name is also the Node's
+           flavor                 the pool picks: a free ocp-&lt;flavor&gt;-mtl-&lt;site&gt;-… server
+optional   zone                   with flavor: only servers in this zone (az1)
+           count                  with flavor: how many, in parallel (1; at most 20)
+           bond_mode              802.3ad (default) | active-backup
            join_timeout_minutes   90
            requested_by
-→ 202 {"workflow_id": "add-server-to-upi-ocp4-prod-mce-tlv-a_ocp-r760-tlv-abc1234", "run_id": "…"}</code></pre>
+→ 202 {"workflow_id": "add-server-to-upi-ocp4-prod-mce-tlv-a_ocp-r760-tlv-abc1234", "run_id": "…"}
+→ 202 with count, or several names (server_name instead of slot): {"started": 3, "already_running": 0, "failed": 0, "results": [{"slot": 1, "workflow_id":
+      "add-server-to-upi-ocp4-prod-mce-tlv-a_c203-mtl-az1_1", "status": "started", …}, …]}</code></pre>
 <p>Query parameters, no body, like provision-cluster: Swagger shows one input per parameter, and an optional one left
 empty is not sent. <code>root_device</code> has no default: <code>/dev/sdX</code> names can change between boots and
 between vendors (a server with a boot RAID card, a data RAID and virtual-media drives), so the caller names the disk; a
@@ -190,9 +197,13 @@ between vendors (a server with a boot RAID card, a data RAID and virtual-media d
 <code>ID_PATH</code> that <code>udevadm info -q property -n /dev/sda</code> prints. The installer compares the whole string, and up
 to OpenShift 4.22 with that link only: a SATA disk has a second one (<code>…-ata-1</code> beside <code>…-ata-1.0</code>) that it does
 not know, and a disk it cannot find ends in <code>NodeJoinTimeoutError</code>. <code>/dev/disk/by-id/...</code> is a 422: the
-installer takes no such link. A parameter sent twice is a 422 too. Node labels and a hostname are not parameters (2026-12-27): the Node is named after its server, so a
+installer takes no such link. A parameter sent twice is a 422 too, <code>server_names</code> aside. Every server of one request is installed on the same
+<code>root_device</code>, so name servers of one configuration together. Node labels and a hostname are not parameters (2026-12-27): the Node is named after its server, so a
 Ready Node of that name is the server.</p>
-<p>One server a run; several servers are several requests (their runs go in parallel). The cluster's
+<p>One server a run, whichever way it is chosen. A pool run takes the first free slot (<code>_1</code>…<code>_100</code>), so the
+same request sent again picks another server; server-scan's lock keeps two runs off one machine, and a pool with no
+free server fails the run (<code>ServerNotAvailableError</code>). The runs go in parallel except their ISO builds,
+<code>nodeImage.maxParallelBuilds</code> (3) at a time in the worker. The cluster's
 <code>upi-server-worker</code> must be deployed in it (<code>deploy/charts/upi-server-worker</code>), or the run waits,
 visible as a pending activity.</p>
   </section>
@@ -202,12 +213,12 @@ visible as a pending activity.</p>
     <ul>
 <li><code>UpiNetworkNotFoundError</code>, <code>SegmentWithoutDhcpError</code> — before anything is allocated.</li>
 <li><code>ServerNotAvailableError</code>, <code>ServerScanAuthError</code>, <code>AmbiguousServerNameError</code>, <code>ServerReservedError</code> — server-scan's answers.</li>
-<li><code>UnknownBmcVendorError</code>, <code>NoBondableInterfacesError</code> — the lock is given back.</li>
+<li><code>UnknownBmcVendorError</code>, <code>NoBondableInterfacesError</code>, <code>InvalidServerNameError</code> (a picked server) — the lock is given back.</li>
 <li><code>BootFromIsoFailedError</code> (the child&rsquo;s own error in the message, e.g. <code>RedfishAuthError</code>, <code>IsoNotReadError</code>), <code>BootFromIsoBusyError</code> — the boot.</li>
 <li><code>NodeImageBuildError</code> — oc's stderr in the message; or no <code>root_device</code> (only a run started before it was required).</li>
 <li><code>NodeJoinTimeoutError</code> — the Node's last state and the CSRs approved; look at the server's console.</li>
 <li><code>UpiNodeAccessError</code> — the cluster refused the worker's request for good (400, 403, 422).</li>
-<li>After the allocation, a failure LEAVES the lock to its TTL and undoes nothing (half-done work may still name the machine). Run it again: the same server and cluster take that lock over, reuse the ISO already built and boot again; a Node that became Ready meanwhile ends the run at once.</li>
+<li>After the allocation, a failure LEAVES the lock to its TTL and undoes nothing (half-done work may still name the machine). Run it again with its name in <code>server_names</code>: the same server and cluster take that lock over (a server the POOL picked stays locked until the TTL; the pool gives another), reuse the ISO already built and boot again; a Node that became Ready meanwhile ends the run at once.</li>
 </ul>
   </section>
 

@@ -1106,14 +1106,16 @@ refused until a person destroys it. See the
 ### `add-server-to-upi` — one bare-metal server into a UPI cluster as a Node
 
 ```
-POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_name=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
+POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_names=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
 ```
 
 Query parameters, no body (optional: `bond_mode`, `join_timeout_minutes`, `requested_by`);
 `root_device` is required, with no default. The Node is named after the server. A failed run
-can be sent again: it takes over the lock the first one left.
+can be sent again: it takes over the lock the first one left. Up to 20 servers go in one request
+(`server_names=a&server_names=b`), one run each. Instead of `server_names`, `flavor=c203` (and `zone=az1`, `count=3`) lets the pool pick free servers named
+`ocp-<flavor>-mtl-<site>-…`, one run each, the site being the cluster's segment's.
 
-The cluster's node VLAN, the named server from server-scan (locked), two link-UP NICs
+The cluster's node VLAN, the server from server-scan (locked), two link-UP NICs
 on distinct ports for bond0 (add-server-to-mce's policy), an `oc adm node-image create`
 ISO with `bond0.<vlan>` on DHCP, the server booted from it by ONE step whatever its BMC —
 the `boot-from-iso` child: Redfish virtual media with a one-time boot (DELL, HP,
@@ -1300,7 +1302,7 @@ result.
 | `POST /workflows/vm-lifecycle/create-vm` | one workflow PER VM for a KubeVirt InfraEnv (`<flavor>-kv<cpu>-<zone>`; the site is the MCE's): one in the first free slot, or `count` of them; runs of one zone choose and create one after another |
 | `POST /workflows/cluster-lifecycle/provision-cluster?cluster=&mce=` | one hosted cluster from the YAML in the body (`application/yaml`): segment, day1 branch, merge request, the wait for the merge, day2, the console shortcut |
 | `POST /workflows/upi-lifecycle/create-upi-cluster` | one UPI cluster on vSphere (kind `mce` or `standalone`): segments, bootstrap-installer Jobs, readiness, Argo CD, and for an MCE its day1 folder by merge request |
-| `POST /workflows/upi-lifecycle/add-server-to-upi` | one named server joined to a UPI cluster as a Node: bond0, node-image ISO, virtual media, CSRs |
+| `POST /workflows/upi-lifecycle/add-server-to-upi` | one named server, or `count` picked by `flavor` / `zone`, joined to a UPI cluster as a Node: bond0, node-image ISO, virtual media, CSRs |
 | `GET  /workflows/runs/{workflow_id}` | (status, every domain) |
 
 ### Paths: `/workflows/<domain>/<workflow>`, status on `/workflows/runs`
@@ -1410,6 +1412,7 @@ would hide which segments actually got a workflow.
 | `UPI_CLUSTER` | `upi-server-config` (in each UPI cluster) | the cluster this worker runs in, EXACTLY as create-upi-cluster was given it — it names the queue |
 | `ISO_BASE_URL`, `ISO_DIR` | `upi-server-config` | where the BMCs fetch the node ISOs (the chart's Route), and where the worker writes them |
 | `NODE_IMAGE_REGISTRY_CONFIG`, `NODE_IMAGE_INSECURE` | `upi-server-config` | `oc adm node-image create`'s registry auth and `--insecure` |
+| `NODE_IMAGE_MAX_PARALLEL_BUILDS` | `upi-server-config` | how many ISO builds run at once (3); the rest of a pool draw queues |
 | `UCSC_HOST` | `upi-server-config` (with the chart's `ucs.enabled`) | boot-from-iso's UCS path: UCS Central, read-only. The UCS keys are optional as a whole: without them a UCS-managed Cisco server's boot fails `BmcCredentialsMissingError` |
 | `UCSC_USERNAME`/`UCSC_PASSWORD`, `UCSM_USERNAME`/`UCSM_PASSWORD` | Secret `upi-server-credentials` | UCS Central (reads profiles), and ONE UCS Manager account for every domain (KVM tokens, hard reset) |
 | `KVM_BROWSER_CDP_URL` | `upi-server-config` | the Chromium sidecar's DevTools endpoint, `http://127.0.0.1:9222`; loopback only, refused otherwise |

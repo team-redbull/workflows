@@ -151,7 +151,7 @@ async def _own_locked_server(request: AllocateUpiServerRequest) -> AcquiredServe
     allocation that took this lock made one.
     """
     record = await server_scan.install_candidate_by_name(
-        _settings.server_scan_url, _settings.server_scan_api_token, request.server_name)
+        _settings.server_scan_url, _settings.server_scan_api_token, request.server_name or "")
     lock, claim = record.lock, record.membership
     if record.server is None or not lock.live or (lock.holder, lock.workflow_id) != (LOCK_HOLDER, request.workflow_id):
         return None
@@ -169,7 +169,9 @@ async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServ
             _settings.server_scan_url,
             _settings.server_scan_api_token,
             AllocateServerRequest(
-                name=request.server_name,
+                name=request.server_name or None,
+                pattern=None if request.server_name else request.pattern,
+                zone=None if request.server_name else request.zone,
                 holder=LOCK_HOLDER,
                 workflow_id=request.workflow_id,
                 mce_cluster=request.cluster,
@@ -177,7 +179,7 @@ async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServ
             ),
         )
     except ServerNotAvailableError:
-        own = await _own_locked_server(request)
+        own = await _own_locked_server(request) if request.server_name else None
         if own is None:
             raise
         activity.logger.info("%s was already locked by %s: taken over", own.name, request.workflow_id)
@@ -211,6 +213,33 @@ async def inspect_upi_node(request: UpiNodeInspectRequest) -> UpiNodeState:
     return UpiNodeState(exists=node is not None, ready=node_api.node_ready(node))
 
 
+_BUILD_SLOTS: asyncio.Semaphore | None = None
+_SLOT_HEARTBEAT_SECONDS = 20
+
+
+def _build_slots() -> asyncio.Semaphore:
+    """The worker's ISO build slots, NODE_IMAGE_MAX_PARALLEL_BUILDS of them (made on first use)."""
+    global _BUILD_SLOTS
+    if _BUILD_SLOTS is None:
+        _BUILD_SLOTS = asyncio.Semaphore(_settings.node_image_max_parallel_builds)
+    return _BUILD_SLOTS
+
+
+async def _heartbeat_until(awaitable: Any, note: str) -> Any:
+    """Await `awaitable`, heartbeating meanwhile (a cancel still reaches the activity)."""
+
+    async def beat() -> None:
+        while True:
+            await asyncio.sleep(_SLOT_HEARTBEAT_SECONDS)
+            activity.heartbeat(note)
+
+    beater = asyncio.create_task(beat())
+    try:
+        return await awaitable
+    finally:
+        beater.cancel()
+
+
 @activity.defn
 async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
     if not request.root_device:
@@ -232,13 +261,21 @@ async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
     iso = node_image.existing(store, request.hostname, sha)
     built = iso is None
     if iso is None:
-        activity.logger.info("building the node-image ISO for %s (vlan %d, %s)", request.hostname, request.vlan_id,
-                             request.bond_mode)
-        iso = await node_image.build(
-            oc_bin=OC_BIN, store=store, hostname=request.hostname, config_text=text, config_sha256=sha,
-            registry_config=_settings.node_image_registry_config, insecure=_settings.node_image_insecure,
-            heartbeat=lambda: activity.heartbeat(request.hostname),
-        )
+        # NODE_IMAGE_MAX_PARALLEL_BUILDS at a time: every `oc` shares this
+        # container's memory. A pool draw of N servers queues the rest here,
+        # heartbeating; their boots and joins stay parallel.
+        slots = _build_slots()
+        await _heartbeat_until(slots.acquire(), f"{request.hostname}: waiting for a build slot")
+        try:
+            activity.logger.info("building the node-image ISO for %s (vlan %d, %s)", request.hostname,
+                                 request.vlan_id, request.bond_mode)
+            iso = await node_image.build(
+                oc_bin=OC_BIN, store=store, hostname=request.hostname, config_text=text, config_sha256=sha,
+                registry_config=_settings.node_image_registry_config, insecure=_settings.node_image_insecure,
+                heartbeat=lambda: activity.heartbeat(request.hostname),
+            )
+        finally:
+            slots.release()
     name = node_image.iso_name(request.hostname)
     return NodeIso(url=f"{_settings.iso_base_url.rstrip('/')}/{name}", config_sha256=sha,
                    size_bytes=iso.stat().st_size, built=built)

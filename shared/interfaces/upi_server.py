@@ -48,14 +48,16 @@ from shared.models.upi_lifecycle import (
 
 @activity.defn
 async def allocate_upi_server(request: AllocateUpiServerRequest) -> AcquiredServer:
-    """Take the NAMED server for this run: server-scan's `POST /servers/available`.
+    """Take a server for this run: server-scan's `POST /servers/available`, for the NAMED
+    server (`server_name`) or a pool draw (`pattern`, `zone`).
 
     The server comes back locked (holder `add-server-to-upi` + the workflow id,
     `mce_cluster` = the UPI cluster) and live-checked, with its BMC endpoint and
     interfaces. server-scan refuses a locked server to its own holder too, so a
     refusal is checked against the server's record: a live lock of this same
     workflow id (an earlier run of the server that failed, a lost answer) is
-    extended and the server taken over. Raises ServerNotAvailableError,
+    extended and the server taken over. Not for a draw: a retry draws again, and the
+    server a lost answer locked waits out its TTL. Raises ServerNotAvailableError,
     ServerScanAuthError, AmbiguousServerNameError, ServerScanRequestInvalidError
     — deterministic; any other failure is the retryable ServerScanError.
     """

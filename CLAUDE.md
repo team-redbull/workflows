@@ -267,6 +267,14 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   matches a by-path only as udev's ID_PATH (not a SATA disk's second, `ata-1` link).
   The same day its route took QUERY parameters like provision-cluster's (Swagger: one input
   each) and dropped `node_labels` (a query string has no map; the operator sets none).
+  And the same day the server may be PICKED, add-server-to-mce's way: `flavor` (and `zone`,
+  `count`) instead of names, one run per server on slot ids
+  (`add-server-to-upi-<cluster>_<flavor>-mtl[-<zone>]_<slot>`). `server_names` takes 1-20 names, one
+  run each, as add-server-to-mce's does; a list in a query string is the parameter repeated, so it is
+  the one name `_each_parameter_once` lets through. One `root_device` serves the whole request. There is no InfraEnv to carry the
+  labels, so the caller gives the flavor and zone, the SITE is the cluster's segment's, and the
+  size is not asked: `mtl` for all bare metal in the naming convention. The worker builds at most
+  NODE_IMAGE_MAX_PARALLEL_BUILDS ISOs at once (every `oc` shares its memory).
 - **Brain is ONE deployment for every domain**, not one per workflow — the `workflows-orchestrator`
   chart is standalone, deployed once. Each new domain adds `activities/<domain>/` + a
   `gitops/charts/<domain>-worker/` chart folder (plus its `gitops/services/` app.yaml) and registers
@@ -2156,7 +2164,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   and served by the worker pod's own nginx sidecar from its volume (ONE replica). Only THIS host's
   CSRs are approved (the bootstrapper's client CSR with CN `system:node:<hostname>`, the serving CSR
   BY that node). After the join, server-scan's lock is extended a day; on a failure it is left to
-  its TTL and nothing is undone. Not built yet: a pool draw, a remove path.
+  its TTL and nothing is undone. Not built yet: a remove path.
   From the review of 2026-12-27 (the operator: fix them): the cluster check comes BEFORE the
   allocation and `allocate_upi_server` takes over its own workflow id's lock, so a failed run can be
   run again (server-scan hides a locked server from its holder too); the lock is re-taken right

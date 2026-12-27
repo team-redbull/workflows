@@ -17,10 +17,16 @@ Shape of the run:
   2. checking-cluster    — the server's Node (its name, lowercased) already Ready:
                            the server is in (a re-run), straight to finishing.
                            Before the allocation: server-scan refuses a server a
-                           cluster holds.
-  3. allocating-server   — server-scan's `POST /servers/available` for the NAMED
-                           server: locked for the run (TTL _LOCK_TTL), live-checked.
-                           An earlier run's lock of the same workflow id is taken over.
+                           cluster holds. (Skipped for a pool draw: no server yet.)
+  3. allocating-server   — server-scan's `POST /servers/available`: the NAMED server,
+                           or a POOL DRAW (2026-12-27) — a free server named
+                           `ocp-<flavor>-mtl-<site>-…` (the site the segment's,
+                           `mtl` every bare-metal server's size in the naming
+                           convention), in `zone` when given. Locked for the run
+                           (TTL _LOCK_TTL), live-checked. A named server's lock from
+                           an earlier run of the same workflow id is taken over. A
+                           drawn server is given back when no Node can have its name,
+                           and never booted when it is already a Ready Node.
   4. selecting-bond      — select_bond_members (add-server-to-mce's policy, reused):
                            two link-UP NICs on two distinct physical ports, nic1
                            the boot MAC. A server whose BMC vendor cannot boot an
@@ -58,8 +64,9 @@ the join times out) is the first thing to see in the lab.
 
 On a failure after the allocation the lock is LEFT to its TTL (half-done work may
 still name the machine — add-server-to-mce's rule), and nothing is undone. A re-run of
-the same server takes that lock over and starts from the ISO (the one already built
-is reused) and the boot. A cancel undoes nothing either.
+the same named server takes that lock over and starts from the ISO (the one already
+built is reused) and the boot; a pool draw sent again picks another server. A cancel
+undoes nothing either.
 
 2026-12-27 changed the order of these steps without `workflow.patched`: no run may be
 in flight when it is deployed.
@@ -69,6 +76,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 from datetime import timedelta
 
 from temporalio import workflow
@@ -87,6 +95,7 @@ with workflow.unsafe.imports_passed_through():
         AmbiguousServerNameError,
         BootFromIsoBusyError,
         BootFromIsoFailedError,
+        InvalidServerNameError,
         NodeImageBuildError,
         NodeJoinTimeoutError,
         NoBondableInterfacesError,
@@ -153,6 +162,25 @@ _SEGMENT_TIMEOUT = timedelta(seconds=90)
 _ISO_BOOT_VENDORS = frozenset({"DELL", "HP", "INTERSIGHT", "CISCO"})
 # The node segment, in this order: an MCE's, then a standalone UPI cluster's.
 _NODE_SEGMENT_TYPES = (SegmentType.MCE, SegmentType.UPI)
+# A Node's name (a DNS-1123 label), for a drawn server's: the router checks a named one.
+_NODE_NAME = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+# Every bare-metal server's size word in the naming convention (`kv<cpu>` is a VM's).
+_BARE_METAL_SIZE = "mtl"
+
+
+def pool_pattern(flavor: str, site: str) -> str:
+    """server-scan's pattern for a pool draw: `^ocp-<flavor>-mtl-<site>-`.
+
+    Escaped (caller data in a regex), and ending in `-` so site `five` does not
+    also draw `five2` (add-server-to-mce's rule, the operator 2026-11-17).
+    """
+    return f"^ocp-{re.escape(flavor)}-{_BARE_METAL_SIZE}-{re.escape(site)}-"
+
+
+def pool_name(flavor: str, zone: str | None) -> str:
+    """A pool's name in its runs' slot ids: `<flavor>-mtl[-<zone>]`, as an InfraEnv of it would be named."""
+    return "-".join(part for part in (flavor, _BARE_METAL_SIZE, zone) if part)
+
 
 _PERMANENT_ACTIVITY_ERRORS: tuple[type[Exception], ...] = (
     SegmentsManagerAuthError,
@@ -189,6 +217,7 @@ class AddServerToUpiWorkflow:
     def __init__(self) -> None:
         self._phase = "pending"
         self._input: AddServerToUpiInput | None = None
+        self._server_name: str | None = None
         self._hostname: str | None = None
         self._vlan_id: int | None = None
         self._bond_macs: list[str] = []
@@ -202,7 +231,7 @@ class AddServerToUpiWorkflow:
         return AddServerToUpiProgress(
             phase=self._phase,
             cluster=request.cluster if request else None,
-            server_name=request.server_name if request else None,
+            server_name=self._server_name or (request.server_name if request else None),
             hostname=self._hostname,
             vlan_id=self._vlan_id,
             bond_macs=list(self._bond_macs),
@@ -218,8 +247,10 @@ class AddServerToUpiWorkflow:
         self._input = request
         cluster = request.cluster
         queue = upi_server_activity_queue(cluster)
-        hostname = (request.hostname or request.server_name).lower()
-        self._hostname = hostname
+        # A named server's Node name is known now; a drawn one's once it is drawn.
+        named = request.server_name
+        hostname = (request.hostname or named).lower() if named else ""
+        self._hostname = hostname or None
         workflow_id = workflow.info().workflow_id
 
         # Step 1 — the VLAN of the cluster's node network.
@@ -229,16 +260,12 @@ class AddServerToUpiWorkflow:
 
         # Step 2 — already in? (a re-run after the join)
         self._phase = "checking-cluster"
-        node_state = await workflow.execute_activity(
-            inspect_upi_node, UpiNodeInspectRequest(hostname=hostname),
-            task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
-        )
-        if node_state.exists and node_state.ready:
+        if named and await self._is_ready_node(hostname, queue):
             finished = await self._finish(request, hostname, queue)
             self._phase = "completed"
             workflow.logger.info("%s is already a Ready Node of %s", hostname, cluster)
             return AddServerToUpiResult(
-                cluster=cluster, server_name=request.server_name, hostname=hostname, vlan_id=segment.vlan_id,
+                cluster=cluster, server_name=named, hostname=hostname, vlan_id=segment.vlan_id,
                 segment=segment.segment, node=UpiNode(name=hostname, ready=True), already_joined=True,
                 finished=finished, requested_by=request.requested_by,
             )
@@ -247,12 +274,21 @@ class AddServerToUpiWorkflow:
         self._phase = "allocating-server"
         server: AcquiredServer = await workflow.execute_activity(
             allocate_upi_server,
-            AllocateUpiServerRequest(server_name=request.server_name, cluster=cluster, workflow_id=workflow_id,
-                                     ttl_seconds=int(_LOCK_TTL.total_seconds())),
+            AllocateUpiServerRequest(
+                server_name=named,
+                pattern=None if named else pool_pattern(request.flavor or "", segment.site),
+                zone=None if named else request.zone,
+                cluster=cluster, workflow_id=workflow_id, ttl_seconds=int(_LOCK_TTL.total_seconds()),
+            ),
             task_queue=queue,
             start_to_close_timeout=_ALLOCATE_TIMEOUT,
             retry_policy=_RETRY_POLICY,
         )
+
+        self._server_name = server.name
+        if not named:
+            hostname = await self._drawn_hostname(server, request.flavor, cluster, workflow_id, queue)
+            self._hostname = hostname
 
         # Step 4 — two NICs on two ports, and a BMC that can boot an ISO.
         self._phase = "selecting-bond"
@@ -341,6 +377,34 @@ class AddServerToUpiWorkflow:
             boot_note=boot_note,
             requested_by=request.requested_by,
         )
+
+    async def _is_ready_node(self, hostname: str, queue: str) -> bool:
+        state = await workflow.execute_activity(
+            inspect_upi_node, UpiNodeInspectRequest(hostname=hostname),
+            task_queue=queue, start_to_close_timeout=_SHORT_TIMEOUT, retry_policy=_RETRY_POLICY,
+        )
+        return state.exists and state.ready
+
+    async def _drawn_hostname(self, server: AcquiredServer, flavor: str | None, cluster: str, workflow_id: str,
+                              queue: str) -> str:
+        """The Node name of the server the pool picked, once it is known that it may be booted."""
+        hostname = server.name.lower()
+        if not _NODE_NAME.fullmatch(hostname):
+            await self._give_back(server, cluster, workflow_id, queue)
+            raise ApplicationError(
+                f"server-scan drew {server.name} from the {flavor} pool, and its name cannot be a Node's (a DNS "
+                "label of at most 63 characters). Its server-scan lock was given back; nothing was written",
+                type=InvalidServerNameError.__name__,
+            )
+        if await self._is_ready_node(hostname, queue):
+            # Not given back: the next draw would pick it again.
+            await self._extend_lock(server, cluster, workflow_id, queue, _LOCK_HOLD_AFTER_JOIN)
+            raise ApplicationError(
+                f"server-scan drew {server.name}, which is already a Ready Node of {cluster}: its inventory does not "
+                "know yet. It was not touched and is locked for a day; send the request again for another server",
+                type=ServerNotAvailableError.__name__,
+            )
+        return hostname
 
     async def _finish(self, request: AddServerToUpiInput, hostname: str, queue: str) -> FinishedUpiNode:
         self._phase = "finishing"

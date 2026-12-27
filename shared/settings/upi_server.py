@@ -50,6 +50,9 @@ class UpiServerActivitySettings(BaseSettings):
     # `--registry-config`) and `--insecure` for a mirror with its own CA.
     node_image_registry_config: str = ""
     node_image_insecure: bool = False
+    # How many `oc adm node-image create` run at once in this worker: each shares
+    # the container's memory, so a pool draw of many servers queues its builds.
+    node_image_max_parallel_builds: int = 3
 
     # --- boot-from-iso's UCS path: a UCS-managed CISCO server (IPMI, no Redfish) ---
     # OPTIONAL as a whole: a cluster with no Cisco servers sets none of it, and a
@@ -103,6 +106,13 @@ class UpiServerActivitySettings(BaseSettings):
                 "debugging protocol has no authentication, so it runs as a sidecar on loopback only"
             )
         return url.rstrip("/")
+
+    @field_validator("node_image_max_parallel_builds")
+    @classmethod
+    def _at_least_one_build(cls, builds: int) -> int:
+        if builds < 1:
+            raise ValueError("node_image_max_parallel_builds must be at least 1")
+        return builds
 
     @field_validator("kvm_boot_post_window_minutes", "kvm_boot_idle_minutes", "kvm_boot_fullstream_quiet_minutes")
     @classmethod

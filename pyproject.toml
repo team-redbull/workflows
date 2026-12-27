@@ -47,6 +47,13 @@ ignore_names = [
     # allocate-pflex-segment's result, read by the block tenant's CI pipeline (which checks
     # a run by its result): the cluster's layer 3 CIDR, and the csi branch and commit read.
     "cluster_segment", "csi_branch", "csi_revision",
+    # upi-lifecycle results and progress (create-upi-cluster, add-server-to-upi), read by
+    # serialization and the progress query: a Job's end and log tail, the Ready node count,
+    # the ISO's size, and whether finish_upi_node removed it.
+    "completed_at", "log_tail", "nodes_ready", "size_bytes", "iso_removed",
+    # Unconfirmed, the owner decides: add-server-to-upi sends FinishUpiNodeRequest's
+    # `iso_file_name`, and finish_upi_node removes the ISO by hostname without reading it.
+    "iso_file_name",
     # Set for a library that reads them: kubernetes' Configuration (api_key, retries),
     # temporalio's ActivityEnvironment (on_heartbeat), uvicorn's Server (should_exit),
     # pytest (pytestmark); rpc_timeout is the SDK's keyword a fake handle accepts.

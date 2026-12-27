@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -111,7 +110,3 @@ def remove(store: Path, hostname: str) -> bool:
             path.unlink()
             found = True
     return found
-
-
-def oc_available(oc_bin: str) -> bool:
-    return shutil.which(oc_bin) is not None

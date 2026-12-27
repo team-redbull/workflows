@@ -43,6 +43,7 @@ def _fake_central(monkeypatch, pn_dn: str) -> None:
             return True
 
         def query_classid(self, class_id, filter_str):
+            assert class_id == "LsServer" and filter_str.startswith("(name, ")
             return [types.SimpleNamespace(dn=SP_DN, type="instance", pn_dn=pn_dn)]
 
         def query_dn(self, dn):

@@ -365,7 +365,8 @@ class BmcCredentialsMissingError(OrchestratorError):
     """No BMC username/password is configured for this server's vendor.
 
     server-scan never holds BMC credentials; they come from this worker's own
-    Secret. A missing pair is a deployment gap, not a transient fault —
+    Secret (the server-lifecycle and upi-server workers' `<VENDOR>_BMC_USERNAME`
+    / `_PASSWORD`). A missing pair is a deployment gap, not a transient fault —
     non-retryable.
     """
 
@@ -1310,6 +1311,81 @@ class ServerNameNotAppliedError(OrchestratorError):
     convention for this machine (region and service tag included) in time."""
 
 
+# -- upi-lifecycle: boot-from-iso's UCS path, on the upi-server limb (ucs_kvm/) ---
+
+
+class UcsError(OrchestratorError):
+    """UCS Central or a domain's UCS Manager answered unexpectedly or was unreachable.
+
+    Transient: a fabric interconnect failing over or Central restarting answers
+    nothing for minutes. Retried.
+    """
+
+
+class UcsAuthError(OrchestratorError):
+    """UCS Central or UCS Manager refused the worker's account. Deterministic:
+    UCSC_USERNAME / UCSM_USERNAME and their passwords are wrong or locked."""
+
+
+class UcsServiceProfileError(OrchestratorError):
+    """The service profile cannot be booted from the KVM. Deterministic.
+
+    No service profile of that name or more than one, a profile bound to no
+    server, a server that is not a rack unit (the fleet has no blades), no
+    out-of-band KVM address (none pooled for the profile, none on the rack
+    unit's CIMC), or a server with no serial to check in server-scan. The
+    message names which.
+    """
+
+
+class UcsRequestRejectedError(OrchestratorError):
+    """UCS Manager refused a request with an error code (a power change, a token
+    request). Deterministic: the same request is refused on every attempt."""
+
+
+class IsoDownloadError(OrchestratorError):
+    """The ISO could not be fetched: unreachable, a 5xx, a short read. Retried."""
+
+
+class IsoRejectedError(OrchestratorError):
+    """The ISO cannot be used as given. Deterministic.
+
+    The URL answered 4xx, or the file is not a bootable ISO this flow can
+    prepare: no ISO 9660 volume, no El Torito catalogue, or an EFI image too
+    small to be rebuilt as FAT16 in place.
+    """
+
+
+class IsoCacheFullError(OrchestratorError):
+    """The ISO volume has no room for this ISO even after evicting every ISO no
+    session used for an hour. Transient: a session ending frees its ISO."""
+
+
+class KvmBrowserError(OrchestratorError):
+    """The headless browser or the KVM page did not do what the flow needs.
+
+    The browser's debugging endpoint unreachable, the page not loading, the
+    primary KVM login or the virtual-media activation not completing, the ISO
+    not mapping. Transient — retried — because nothing was powered yet: a
+    failure after the power cycle is KvmSessionLostError instead.
+    """
+
+
+class KvmSessionLostError(OrchestratorError):
+    """The KVM session that streamed the ISO ended while the server was booting from it.
+
+    Deterministic: a worker or browser restart cut the ISO off mid-boot, and
+    mapping it again cannot resume what the server was doing. Start the
+    workflow again to boot the server from the start.
+    """
+
+
+class IsoNotReadError(OrchestratorError):
+    """After the power cycle the server read NOTHING from the virtual DVD within
+    the POST window. Deterministic: its boot order does not put the KVM-mapped
+    vDVD first, or its UEFI does not list it. The session was closed."""
+
+
 # --- cluster-upgrade --------------------------------------------------------
 
 
@@ -1806,6 +1882,133 @@ class Day1QueryInvalidError(OrchestratorError):
     NON-RETRYABLE ApplicationError of this type, so no calling workflow has to
     list it: the activity is shared by other domains, and each would otherwise
     have to remember to."""
+
+
+# --- upi-lifecycle (create-upi-cluster, add-server-to-upi; 2026-11-27) ------------------
+
+
+class InstallerConfigRejectedError(OrchestratorError):
+    """create-upi-cluster's `install_config` sets a key the run owns (`cluster_name`,
+    `site`, `segment`, `vlan_id`, the secret paths, any `argocd_*` key), or the
+    site has no bootstrap-installer profile in the limb's sites ConfigMap. Every
+    reason is named. Deterministic — non-retryable."""
+
+
+class InstallerJobFailedError(OrchestratorError):
+    """A bootstrap-installer Job (prepare or install) ended Failed, or ran past its
+    activeDeadlineSeconds. The message carries the last lines of its log, bounded.
+    Deterministic for this run: the Job is not started again by a retry (its name is
+    the run's). A person reads the log, fixes the cause — and, after a failed
+    `install`, destroys what terraform made — then starts the cluster again: the new
+    run makes new Jobs, and its `prepare` refuses a work volume whose terraform state
+    still holds resources."""
+
+
+class HubApiError(OrchestratorError):
+    """The hub's own Kubernetes API failed for the upi-provisioning limb: 5xx, a
+    timeout, a dropped connection, a 401 of a rotated token. Retryable."""
+
+
+class HubAccessError(OrchestratorError):
+    """The hub refused the upi-provisioning limb (403: a verb missing from its
+    chart's Role), or answered 400/422 to a manifest it built. Deterministic —
+    non-retryable: the chart or the code is fixed, then the run is started again."""
+
+
+class UpiClusterAccessError(OrchestratorError):
+    """The installed UPI cluster cannot be reached as its admin: its kubeconfig
+    Secret is missing or unusable on the hub, or its API answered 403.
+    Deterministic — non-retryable."""
+
+
+class UpiClusterApiError(OrchestratorError):
+    """The installed UPI cluster's API failed transiently (5xx, timeout, connection
+    refused while it comes up, a 401 of a token not yet valid). Retryable."""
+
+
+class UpiClusterNotReadyError(OrchestratorError):
+    """The installed cluster did not serve in time: an expected node not Ready, or
+    ClusterVersion not Available, at the deadline. The message names what was
+    missing and the pending CSRs. Deterministic for the run — a person looks at the
+    cluster (`oc get nodes,co,csr`)."""
+
+
+class ArgoClusterSecretConflictError(OrchestratorError):
+    """The hub's Argo CD already has a cluster Secret of this name for ANOTHER API
+    server. This workflow never overwrites one. Deterministic — non-retryable."""
+
+
+class Day1SiteNotFoundError(OrchestratorError):
+    """create-upi-cluster's site has no `sites/<site>/` folder at day1 main, so an
+    MCE cannot be added under it (the `<site>-mces` ApplicationSet would not see it).
+    Deterministic — non-retryable."""
+
+
+class MceFolderConflictError(OrchestratorError):
+    """The MCE's day1 folder already exists — at main or on the run's branch — with
+    other content than this run's (or another site holds an MCE of that name). This
+    workflow never overwrites day1. Deterministic — non-retryable."""
+
+
+class UpiNetworkNotFoundError(OrchestratorError):
+    """WORKFLOW-RAISED. The UPI cluster holds no MCE or UPI segment in the Segments
+    Manager, so there is no VLAN for its new node's bond. Nothing was allocated."""
+
+
+class SegmentWithoutDhcpError(OrchestratorError):
+    """WORKFLOW-RAISED. The UPI cluster's node segment says `dhcp: false` in the
+    Segments Manager, and add-server-to-upi's nodes take their address by DHCP on
+    `bond0.<vlan>`. Nothing was allocated."""
+
+
+class BootFromIsoBusyError(OrchestratorError):
+    """WORKFLOW-RAISED. add-server-to-upi could not start its boot-from-iso child: a
+    run of that id already holds the server's media (an earlier one still ending).
+    Let it end, then run again."""
+
+
+class BootFromIsoFailedError(OrchestratorError):
+    """WORKFLOW-RAISED. add-server-to-upi's boot-from-iso child failed before the
+    Node joined (the message names the child's own failure type); the join wait
+    is cancelled. The server's server-scan lock is left to its TTL."""
+
+
+class RedfishAuthError(OrchestratorError):
+    """The BMC refused the worker's credentials (401/403). Deterministic —
+    non-retryable: iDRAC9 locks an address out after repeated failures."""
+
+
+class RedfishError(OrchestratorError):
+    """A Redfish call to the BMC failed transiently (5xx, a timeout, a busy BMC).
+    Retryable. The message is bounded."""
+
+
+class VirtualMediaUnavailableError(OrchestratorError):
+    """The BMC exposes no CD/DVD virtual media slot with an InsertMedia action, or
+    refused the insert as sent (400/405/422). Deterministic — non-retryable."""
+
+
+class NodeImageBuildError(OrchestratorError):
+    """`oc adm node-image create` exited non-zero: its stderr, bounded, is in the
+    message (a nodes-config the agent refuses, a release it cannot read). A run
+    that took too long is the retryable UpiNodeApiError instead. Deterministic —
+    non-retryable."""
+
+
+class UpiNodeApiError(OrchestratorError):
+    """The UPI cluster's own API (as the upi-server worker's ServiceAccount) failed
+    transiently, or `oc adm node-image create` timed out. Retryable."""
+
+
+class UpiNodeAccessError(OrchestratorError):
+    """The UPI cluster refused the upi-server worker (403: its chart's role lacks a
+    verb). Deterministic — non-retryable."""
+
+
+class NodeJoinTimeoutError(OrchestratorError):
+    """The server did not become a Ready Node of the UPI cluster in time. The message
+    names the Node's last state and the CSRs seen. Deterministic for the run — a
+    person looks at the server's console."""
 
 
 # --- segment-lifecycle: allocate-pflex-segment -------------------------------

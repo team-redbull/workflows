@@ -41,6 +41,7 @@ from activities.cluster_lifecycle import (
     day1_writer,
     day2_sigs,
     git_provider,
+    mce_folder,
     nncp_values,
     shortcuts_api,
 )
@@ -74,6 +75,7 @@ from shared.models.segment_lifecycle import (
     NncpValuesPublication,
     NncpValuesRequest,
 )
+from shared.models.upi_lifecycle import MceFolderPublishRequest, MceFolderRef
 from shared.models.vm_lifecycle import KvClusterList, KvClusterListRequest
 from shared.settings.cluster_lifecycle import ClusterLifecycleActivitySettings
 
@@ -281,3 +283,21 @@ async def remove_nncp_folders(request: NncpRemovalRequest) -> NncpRemoval:
         else f"nothing to remove in {', '.join(removal.folders)}",
     )
     return removal
+
+
+# --- shared with the upi-lifecycle domain -------------------------------------------------
+
+
+@activity.defn
+async def publish_mce_folder(request: MceFolderPublishRequest) -> MceFolderRef:
+    published = await mce_folder.publish(
+        repo_url=_settings.day1_repo_url, token=_settings.redbull_git_token, request=request
+    )
+    if published.on_main:
+        activity.logger.info("%s is already at day1 main as this run would write it — nothing pushed", published.folder)
+    elif published.changed:
+        activity.logger.info("pushed %s to %s (commit %s)", published.folder, published.branch, published.commit_sha)
+    else:
+        activity.logger.info("%s already carries %s as this run would write it — nothing pushed",
+                             published.branch, published.folder)
+    return published

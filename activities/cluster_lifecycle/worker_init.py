@@ -34,6 +34,7 @@ from activities.cluster_lifecycle.activities import (
     list_day1_clusters,
     list_kv_clusters,
     publish_cluster_file,
+    publish_mce_folder,
     publish_nncp_values,
     read_csi_folder,
     register_cluster_in_day2_sig,
@@ -66,6 +67,8 @@ async def main() -> None:
             # Shared with other domains: day1's clusters, read with this limb's token.
             list_day1_clusters,
             list_kv_clusters,
+            # Shared with upi-lifecycle: a new MCE's day1 folder.
+            publish_mce_folder,
             # allocate-pflex-segment (segment-lifecycle domain): the block and
             # redbull sigs, read and written with this limb's day2 token.
             read_csi_folder,

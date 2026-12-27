@@ -24,6 +24,8 @@ from shared.settings.server_provisioning import ServerProvisioningActivitySettin
 from shared.settings.temporal import TemporalSettings
 from shared.settings.upgrade_agent import UpgradeAgentActivitySettings
 from shared.settings.upgrade_gitops import UpgradeGitopsActivitySettings
+from shared.settings.upi_provisioning import UpiProvisioningActivitySettings
+from shared.settings.upi_server import UpiServerActivitySettings
 from shared.settings.vm_lifecycle import VmLifecycleActivitySettings
 
 for _settings_class in (
@@ -35,6 +37,8 @@ for _settings_class in (
     TemporalSettings,
     UpgradeAgentActivitySettings,
     UpgradeGitopsActivitySettings,
+    UpiProvisioningActivitySettings,
+    UpiServerActivitySettings,
     VmLifecycleActivitySettings,
 ):
     _settings_class.model_config["env_file"] = None
@@ -85,6 +89,12 @@ os.environ.update(
         "IDRAC_FACTORY_PASSWORDS": '["factory-a", "factory-b"]',
         "DELL_TEMPLATES": '{"PowerEdge R660": {"7.10.70.00": "ocp-r660-7.10.70.00"}}',
         "SERVER_NAMER_URL": "https://namer.test/rename",
+        # --- boot-from-iso (UCS path): the upi-server worker's UCS keys (optional) ---
+        "UCSC_HOST": "ucs-central.test",
+        "UCSC_USERNAME": "test-ucsc-user",
+        "UCSC_PASSWORD": "test-ucsc-pass",
+        "UCSM_USERNAME": "test-ucsm-user",
+        "UCSM_PASSWORD": "test-ucsm-pass",
         # --- release-segment: the DHCP scope API ---
         "DHCP_API_URL": "http://dhcp.test",
         "DHCP_API_TOKEN": "test-dhcp-token",
@@ -96,5 +106,11 @@ os.environ.update(
         "HEADROOM_BUFFER_PERCENT": "15",
         "KV_CLUSTER": "ocp4-prod-kv-five-az1-a",
         "VM_STORAGE_CLASS_NAME": "test-cephfs",
+        # --- create-upi-cluster: the hub limb ---
+        "NAMESPACE": "redbull-workflows-test",
+        "INSTALLER_IMAGE": "registry.test/bootstrap-installer:test",
+        # --- add-server-to-upi: the limb inside the UPI cluster ---
+        "UPI_CLUSTER": "ocp4-prod-mce-tlv-a",
+        "ISO_BASE_URL": "http://isos.test",
     }
 )

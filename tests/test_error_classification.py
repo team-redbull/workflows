@@ -545,14 +545,25 @@ class TestProvisionClusterClassification:
         }
         assert used == {"UnsupportedSegmentType", "SiteMissingError", "UnknownSite", "AllocationNotConfirmed"}
 
-    def _raised_by_the_limb(self) -> set[str]:
-        # The limb also serves allocate-pflex-segment (the csi folder, nncp-pf): those
-        # modules' errors are that workflow's to classify (TestAllocatePflexSegmentClassification),
+    # create-upi-cluster's module on this limb (publish_mce_folder): its errors are judged
+    # against THAT workflow's list, in test_the_mce_folder_errors_are_create_upi_clusters below.
+    _UPI_MODULES = {"mce_folder.py"}
+
+    def _raised_by_the_limb(self, only: set[str] | None = None) -> set[str]:
+        # The limb also serves allocate-pflex-segment (the csi folder, nncp-pf) and
+        # create-upi-cluster (the MCE folder): those modules' errors are those workflows'
+        # to classify (TestAllocatePflexSegmentClassification; `only=_UPI_MODULES` below),
         # never demanded of provision-cluster's list, where they would be inert.
         root = pathlib.Path(__file__).resolve().parent.parent / "activities"
-        own = [module for module in sorted((root / "cluster_lifecycle").glob("*.py")) if module.name not in _PFLEX_GIT_MODULES]
-        assert len(own) == len(list((root / "cluster_lifecycle").glob("*.py"))) - len(_PFLEX_GIT_MODULES)
-        modules = [*own, root / "git_repo.py", root / "day1_repo.py"]
+        every = sorted((root / "cluster_lifecycle").glob("*.py"))
+        if only is not None:
+            modules = [module for module in every if module.name in only]
+            assert len(modules) == len(only)
+        else:
+            elsewhere = set(_PFLEX_GIT_MODULES) | self._UPI_MODULES
+            own = [module for module in every if module.name not in elsewhere]
+            assert len(own) == len(every) - len(elsewhere)
+            modules = [*own, root / "git_repo.py", root / "day1_repo.py"]
         names = set()
         for module in modules:
             for node in ast.walk(ast.parse(module.read_text())):
@@ -572,6 +583,14 @@ class TestProvisionClusterClassification:
         assert {"MceFolderNotFoundError", "AmbiguousMceFolderError", "ClusterAlreadyProvisionedError",
                 "ClusterValuesRejectedError", "ClusterFileConflictError", "GitProviderAuthError",
                 "GitProviderRequestRejectedError"} <= permanent
+
+    def test_the_mce_folder_errors_are_create_upi_clusters(self):
+        from workflow_domains.upi_lifecycle.create_upi_cluster import _PERMANENT_ACTIVITY_ERRORS
+
+        permanent = {error.__name__ for error in _PERMANENT_ACTIVITY_ERRORS}
+        raised = self._raised_by_the_limb(only=self._UPI_MODULES)
+        assert {"MceFolderConflictError", "Day1SiteNotFoundError"} <= raised
+        assert raised <= permanent | self.RETRIED, sorted(raised - permanent - self.RETRIED)
 
     def test_allocate_segments_permanent_errors_are_the_segments_managers_answers(self):
         from workflow_domains.segment_lifecycle.allocate_segment import _PERMANENT_ACTIVITY_ERRORS, _RETRY_POLICY as policy

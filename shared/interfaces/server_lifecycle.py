@@ -74,6 +74,8 @@ from shared.models.server_lifecycle import (
     PxeBootRegistration,
     PxeBootRequest,
     PxeHostEntriesRef,
+    PowerOnRequest,
+    PowerOnResult,
     PxeHostEntriesRemoval,
     PxeMapRef,
     PxeUnregistration,
@@ -239,6 +241,30 @@ async def inspect_inventory_host(ref: BmhRef) -> InventoryHostState:
 
     Raises ServerScanAuthError (non-retryable) on a rejected token; server-scan
     unreachable is transient ServerScanError.
+    """
+    ...
+
+
+@activity.defn
+async def power_on_server(request: PowerOnRequest) -> PowerOnResult:
+    """remove-server-from-mce: power a removed DELL server's host on through its iDRAC.
+
+    metal3 powers the host off when it lets the BareMetalHost go; an iDRAC whose
+    host stays off does not learn its hardware and the switch port reads down.
+    The target is the BareMetalHost's `spec.bmc.address` (`request.bmc_address`,
+    read by `inspect_inventory_host` before the host was deleted): an
+    `idrac-virtualmedia://` address is a DELL's and names its host, port and system.
+    A host with no address falls back to server-scan's vendor and BMC by exact name.
+    Any other driver or vendor, or a server server-scan does not know, is a `skipped`
+    result, never an error. Reads `PowerState`, POSTs
+    `ComputerSystem.Reset` `On` only when it is Off, and reads it back: already On
+    is success (`changed` False), so a retry converges. Returns once the iDRAC
+    reports On — the inventory collection that follows is the iDRAC's.
+
+    Raises RedfishAuthError (non-retryable: iDRAC9 locks an address out after
+    repeated failures) and BmcCredentialsMissingError (no DELL_BMC_* pair on this
+    worker); an unreachable iDRAC or server-scan is transient (RedfishError,
+    ServerScanError), and ServerScanAuthError is not.
     """
     ...
 

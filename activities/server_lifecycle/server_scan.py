@@ -418,6 +418,19 @@ async def _detail_by_exact_name(
     return matches[0]
 
 
+async def bmc_by_name(base_url: str, token: str, server_name: str) -> AcquiredServer | None:
+    """The server of this exact name as server-scan describes it — vendor and BMC — or None.
+
+    For a caller whose BareMetalHost is already gone (remove-server-from-mce's
+    power-on). The same search + exact-name detail as the lookups above, and the
+    same projection `/servers/available` would give (`_acquired_from_detail`), so the
+    vendor vocabulary is the install's. Never `/servers/available`: it hides a
+    reserved or claimed machine and live-rechecks a vendor manager.
+    """
+    detail = await _detail_by_exact_name(base_url, token, server_name, "to power on")
+    return None if detail is None else _acquired_from_detail(detail)
+
+
 def _membership(detail: dict[str, Any]) -> ServerMembership:
     openshift = detail.get("openshift") or {}
     maintenance = detail.get("maintenance") or {}

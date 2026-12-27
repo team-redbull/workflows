@@ -65,6 +65,15 @@ def test_no_test_opens_a_repo_file_by_a_relative_path():
     assert missed == []
 
 
+def test_a_branch_whose_runs_all_failed_is_measured_from_main():
+    """The previous push is a base on the default branch only: on a branch, a second push
+    after a red run would test its own diff and be green over what the first one broke."""
+    build = (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert build.count('base="${BEFORE}"') == 1
+    rule = build[:build.index('base="${BEFORE}"')].rpartition("elif ")[2]
+    assert '[ "${GITHUB_REF_NAME}" = "${DEFAULT_BRANCH}" ]' in rule
+
+
 def test_main_runs_the_whole_suite():
     build = (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     assert '[ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then\n            if ! tests=' in build

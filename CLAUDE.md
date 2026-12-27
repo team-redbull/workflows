@@ -3298,7 +3298,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   per CPU of the runner (eight starved them of CPU: one test hung, one read a state too early). On a branch, `scripts/affected_tests.py` picks the test files that LOAD a
   changed file, over the graph `image_changes.py` builds, plus every test that reads the repo as
   files (the conventions, the image and chart checks). The base is the images' own, the last push
-  whose whole run succeeded, so what a red run did not prove is tested again. WHEN IT CANNOT TELL,
+  whose whole run succeeded, and for a branch with none yet its branch point, never its previous
+  push: what a red run did not prove is tested again. WHEN IT CANNOT TELL,
   IT RUNS EVERYTHING: a requirements file, `tests/conftest.py`, a history, a page, a deleted module,
   a crash of the script. NOT one job per domain: a new test file would have to be assigned by hand,
   one left out would never run, and `shared/` belongs to none. Tests therefore run in ANY order and

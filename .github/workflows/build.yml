@@ -129,7 +129,8 @@ jobs:
              && git merge-base --is-ancestor "${last_good}" "${GITHUB_SHA}"; then
             base="${last_good}"
             echo "base: the last successful run on ${GITHUB_REF_NAME} (${last_good})"
-          elif [ -n "${BEFORE}" ] \
+          elif [ "${GITHUB_REF_NAME}" = "${DEFAULT_BRANCH}" ] \
+             && [ -n "${BEFORE}" ] \
              && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ] \
              && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             base="${BEFORE}"
@@ -137,9 +138,10 @@ jobs:
           elif [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ] \
                && base="$(git merge-base "origin/${DEFAULT_BRANCH}" "${GITHUB_SHA}" 2>/dev/null)" \
                && [ -n "${base}" ]; then
-            # New or rewritten branch: everything it adds on top of the
-            # default branch IS its change set, which is both well defined
-            # and exactly what we want to test.
+            # A branch with no successful run yet, or a rewritten one: everything
+            # it adds on top of the default branch IS its change set. Never the
+            # previous push: its run failed, so what it changed is still unproven
+            # (2026-12-28: a second push then ran 739 tests of 4,900, and was green).
             echo "base: branch point off ${DEFAULT_BRANCH} (${base})"
           else
             # Only reachable when the default branch itself has no usable

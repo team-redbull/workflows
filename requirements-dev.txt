@@ -12,11 +12,13 @@
 -r activities/cluster_lifecycle/requirements.txt
 pytest>=8,<10
 pytest-asyncio>=1,<2
-pytest-xdist>=3,<4
-pytest-rerunfailures>=15,<17
 respx>=0.22,<1
 # The dead-code gates of CI's `test` job (pyproject.toml). Pinned exactly: a new
 # version can find new things with no change here.
 ruff==0.17.6
 vulture==2.16
 deptry==0.25.1
+# CI's `test` job: four tests at a time, and one more try for a test whose Temporal test
+# server got stuck (build.yml says which failures, and only those).
+pytest-xdist>=3,<4
+pytest-rerunfailures>=15,<17

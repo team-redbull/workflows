@@ -82,7 +82,8 @@ class UpiServerActivitySettings(BaseSettings):
     kvm_iso_min_free_gb: int = 5
     # The boot watch. After the power cycle the server must read the virtual DVD
     # within this many minutes (POST of a large-memory C-series takes about five),
-    # or the run fails IsoNotReadError: its boot order skipped the vDVD.
+    # or the run fails IsoNotReadError: its boot order skipped the vDVD. Under
+    # 1 MiB and then kvm_boot_idle_minutes quiet is the firmware's probe: the same.
     kvm_boot_post_window_minutes: int = 15
     # "Stopped reading": at least this many bytes (or half a small ISO) and this
     # many quiet minutes — or the whole ISO, then this many. Reported in every

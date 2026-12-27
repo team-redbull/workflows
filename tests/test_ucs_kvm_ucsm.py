@@ -1,15 +1,17 @@
 """The UCS path's UCS Manager XML client (upi_server/ucs_kvm/) and its boot watch — respx and plain values.
 
 `FakeUcsm` answers `POST /nuova` by method, from a rack unit whose power
-follows what was asked of it, so the hard power cycle's two paths (a reset UCS
-Manager carries out; one it ignores, escalated to off and on) run for real on
-a hand-moved clock.
+follows what was asked of it, so the hard power cycle's paths (a reset UCS
+Manager carries out; one it ignores, escalated to off and on; a server that is
+off, powered on) and its outages run for real on a hand-moved clock.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import httpx
@@ -17,8 +19,8 @@ import pytest
 import respx
 
 from activities.upi_server.ucs_kvm import ucsm_xml
-from activities.upi_server.ucs_kvm.boot_watch import BootWatchRules, ReadTelemetry, boot_state
-from shared.exceptions import UcsAuthError, UcsRequestRejectedError
+from activities.upi_server.ucs_kvm.boot_watch import PROBE_BYTES, BootWatchRules, ReadTelemetry, boot_state
+from shared.exceptions import UcsAuthError, UcsError, UcsRequestRejectedError
 
 HOST = "ucsm.test"
 RACK = "sys/rack-unit-7"
@@ -138,7 +140,7 @@ async def test_a_reset_carried_out_is_waited_for_until_on_and_idle(ucsm):
 
         def comes_back_on(request: httpx.Request) -> httpx.Response:
             # Off once the reset is seen, then on again at the next read.
-            if ucsm.power == "off" and polls:
+            if ucsm.power == "off" and polls[-1] == "power off":
                 ucsm.power = "on"
             return original(request)
 
@@ -160,6 +162,125 @@ async def test_an_ignored_reset_is_escalated_to_off_then_on(ucsm):
         )
     assert ucsm.power_writes == [ucsm_xml.POWER_HARD_RESET, ucsm_xml.POWER_OFF, ucsm_xml.POWER_ON]
     assert cycle.escalated and cycle.power == "on" and clock.now >= 90
+
+
+async def _cycle(clock: Clock, *, polls: list[str] | None = None, sent: list[bool] | None = None,
+                 sleep=None) -> ucsm_xml.PowerCycle:
+    seen, resets = polls if polls is not None else [], sent if sent is not None else []
+    async with ucsm_xml.UcsmSession(HOST, "user", "pass", clock=clock) as session:
+        return await ucsm_xml.hard_power_cycle(
+            session, RACK, on_reset_sent=lambda: resets.append(True), on_poll=seen.append,
+            clock=clock, sleep=sleep or clock.sleep,
+        )
+
+
+def _silent_while(ucsm: FakeUcsm, silent: Callable[[httpx.Request], bool]) -> None:
+    """UCS Manager answers nothing to the requests `silent` picks."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if silent(request):
+            raise httpx.ConnectTimeout("silent")
+        return ucsm.handle(request)
+
+    respx.post(f"https://{HOST}/nuova").mock(side_effect=handle)
+
+
+async def test_a_server_that_is_off_is_powered_on_not_reset(ucsm):
+    # As with a chassis reset over IPMI, resetting an off server would leave it off.
+    ucsm.power, ucsm.ignores_reset = "off", True
+    sent: list[bool] = []
+    cycle = await _cycle(Clock(), sent=sent)
+    assert ucsm.power_writes == [ucsm_xml.POWER_ON] and sent == [True]
+    assert cycle.power == "on" and not cycle.escalated
+
+
+async def test_an_outage_during_the_cycle_is_waited_out_and_costs_no_deadline(ucsm):
+    # 200 s of silence right after the reset: longer than the 90 s the reset has to
+    # show, and the first answer after it still finds the server off.
+    clock = Clock()
+    polls: list[str] = []
+    _silent_while(ucsm, lambda _: bool(ucsm.power_writes) and clock.now < 200)
+    original = clock.sleep
+
+    async def sleep(seconds: float) -> None:
+        await original(seconds)
+        if polls[-1] == "power off":
+            ucsm.power = "on"
+
+    cycle = await _cycle(clock, polls=polls, sleep=sleep)
+    assert ucsm.power_writes == [ucsm_xml.POWER_HARD_RESET]  # not taken for an ignored reset
+    assert cycle.power == "on" and not cycle.escalated and clock.now >= 200
+    assert sum("asking again" in poll for poll in polls) >= 30  # heartbeated all along
+    assert ucsm.logins == 2  # afresh after it: a failed-over fabric interconnect knows no old cookie
+
+
+async def test_silence_past_the_tolerance_ends_the_cycle(ucsm):
+    clock = Clock()
+    _silent_while(ucsm, lambda _: bool(ucsm.power_writes))
+    with pytest.raises(UcsError, match="unreachable"):
+        await _cycle(clock)
+    assert 300 <= clock.now <= 330
+
+
+async def test_an_error_after_admin_down_still_powers_the_server_on(ucsm):
+    ucsm.ignores_reset = True
+    clock = Clock()
+    # Reads go unanswered for good once the server was told to go off; writes still land.
+    _silent_while(ucsm, lambda request: ucsm.power_writes[-1:] == [ucsm_xml.POWER_OFF]
+                  and b"configResolveDn" in request.content)
+    with pytest.raises(UcsError):
+        await _cycle(clock)
+    assert ucsm.power_writes == [ucsm_xml.POWER_HARD_RESET, ucsm_xml.POWER_OFF, ucsm_xml.POWER_ON]
+    assert ucsm.power == "on"
+
+
+async def test_a_server_that_will_not_go_off_is_still_asked_back_on(ucsm):
+    ucsm.ignores_reset = True
+
+    def never_off(request: httpx.Request) -> httpx.Response:
+        answer = ucsm.handle(request)
+        ucsm.power = "on"
+        return answer
+
+    respx.post(f"https://{HOST}/nuova").mock(side_effect=never_off)
+    with pytest.raises(UcsRequestRejectedError, match="did not power off"):
+        await _cycle(Clock())
+    assert ucsm.power_writes[-1] == ucsm_xml.POWER_ON
+
+
+async def test_a_cancel_after_admin_down_still_powers_the_server_on(ucsm):
+    ucsm.ignores_reset = True
+    clock = Clock()
+    waiting = asyncio.Event()
+
+    async def sleep(seconds: float) -> None:
+        await clock.sleep(seconds)
+        if ucsm.power_writes[-1] == ucsm_xml.POWER_OFF:
+            waiting.set()
+            await asyncio.Event().wait()  # the wait for `off` the cancel lands in
+
+    def stays_on(request: httpx.Request) -> httpx.Response:
+        answer = ucsm.handle(request)
+        if ucsm.power_writes[-1:] == [ucsm_xml.POWER_OFF]:
+            ucsm.power = "on"  # still going down when it is read
+        return answer
+
+    respx.post(f"https://{HOST}/nuova").mock(side_effect=stays_on)
+    cycle = asyncio.create_task(_cycle(clock, sleep=sleep))
+    await asyncio.wait_for(waiting.wait(), 10)
+    cycle.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(cycle, 10)
+    assert ucsm.power_writes == [ucsm_xml.POWER_HARD_RESET, ucsm_xml.POWER_OFF, ucsm_xml.POWER_ON]
+
+
+async def test_an_admin_up_that_fails_says_the_server_may_be_off(ucsm):
+    ucsm.ignores_reset = True
+    clock = Clock()
+    _silent_while(ucsm, lambda _: ucsm.power_writes[-1:] == [ucsm_xml.POWER_OFF])
+    with pytest.raises(UcsRequestRejectedError, match="may be left powered OFF"):
+        await _cycle(clock)
+    assert clock.now <= 90 + 2 * 330  # bounded: the read's outage, then the power-on's
 
 
 async def test_an_error_code_is_a_refusal(ucsm):
@@ -216,3 +337,21 @@ def test_the_boot_watch_readings():
     whole = ReadTelemetry(bytes_read=1000, read_frames=9, first_read_at=100, last_read_at=500)
     assert boot_state(whole, 1000, started_at=0, now=500 + 300, rules=RULES)[0] == "complete"
     assert boot_state(whole, 1000, started_at=0, now=500 + 299, rules=RULES)[0] == "streaming"
+
+
+def test_a_firmwares_probe_is_not_a_boot():
+    rules = BootWatchRules(post_window_seconds=900, min_bytes=100 << 20, idle_seconds=720, fullstream_quiet_seconds=300)
+    iso = 1_300_000_000
+
+    def reading(bytes_read: int, last: float, now: float) -> str:
+        telemetry = ReadTelemetry(bytes_read=bytes_read, read_frames=1, first_read_at=last, last_read_at=last)
+        return boot_state(telemetry, iso, started_at=0, now=now, rules=rules)[0]
+
+    # The descriptors, the catalogue and a refused EFI image (128 KiB on the C220 M5), then the disk.
+    assert reading(128 << 10, last=300, now=1021) == "no-read"
+    # Not before the POST window is over, nor while the reads are recent: a slow POST that has only
+    # just begun to read at its end is a good boot.
+    assert reading(128 << 10, last=100, now=890) == "streaming"
+    assert reading(128 << 10, last=890, now=901) == "streaming"
+    # A loader was read: whatever stopped it (a menu, a prompt), it is not a boot-order skip.
+    assert reading(PROBE_BYTES, last=300, now=5000) == "streaming"

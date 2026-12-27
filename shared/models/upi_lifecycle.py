@@ -432,7 +432,8 @@ class BootFromIsoResult(BaseModel):
 
     `ended`: `released` (the parent's release), `released-before-boot` (a UCS
     release before the power cycle: nothing booted), or a UCS session's own
-    end, `expired` (hold_hours) or `ejected`.
+    end, `expired` (hold_hours), `ejected` or `lost-after-read` (the KVM page
+    went after the server had finished reading the ISO).
     """
 
     server_name: str
@@ -525,7 +526,8 @@ class UcsKvmBootOutcome(BaseModel):
     """How a KVM session ended — when it ENDED, not when it was cancelled.
 
     `ended`: `ejected` (the run asked), `read` (auto_eject: the server stopped
-    reading the ISO) or `expired` (hold_seconds passed). `boot_state` is the
+    reading the ISO), `lost-after-read` (the KVM page went, `boot_state` already
+    `complete`) or `expired` (hold_seconds passed). `boot_state` is the
     boot watch's last reading: `waiting` (no read yet), `streaming` or
     `complete` (the server stopped reading). The bytes are the ISO bytes the
     server read, counted from the KVM's own frames.

@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,10 +27,10 @@ import pytest
 import respx
 from websockets.asyncio.server import serve
 
-from activities.upi_server.ucs_kvm import kvm_session
+from activities.upi_server.ucs_kvm import kvm_session, ucsm_xml
 from activities.upi_server.ucs_kvm.boot_watch import BootWatchRules
 from activities.upi_server.ucs_kvm.kvm_browser import KvmBrowser
-from shared.exceptions import IsoNotReadError, KvmBrowserError, KvmSessionLostError
+from shared.exceptions import IsoNotReadError, KvmBrowserError, KvmSessionLostError, UcsError
 from shared.models.upi_lifecycle import UcsKvmTarget
 from tests.test_ucs_kvm_ucsm import RACK, FakeUcsm
 
@@ -47,6 +49,7 @@ def _avmp(payload: int) -> bytes:
 class FakeChromium:
     reads: list[int] = field(default_factory=lambda: [65536, 65536])
     navigate_error: str | None = None
+    page_gone: bool = False
     launched: bool = False
     mapped: bool = False
     unmapped: bool = False
@@ -130,7 +133,7 @@ class FakeChromium:
         elif "currentVmediaOptionIndex" in expression or "CleanupCloseVMedia" in expression:
             value = 0
         elif expression == "true":
-            value = True
+            value = not self.page_gone
         else:
             return {"result": {"result": {}, "exceptionDetails": {"text": f"unknown {expression}"}}}, []
         return {"result": {"result": {"type": "object", "value": value}}}, events
@@ -199,6 +202,38 @@ async def test_a_session_maps_cycles_counts_and_tears_down(chromium, ucsm, iso):
     assert "kvmDn=sys/rack-unit-7" in fake.url_opened and f"https://{UCSM}/app/ucsm/kvm.html" in fake.url_opened
 
 
+async def test_the_mapped_iso_never_changes_while_it_is_mapped(chromium, ucsm, tmp_path, monkeypatch):
+    # Chromium refuses every read of a File whose mtime moved since it was picked,
+    # and the mapped file may be a hard link of the node-image ISO.
+    monkeypatch.setattr(kvm_session, "WATCH_INTERVAL", 0.01)
+    node_image, mapped, sidecar = tmp_path / "ocp-x.iso", tmp_path / "k1.src.iso", tmp_path / "k1.json"
+    node_image.write_bytes(b"iso")
+    os.link(node_image, mapped)
+    sidecar.write_text("{}")
+    long_ago = time.time() - 7200
+    os.utime(mapped, (long_ago, long_ago))
+    os.utime(sidecar, (long_ago, long_ago))
+    before = mapped.stat().st_mtime_ns
+    beats: list[dict] = []
+
+    def beat(details: dict) -> None:
+        beats.append(details)
+        assert mapped.stat().st_mtime_ns == node_image.stat().st_mtime_ns == before
+
+    task = asyncio.create_task(kvm_session.boot_and_hold(
+        target=TARGET, iso_path=str(mapped), iso_size=10_000_000, hold_seconds=3600, auto_eject=False,
+        endpoints=_endpoints(), rules=RULES, heartbeat=beat, previous=None, log=lambda _: None,
+        cancel_is_eject=lambda: True,
+    ))
+    while sum(beat.get("stage") == "holding" for beat in beats) < 5:
+        await asyncio.wait({task}, timeout=0.01)
+        assert not task.done(), task.exception()
+    task.cancel()
+    assert (await asyncio.wait_for(task, 10)).ended == "ejected"
+    assert mapped.stat().st_mtime_ns == before
+    assert sidecar.stat().st_mtime > long_ago + 7000  # its last use is kept there
+
+
 async def test_the_eject_cancel_returns_the_outcome_after_tearing_down(chromium, ucsm, iso, monkeypatch):
     monkeypatch.setattr(kvm_session, "WATCH_INTERVAL", 0.01)
     fake, _ = chromium
@@ -210,6 +245,38 @@ async def test_the_eject_cancel_returns_the_outcome_after_tearing_down(chromium,
     outcome = await asyncio.wait_for(task, 10)
     assert outcome.ended == "ejected" and outcome.bytes_read == 2 * 65536
     assert fake.unmapped and "Target.disposeBrowserContext" in fake.closed
+
+
+async def test_an_eject_between_admin_down_and_admin_up_leaves_the_server_on(chromium, ucsm, iso, monkeypatch):
+    monkeypatch.setattr(ucsm_xml, "_RESET_SEEN_WITHIN", 0.0)  # escalated at once
+    _, router = chromium
+    beats: list[dict] = []
+
+    def never_reads_off(request: httpx.Request) -> httpx.Response:
+        answer = ucsm.handle(request)
+        ucsm.power = "on"
+        return answer
+
+    router.post(f"https://{UCSM}/nuova").mock(side_effect=never_reads_off)
+    task = asyncio.create_task(_session(iso, beats, hold=3600))
+    while ucsm.power_writes[-1:] != ["admin-down"]:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    assert (await asyncio.wait_for(task, 10)).ended == "ejected"
+    assert ucsm.power_writes == ["hard-reset-immediate", "admin-down", "admin-up"]
+
+
+async def test_a_reset_ucs_manager_never_took_leaves_the_retry_free_to_boot(chromium, ucsm, iso):
+    _, router = chromium
+
+    def no_power_writes(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503) if b"configConfMos" in request.content else ucsm.handle(request)
+
+    router.post(f"https://{UCSM}/nuova").mock(side_effect=no_power_writes)
+    beats: list[dict] = []
+    with pytest.raises(UcsError, match="503"):
+        await _session(iso, beats)
+    assert any("power" in beat for beat in beats) and not any(beat.get("power_cycled") for beat in beats)
 
 
 async def test_a_worker_shutdown_is_not_an_eject(chromium, ucsm, iso, monkeypatch):
@@ -242,6 +309,22 @@ async def test_nothing_read_in_the_post_window_fails_and_unmaps(chromium, ucsm, 
     assert fake.unmapped
 
 
+async def test_a_page_lost_mid_boot_is_a_lost_session(chromium, ucsm, iso):
+    fake, _ = chromium
+    fake.page_gone = True
+    with pytest.raises(KvmSessionLostError, match="stopped answering while the server booted"):
+        await _session(iso, [], hold=3600)
+
+
+async def test_a_page_lost_once_the_server_finished_with_the_iso_is_not_a_failure(chromium, ucsm, iso):
+    fake, _ = chromium
+    fake.page_gone = True
+    rules = BootWatchRules(post_window_seconds=900, min_bytes=100, idle_seconds=0, fullstream_quiet_seconds=0)
+    outcome = await _session(iso, [], hold=3600, rules=rules)
+    assert outcome.ended == "lost-after-read" and outcome.boot_state == "complete"
+    assert outcome.bytes_read == 2 * 65536
+
+
 async def test_auto_eject_ends_the_session_once_the_server_stopped_reading(chromium, ucsm, iso, monkeypatch):
     monkeypatch.setattr(kvm_session, "WATCH_INTERVAL", 0.01)
     rules = BootWatchRules(post_window_seconds=900, min_bytes=100, idle_seconds=0, fullstream_quiet_seconds=0)
@@ -271,6 +354,33 @@ async def test_console_lines_in_errors_are_scrubbed_of_tokens(chromium):
         assert browser.console_tail() == ["log: Login success with ***"]
     finally:
         await browser.close()
+
+
+async def test_a_token_across_the_line_cut_leaves_no_half_of_itself():
+    token = "A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D6"
+    browser = KvmBrowser(CDP, secrets=[token])
+    for text in ("x" * 270 + f" kvmPassword={token}", "x" * 280 + f" {token}",
+                 "GET kvm.html?vmPassword=t%2Bk/n==&kvmPort=2068"):  # the encoded form no secret matches
+        await browser._on_event({"method": "Runtime.consoleAPICalled",
+                                 "params": {"type": "log", "args": [{"value": text}]}})
+    first, second, third = browser.console_tail()
+    assert "A1B2" not in first + second and first.endswith("kvmPassword=***")
+    assert third == "log: GET kvm.html?vmPassword=***&kvmPort=2068"
+
+
+async def test_every_wait_for_the_page_is_heartbeated(chromium, ucsm, iso):
+    beats: list[int] = []
+    browser = KvmBrowser(CDP, on_wait=lambda: beats.append(1))
+
+    async def slow_page() -> bool:
+        return len(beats) >= 5
+
+    await browser._until(slow_page, 10, 0.001, "never")
+    assert len(beats) == 5
+    # The session hands its own heartbeat in: opening the page beats on its waits too.
+    session: list[dict] = []
+    await _session(iso, session)
+    assert session.count({"stage": "opening-kvm"}) >= 4
 
 
 async def test_an_unreachable_browser_is_a_retryable_error():

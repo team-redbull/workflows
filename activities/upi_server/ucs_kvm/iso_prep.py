@@ -12,14 +12,21 @@ KVM streams the whole ISO, so the kernel reads its root filesystem from the
 virtual DVD), and the in-memory registry.
 
 THE CACHE IS THE VOLUME ITSELF, no registry: `<key>.json` beside the ISO holds
-what was learnt about it, and a file's mtime is its last use — the boot
-session touches its ISO on every heartbeat — so eviction takes the ISOs no
+what was learnt about it, and its mtime is the ISO's last use — the boot
+session touches it on every heartbeat — so eviction takes the ISOs no
 session touched for an hour, oldest first. Nothing is lost when the pod
 restarts. The key is the URL plus the server's validators (ETag,
 Last-Modified, length), or the URL plus the run's `cache_scope` when it sends
 none: an image service may serve new content at the same URL (an InfraEnv's
 discovery ISO after an NMStateConfig changed), and a stale ISO must never be
 booted for it.
+
+AN ISO FILE NEVER CHANGES ONCE IT HAS ITS NAME, NOT EVEN ITS MTIME. A session's
+page holds it as a `File`, and Chromium refuses every read of one whose mtime
+moved since it was picked: the server would stop reading mid-boot. So "last
+use" is the sidecar's mtime, never the ISO's (whose inode a linked node-image
+ISO shares), and a second run or a late attempt never replaces a file that is
+already there (`_publish`).
 
 THE C220 M5 REFUSES A FAT12 EFI IMAGE. El Torito's EFI entry points at a FAT
 image the firmware boots from; when that image is FAT12 it is rebuilt as FAT16
@@ -44,7 +51,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 
@@ -65,6 +72,7 @@ _BOOTABLE = 0x88
 _REJECTED = {401, 403, 404, 410}
 # 4xx answers that are worth asking again.
 _RETRYABLE_4XX = {408, 425, 429}
+T = TypeVar("T")
 
 
 @dataclass
@@ -136,9 +144,13 @@ def inspect_eltorito(path: str) -> ElTorito:
             try:
                 info = fat.parse_bpb(boot_sector)
                 kind = info.fat_type
-                # A count of 0 or 1 means "the whole image" to many mastering
-                # tools; the image's own BPB then says how big it is.
-                sectors = count if count > 1 else info.total_sectors * info.bytes_per_sector // 512
+                # The image's own BPB says how big it is where the count does not:
+                # 0 or 1 means "the whole image" to many mastering tools, and a
+                # count may be in the DVD's 2048-byte sectors (as UEFI's own driver
+                # reads it), so up to four times it. Beyond that one of them is
+                # wrong, and read_fat refuses the image as cut short.
+                own = info.total_sectors * info.bytes_per_sector // 512
+                sectors = own if count <= 1 or count < own <= count * (SECTOR // 512) else count
             except fat.FatError:
                 kind, sectors = "unknown", count
             result.efi.append(EfiImage(rba=rba, sectors_512=sectors, fat=kind))
@@ -187,7 +199,7 @@ def remaster_esp(src: str, dst: str, efi: EfiImage) -> int:
                 "the rebuilt ISO did not verify: "
                 f"EFI image {rebuilt.fat if rebuilt else 'missing'}, volume id {after.volume_id!r}"
             )
-        os.replace(part, dst)
+        _publish(Path(part), Path(dst))
     finally:
         if os.path.exists(part):
             os.unlink(part)
@@ -245,16 +257,48 @@ def make_room(iso_dir: Path, needed: int, cap_bytes: int, floor_bytes: int, keep
 
 
 def touch(path: str) -> None:
-    """Mark an ISO as in use (its mtime is its last use)."""
-    for name in (path, _meta_path(path)):
-        try:
-            os.utime(name)
-        except FileNotFoundError:
-            pass
+    """Mark an ISO as in use: its SIDECAR's mtime, never the ISO's own (the module docstring)."""
+    try:
+        _meta_path(path).touch()
+    except OSError:
+        pass  # the next heartbeat touches it again; a session never ends for this
 
 
-def _meta_path(iso_path: str) -> str:
-    return str(Path(iso_path).parent / (Path(iso_path).name.split(".", 1)[0] + ".json"))
+def _meta_path(iso_path: str) -> Path:
+    return Path(iso_path).parent / (Path(iso_path).name.split(".", 1)[0] + ".json")
+
+
+def _publish(part: Path, dest: Path) -> None:
+    """Give the finished `part` its name, unless `dest` is there already.
+
+    Then it is the same ISO (the key is its content), finished by another run or
+    by an attempt that timed out, and a session may have it mapped: replacing
+    it would cut that server's boot.
+    """
+    try:
+        os.link(part, dest)
+    except FileExistsError:
+        pass
+    except OSError:  # a volume without hard links
+        if not dest.exists():
+            os.replace(part, dest)
+
+
+# --- blocking work ------------------------------------------------------------------
+
+
+async def _in_thread(heartbeat: Callable[[dict], None], details: dict[str, Any], work: Callable[..., T],
+                     *args: Any) -> T:
+    """`work` in a thread, heartbeating `details` until it returns: a whole ISO
+    hashed or copied on a slow volume takes longer than the heartbeat timeout."""
+    heartbeat(details)
+    task = asyncio.ensure_future(asyncio.to_thread(work, *args))
+    try:
+        while not (await asyncio.wait({task}, timeout=_HEARTBEAT_EVERY))[0]:
+            heartbeat(details)
+        return await task
+    finally:
+        task.cancel()
 
 
 # --- the download -------------------------------------------------------------------
@@ -300,7 +344,7 @@ async def _download(client: httpx.AsyncClient, iso_url: str, dest: Path, heartbe
                         last_beat = time.monotonic()
         if expected and size != expected:
             raise IsoDownloadError(f"short download: {size} of {expected} bytes")
-        os.replace(part, dest)
+        _publish(part, dest)
     except httpx.HTTPError as exc:
         raise IsoDownloadError(f"the ISO download failed: {type(exc).__name__}: {str(exc)[:200]}") from None
     finally:
@@ -320,7 +364,7 @@ def _link_or_copy(src: Path, dest: Path) -> None:
             os.link(src, part)
         except OSError:
             shutil.copyfile(src, part)
-        os.replace(part, dest)
+        _publish(part, dest)
     finally:
         part.unlink(missing_ok=True)
 
@@ -340,15 +384,13 @@ async def prepare(
     `local_source` is the same ISO as a file on this worker's volume (the
     node-image ISO the worker built and serves at `iso_url`): it is linked,
     not downloaded, and identified by its CONTENT — its sha256, a few seconds
-    for an ISO. Not by its mtime: a linked copy shares the original's inode,
-    and the session touches the copy it maps on every heartbeat.
+    for an ISO.
     """
     root = Path(iso_dir)
     root.mkdir(parents=True, exist_ok=True)
     if local_source:
         size = Path(local_source).stat().st_size
-        heartbeat({"stage": "hashing", "bytes": size})
-        sha256 = await asyncio.to_thread(_sha256_of, Path(local_source))
+        sha256 = await _in_thread(heartbeat, {"stage": "hashing", "bytes": size}, _sha256_of, Path(local_source))
         cached, key, meta = _cached(root, iso_url, {"etag": f"sha256:{sha256}", "length": str(size)}, cache_scope)
         if cached is not None:
             return cached
@@ -358,8 +400,7 @@ async def prepare(
             await asyncio.to_thread(
                 make_room, root, size + (256 << 20), cache_gb << 30, min_free_gb << 30, key, time.time()
             )
-            heartbeat({"stage": "linking", "bytes": size})
-            await asyncio.to_thread(_link_or_copy, Path(local_source), source)
+            await _in_thread(heartbeat, {"stage": "linking", "bytes": size}, _link_or_copy, Path(local_source), source)
             _write_meta(meta, {"sha256": sha256, "source_size": size})
     else:
         async with httpx.AsyncClient(timeout=TIMEOUT, verify=VERIFY_TLS, follow_redirects=True) as client:
@@ -377,19 +418,20 @@ async def prepare(
                 heartbeat({"stage": "downloading", "bytes": 0})
                 size, sha256 = await _download(client, iso_url, source, heartbeat)
                 _write_meta(meta, {"sha256": sha256, "source_size": size})
-    sha256 = str(_read_json(meta).get("sha256") or "") or await asyncio.to_thread(_sha256_of, source)
-
-    heartbeat({"stage": "inspecting"})
-    torito = await asyncio.to_thread(inspect_eltorito, str(source))
+    sha256 = str(_read_json(meta).get("sha256") or "") or await _in_thread(
+        heartbeat, {"stage": "hashing"}, _sha256_of, source
+    )
+    torito = await _in_thread(heartbeat, {"stage": "inspecting"}, inspect_eltorito, str(source))
     efi = next((e for e in torito.efi if e.fat in ("FAT12", "FAT16")), None)
     notes: list[str] = []
     path, remastered = source, False
     if efi is None:
         notes.append("the ISO has no FAT EFI boot image: it can only boot a server in legacy BIOS mode")
     elif efi.fat == "FAT12":
-        heartbeat({"stage": "rebuilding-efi-image"})
         path = root / f"{key}.uefi.iso"
-        long_names = await asyncio.to_thread(remaster_esp, str(source), str(path), efi)
+        long_names = await _in_thread(
+            heartbeat, {"stage": "rebuilding-efi-image"}, remaster_esp, str(source), str(path), efi
+        )
         source.unlink(missing_ok=True)
         remastered = True
         if long_names:

@@ -421,7 +421,11 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     its outcome (Temporal records it as the result; `test_ucs_maps_over_the_kvm_holds_and_unmaps_…`
     pins that the run gets it). A cancel because the WORKER shuts down re-raises. The worker's
     `max_heartbeat_throttle_interval` is 10 s so a cancel arrives within seconds. A retry after the
-    power cycle (heartbeat `power_cycled`) maps nothing: `KvmSessionLostError`, permanent.
+    power cycle (heartbeat `power_cycled`) maps nothing: `KvmSessionLostError`, permanent. A page
+    lost once the boot watch says `complete` ends the run `lost-after-read` instead: the join goes on.
+  - **The power cycle never leaves a server off** (review, 2026-12-27): a server found off gets
+    `admin-up`, not a reset; once `admin-down` was sent, `admin-up` is always sent, on an error and on
+    a cancel too; each UCS Manager outage up to 5 min is waited out and no deadline runs through it.
   - **Each session gets its own browser context and window** (`disposeOnDetach`), so a background
     tab is never throttled and a dead worker takes its sessions with it. The CDP endpoint must be
     loopback (`UpiServerActivitySettings` refuses anything else: the protocol has no auth). The KVM
@@ -429,10 +433,15 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **The ISO cache is a folder of the worker's ISO volume** (`KVM_ISO_DIR`, `/isos/ucs-kvm`, which
     the browser mounts at the same path): the node-image ISO at `ISO_BASE_URL/<name>` is HARD-LINKED
     there (node-image never rewrites an ISO in place, so the linked bytes never change) and keyed
-    by its sha256 — NOT its mtime, which the link shares and the session touches; any other URL is
-    downloaded and keyed by URL + ETag/Last-Modified/length, else by the run id. A file's mtime is
-    its last use; eviction takes copies idle an hour, oldest first, and never the node-image ISOs
-    beside the folder. No registry.
+    by its sha256; any other URL is
+    downloaded and keyed by URL + ETag/Last-Modified/length, else by the run id. THE ISO FILE NEVER
+    CHANGES, NOT EVEN ITS MTIME: Chromium refuses every read of a `File` whose mtime moved since the
+    page picked it (seen in Chrome, 2026-12-27), so the last use is the `<key>.json` sidecar's mtime
+    and a finished file is never replaced (`iso_prep._publish`). Eviction takes copies idle an hour,
+    oldest first, and never the node-image ISOs beside the folder. No registry.
+  - **`IsoNotReadError` is nothing read, or under 1 MiB and then `KVM_BOOT_IDLE_MINUTES` quiet, once
+    the POST window is over**: a firmware listing the disc reads KiBs (128 KiB of an image it
+    refuses), a boot reads tens of MiB. A bad boot missed is better than a good one failed.
   - **Not built / not verified**: add-server-to-mce using it (it PXE-boots IPMI servers),
     two sessions at once in one browser, an RHCOS ISO's root filesystem over the KVM, and THE
     REBOOT: the vDVD is before the disk in the profile's boot order and add-server-to-upi unmaps

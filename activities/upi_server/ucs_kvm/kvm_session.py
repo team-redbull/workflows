@@ -17,7 +17,9 @@ records as the activity's result. A cancel because the WORKER is shutting down
 A RETRY AFTER THE POWER CYCLE does not map again: the heartbeat details say the
 server was reset, so the stream was cut mid-boot (a worker or browser restart)
 and no new mapping can resume what the server was doing. That is
-KvmSessionLostError, permanent: start the workflow again.
+KvmSessionLostError, permanent: start the workflow again. A page lost once the
+boot watch says `complete` is no failure: the server no longer needs the ISO
+(`ended="lost-after-read"`).
 
 Plain parameters, no settings and no Temporal (CLAUDE.md §1): the activity
 passes `heartbeat` and the previous attempt's details in.
@@ -78,33 +80,47 @@ async def boot_and_hold(
     if previous and previous.get("power_cycled"):
         raise KvmSessionLostError(
             f"the KVM session that streamed the ISO to {target.service_profile} ended after the power cycle "
-            f"(the last heartbeat read {previous.get('bytes_read', 0)} bytes, {previous.get('boot_state')}): "
-            "the worker or its browser restarted mid-boot, and mapping the ISO again cannot resume the "
-            "boot. The session is closed; run add-server-to-upi again to boot the server from the start"
+            f"(the last heartbeat read {previous.get('bytes_read', 0)} bytes, "
+            f"{previous.get('boot_state') or previous.get('power')}): the worker or its browser restarted mid-boot, "
+            "or UCS Manager stopped answering during the cycle, and mapping the ISO again cannot resume the boot. "
+            "The session is closed; run add-server-to-upi again to boot the server from the start"
         )
 
+    iso_prep.touch(iso_path)  # in use from here: this may be a late retry, long after the ISO was prepared
     async with ucsm_xml.UcsmSession(target.ucsm_host, endpoints.ucsm_username, endpoints.ucsm_password) as ucsm:
         user, tokens = await ucsm_xml.kvm_tokens(ucsm, target.server_dn)
     url = ucsm_xml.kvm_page_url(
         endpoints.fi_web_host or target.ucsm_host, target.kvm_ip, endpoints.kvm_port, user, tokens, target.server_dn
     )
 
-    heartbeat({"stage": "opening-kvm"})
-    browser = KvmBrowser(endpoints.cdp_url, secrets=tokens, clock=clock)
+    stage = "opening-kvm"
+
+    def beat() -> None:
+        heartbeat({"stage": stage})
+
+    beat()
+    # Every wait `beat` serves is before the power cycle: after it a heartbeat says `power_cycled`.
+    browser = KvmBrowser(endpoints.cdp_url, secrets=tokens, clock=clock, on_wait=beat)
     escalated = False
     state, why = "waiting", None
     try:
         await browser.open()  # inside: a half-open browser is closed too
+        beat()
         await browser.navigate(url)
         await browser.wait_ready()
         await browser.wait_primary_login()
-        heartbeat({"stage": "activating-virtual-media"})
+        stage = "activating-virtual-media"
+        beat()
         await browser.activate_vmedia()
         await browser.map_cd(iso_path)
         log(f"{target.service_profile}: ISO mapped as the KVM virtual DVD")
         heartbeat({"stage": "mapped"})
 
+        power_cycled = False  # until UCS Manager took the reset, a retry may still map and boot
+
         def reset_sent() -> None:
+            nonlocal power_cycled
+            power_cycled = True
             heartbeat({"stage": "power-cycling", "power_cycled": True})
 
         async with ucsm_xml.UcsmSession(
@@ -113,7 +129,9 @@ async def boot_and_hold(
             cycle = await ucsm_xml.hard_power_cycle(
                 ucsm, target.server_dn,
                 on_reset_sent=reset_sent,
-                on_poll=lambda power: heartbeat({"stage": "power-cycling", "power_cycled": True, "power": power}),
+                on_poll=lambda power: heartbeat(
+                    {"stage": "power-cycling", "power_cycled": power_cycled, "power": power}
+                ),
             )
         escalated = cycle.escalated
         log(f"{target.service_profile}: power cycled in {cycle.seconds} s"
@@ -135,6 +153,9 @@ async def boot_and_hold(
             if now - started >= hold_seconds:
                 return _outcome("expired", browser, state, why, escalated)
             if not await browser.page_alive():
+                if state == "complete":
+                    log(f"{target.service_profile}: the KVM page is gone, after the server finished with the ISO")
+                    return _outcome("lost-after-read", browser, state, why, escalated)
                 raise KvmSessionLostError(
                     f"the KVM page for {target.service_profile} stopped answering while the server booted from "
                     f"it ({browser.telemetry.bytes_read} bytes read, {state}): the browser closed the tab or "

@@ -102,7 +102,10 @@ def _read_chain(fat: bytes, first: int, fat_type: str) -> list[int]:
     while 2 <= cluster < end and cluster not in seen:
         seen.add(cluster)
         out.append(cluster)
-        cluster = _fat_entry(fat, cluster, fat_type)
+        try:
+            cluster = _fat_entry(fat, cluster, fat_type)
+        except (IndexError, struct.error):
+            raise FatError(f"a cluster chain leaves the file allocation table (cluster {cluster})") from None
     return out
 
 
@@ -130,11 +133,17 @@ def _parse_dir(payload: bytes) -> tuple[list[tuple[str, int, bool, int]], int]:
 
 
 def read_fat(img: bytes) -> FatVolume:
-    """Flatten a FAT12/FAT16 volume into its files, directories first."""
+    """Flatten a FAT12/FAT16 volume into its files, directories first.
+
+    A volume cut short is refused, never read as shorter files: the rebuilt
+    image would boot a truncated loader.
+    """
     info = parse_bpb(img)
     if info.fat_type == "FAT32":
         raise FatError("FAT32 volumes are not supported")
     bps, spc = info.bytes_per_sector, info.sectors_per_cluster
+    if info.total_sectors * bps > len(img):
+        raise FatError(f"its boot sector says {info.total_sectors * bps} bytes and the image holds {len(img)}")
     fat = img[info.reserved * bps:(info.reserved + info.sectors_per_fat) * bps]
     root_off = (info.reserved + info.nfats * info.sectors_per_fat) * bps
     root = img[root_off:root_off + info.root_entries * 32]
@@ -142,7 +151,10 @@ def read_fat(img: bytes) -> FatVolume:
     volume = FatVolume()
 
     def cluster_bytes(n: int) -> bytes:
-        return img[data_off + (n - 2) * spc * bps:data_off + (n - 1) * spc * bps]
+        end = data_off + (n - 1) * spc * bps
+        if end > len(img):
+            raise FatError(f"a cluster chain leaves the volume (cluster {n})")
+        return img[end - spc * bps:end]
 
     def walk(payload: bytes, prefix: str) -> None:
         entries, long_names = _parse_dir(payload)
@@ -153,6 +165,8 @@ def read_fat(img: bytes) -> FatVolume:
                 volume.files.append(FatFile(prefix + name, True))
                 walk(body, prefix + name + "/")
             else:
+                if len(body) < size:
+                    raise FatError(f"{prefix}{name} holds {len(body)} of its {size} bytes")
                 volume.files.append(FatFile(prefix + name, False, body[:size]))
 
     walk(root, "")
@@ -187,10 +201,10 @@ def build_fat16(total_sectors: int, label: str, files: list[FatFile], volume_id:
     bps, spc, reserved, nfats, root_entries = 512, 1, 1, 2, 512
     root_secs = (root_entries * 32 + bps - 1) // bps
 
+    # The smallest FAT that holds an entry for every cluster it leaves room for.
     spf = 1
-    for _ in range(8):  # FAT size <-> cluster count: iterate to a fixed point
-        clusters = total_sectors - reserved - nfats * spf - root_secs
-        spf = max(1, ((clusters + 2) * 2 + bps - 1) // bps)
+    while (total_sectors - reserved - nfats * spf - root_secs + 2) * 2 > spf * bps:
+        spf += 1
     clusters = total_sectors - reserved - nfats * spf - root_secs
     if clusters < MIN_FAT16_CLUSTERS:
         raise FatError(

@@ -124,7 +124,8 @@
         cached by URL plus ETag or Last-Modified). The <b>C220 M5&rsquo;s UEFI refuses a
         FAT12 El Torito EFI image</b>, as shipped by CentOS 7 and RHCOS 4.22, so it is rebuilt as FAT16 of the same size and
         written over its own extent of a copy: the node-image ISO the Redfish path would serve stays as it was. No mount is
-        needed. The source&rsquo;s sha256 is in the result.</p>
+        needed. An EFI image cut short (its boot sector says more than the catalogue can mean, or a file misses bytes) is refused
+        with <code>IsoRejectedError</code>. The source&rsquo;s sha256 is in the result.</p>
       </div></div>
       <div class="step"><div class="marker">3</div><div class="card">
         <div class="card-title"><h3>boot_ucs_iso_over_kvm</h3><span class="phase">phase <b>holding</b></span></div>
@@ -135,12 +136,15 @@
           <li>after the primary login, <code>activateVMedia()</code>, its confirm() accepted;</li>
           <li>the ISO handed to the page&rsquo;s <code>#fileDisk</code> and mapped as the CD/DVD;</li>
           <li>a <b>HARD</b> power cycle (<code>computeRackUnit</code>), escalated to off and then on
-          when the reset is ignored for 90 s;</li>
+          when the reset is ignored for 90 s; a server found off is powered on instead. UCS Manager may stop answering for
+          5 min (a failover) without failing it. Once off was sent, on is always sent too, also after an error or a cancel;</li>
           <li>then the session is held. Every 10 s the worker heartbeats the ISO bytes read (counted from the page&rsquo;s own
           websocket frames) and the boot watch&rsquo;s reading.</li>
         </ol>
-        <p>Nothing read within 15 min fails <code>IsoNotReadError</code>: the boot order does not put the vDVD first. A retry after
-        the power cycle maps nothing: <code>KvmSessionLostError</code>.</p>
+        <p>Nothing read within 15 min fails <code>IsoNotReadError</code>: the boot order does not put the vDVD first. So does
+        less than 1 MiB and then 12 quiet minutes: the firmware only looked at the disc. A retry after
+        the power cycle maps nothing: <code>KvmSessionLostError</code>. A KVM page lost after the server stopped reading the ISO
+        is no failure: the run ends <code>lost-after-read</code> and the join goes on.</p>
       </div></div>
       <div class="step"><div class="marker">4</div><div class="card">
         <div class="card-title"><h3>(the release cancels the session)</h3><span class="phase">phase <b>ejecting</b> &rarr; <b>completed</b></span></div>
@@ -164,6 +168,8 @@
           <li>UCS: <code>BmcCredentialsMissingError</code> (this cluster&rsquo;s worker has no UCS keys: <code>ucs.enabled</code>),
           <code>UcsAuthError</code>, <code>UcsServiceProfileError</code>, <code>UcsRequestRejectedError</code>,
           <code>IsoRejectedError</code>, <code>IsoNotReadError</code>, <code>KvmSessionLostError</code></li>
+          <li>A <code>UcsRequestRejectedError</code> that says the server <b>may be left powered OFF</b>: the power-on after a
+          power-off did not reach UCS Manager. Power it on there.</li>
         </ul>
         <p style="font-size:var(--fs-14);color:var(--ink-2)">Retried: <code>RedfishError</code>, <code>UcsError</code>,
         <code>IsoDownloadError</code>, <code>IsoCacheFullError</code>, and <code>KvmBrowserError</code> before the power cycle.</p>
@@ -197,8 +203,8 @@
           <tr><td class="k">KVM_FI_WEB_HOST</td><td class="muted">upi-server-config</td><td class="muted">The host serving <code>kvm.html</code>; empty = the domain&rsquo;s UCS Manager.</td></tr>
           <tr><td class="k">KVM_PORT</td><td class="muted">upi-server-config</td><td class="muted">The CIMC&rsquo;s KVM service, 2068.</td></tr>
           <tr><td class="k">KVM_ISO_DIR, KVM_ISO_CACHE_GB, KVM_ISO_MIN_FREE_GB</td><td class="muted">upi-server-config</td><td class="muted"><code>/isos/ucs-kvm</code>, 20, 5: the KVM&rsquo;s copies, in a folder of the ISO volume. Copies no session used for an hour are evicted, oldest first; the node-image ISOs are never touched.</td></tr>
-          <tr><td class="k">KVM_BOOT_POST_WINDOW_MINUTES</td><td class="muted">upi-server-config</td><td class="muted">15: the first read must come within this many minutes of the power cycle.</td></tr>
-          <tr><td class="k">KVM_BOOT_MIN_BYTES, KVM_BOOT_IDLE_MINUTES, KVM_BOOT_FULLSTREAM_QUIET_MINUTES</td><td class="muted">upi-server-config</td><td class="muted">When the server &ldquo;stopped reading&rdquo;: 100 MiB then 12 quiet minutes, or the whole ISO then 5. Reported in every heartbeat; add-server-to-upi ends the session itself, at Node Ready.</td></tr>
+          <tr><td class="k">KVM_BOOT_POST_WINDOW_MINUTES</td><td class="muted">upi-server-config</td><td class="muted">15: the first read must come within this many minutes of the power cycle, and no verdict on a firmware&rsquo;s probe comes before it.</td></tr>
+          <tr><td class="k">KVM_BOOT_MIN_BYTES, KVM_BOOT_IDLE_MINUTES, KVM_BOOT_FULLSTREAM_QUIET_MINUTES</td><td class="muted">upi-server-config</td><td class="muted">When the server &ldquo;stopped reading&rdquo;: 100 MiB then 12 quiet minutes, or the whole ISO then 5. The 12 minutes also end a firmware&rsquo;s probe (under 1 MiB read). Reported in every heartbeat; add-server-to-upi ends the session itself, at Node Ready.</td></tr>
         </tbody>
       </table>
     </div>

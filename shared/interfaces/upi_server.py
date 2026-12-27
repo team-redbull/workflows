@@ -180,7 +180,7 @@ async def prepare_ucs_iso(request: IsoPrepRequest) -> PreparedIso:
 
     The node-image ISO this worker built (an `iso_url` under ISO_BASE_URL) is
     LINKED from ISO_DIR, nothing downloaded; any other URL is downloaded.
-    Cached by the source's identity (size and mtime, or the server's ETag,
+    Cached by the source's identity (its sha256, or the server's ETag,
     Last-Modified and length) — or by `cache_scope` when a server sends none —
     so a retry or a second boot of the same ISO prepares nothing. The C220 M5's
     UEFI refuses a FAT12 El Torito EFI image, so one is rebuilt as FAT16 of the
@@ -199,16 +199,19 @@ async def boot_ucs_iso_over_kvm(request: UcsKvmBootRequest) -> UcsKvmBootOutcome
     Opens Cisco's HTML5 KVM page in the headless browser with compute tokens
     minted for the rack unit, activates virtual media and maps the prepared
     ISO as the CD/DVD, HARD-resets the server (escalating to off/on when the
-    reset is ignored), then HOLDS the session, heartbeating the ISO bytes the
-    server read and the boot watch's reading, until the run cancels it (its
-    release), `hold_seconds` pass, or — with `auto_eject` — the server stopped
-    reading. Then unmaps, closes the tab and returns how it ended.
+    reset is ignored; one that is off is powered on), then HOLDS the session,
+    heartbeating the ISO bytes the server read and the boot watch's reading,
+    until the run cancels it (its release), `hold_seconds` pass, or — with
+    `auto_eject` — the server stopped reading. Then unmaps, closes the tab and
+    returns how it ended. A page lost once the watch says `complete` is an end
+    (`lost-after-read`), not an error.
 
     A retry after the power cycle (its heartbeat says so) does not map again:
     the stream was cut mid-boot, KvmSessionLostError. Raises
-    BmcCredentialsMissingError, IsoNotReadError (nothing read within the POST
-    window), KvmSessionLostError, UcsRequestRejectedError and UcsAuthError —
-    deterministic; KvmBrowserError and UcsError before the power cycle are
-    retried.
+    BmcCredentialsMissingError, IsoNotReadError (nothing, or only a firmware's
+    probe, read within the POST window), KvmSessionLostError,
+    UcsRequestRejectedError and UcsAuthError — deterministic; KvmBrowserError
+    and UcsError before the power cycle are retried, and during it a UCS
+    Manager silent for up to 5 min is waited for.
     """
     ...

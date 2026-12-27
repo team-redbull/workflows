@@ -154,6 +154,52 @@ def test_an_image_too_small_for_fat16_is_refused():
         fat.build_fat16(2000, "EFI", [])
 
 
+@pytest.mark.parametrize("sectors", [4160, 4161, 4418, 18092, 18093, ESP_SECTORS])
+def test_the_rebuilt_fat_has_an_entry_for_every_cluster(sectors):
+    # The first five settled one sector too small while the size was iterated to a fixed point.
+    info = fat.parse_bpb(fat.build_fat16(sectors, "EFI", []))
+    assert info.fat_type == "FAT16" and info.sectors_per_fat * 512 >= (info.clusters + 2) * 2
+
+
+def test_an_image_cut_short_is_refused_not_read_as_shorter_files():
+    esp = _fat12_esp()
+    with pytest.raises(fat.FatError, match="the image holds"):
+        fat.read_fat(esp[:6000 * 512])
+    # A chain that ends early: BOOTX64.EFI's first cluster (2) made its last.
+    broken = bytearray(esp)
+    broken[512 + 3], broken[512 + 4] = 0xFF, broken[512 + 4] | 0x0F
+    with pytest.raises(fat.FatError, match="EFI/BOOT/BOOTX64.EFI holds 2048 of its 10240 bytes"):
+        fat.read_fat(bytes(broken))
+
+
+def _iso_counting(tmp_path: Path, count: int) -> Path:
+    """The test ISO with another sector count in its catalogue's EFI entry."""
+    iso = bytearray(_iso(_fat12_esp()))
+    struct.pack_into("<H", iso, 19 * SECTOR + 96 + 6, count)
+    source = tmp_path / "src.iso"
+    source.write_bytes(iso)
+    return source
+
+
+@pytest.mark.parametrize("count", [0, 1, ESP_SECTORS // 4, 6000, ESP_SECTORS])
+def test_the_whole_efi_image_is_rebuilt_whatever_unit_the_catalogue_counts_in(tmp_path: Path, count):
+    source, target = _iso_counting(tmp_path, count), tmp_path / "out.iso"
+    efi = iso_prep.inspect_eltorito(str(source)).efi[0]
+    assert efi.sectors_512 == ESP_SECTORS
+    iso_prep.remaster_esp(str(source), str(target), efi)
+    start = EFI_RBA * SECTOR
+    rebuilt = fat.read_fat(target.read_bytes()[start:start + ESP_SECTORS * 512])
+    assert {f.name: f.data for f in rebuilt.files if not f.is_dir} == {"EFI/BOOT/BOOTX64.EFI": BOOTX64,
+                                                                       "EFI/BOOT/GRUB.CFG": GRUB}
+
+
+def test_a_catalogue_that_cannot_mean_the_whole_efi_image_is_permanent(tmp_path: Path):
+    source = _iso_counting(tmp_path, 2000)
+    with pytest.raises(IsoRejectedError, match="cannot be rebuilt as FAT16"):
+        iso_prep.remaster_esp(str(source), str(tmp_path / "out.iso"), iso_prep.inspect_eltorito(str(source)).efi[0])
+    assert not (tmp_path / "out.iso").exists()
+
+
 def test_el_torito_finds_the_efi_section_and_not_the_bios_loader(tmp_path: Path):
     path = tmp_path / "x.iso"
     path.write_bytes(_iso(_fat12_esp()))
@@ -203,6 +249,65 @@ def test_eviction_takes_the_idle_ones_oldest_first_and_keeps_the_rest(tmp_path: 
     assert left == ["busy", "mine", "old"]  # "older" went first; enough room then
     with pytest.raises(IsoCacheFullError, match="used within the hour"):
         iso_prep.make_room(tmp_path, needed=50_000, cap_bytes=8000, floor_bytes=0, keep="mine", now=now)
+
+
+def test_a_session_keeps_its_iso_from_eviction_without_changing_it(tmp_path: Path):
+    now = time.time()
+    iso = tmp_path / "mapped.src.iso"
+    iso.write_bytes(b"x" * 1000)
+    os.utime(iso, (now - 7200, now - 7200))  # linked from a node-image ISO built two hours ago
+    before = iso.stat().st_mtime_ns
+    iso_prep.touch(str(iso))
+    assert iso.stat().st_mtime_ns == before
+    with pytest.raises(IsoCacheFullError):
+        iso_prep.make_room(tmp_path, needed=1000, cap_bytes=1500, floor_bytes=0, keep="another", now=now)
+    assert iso.exists()
+
+
+@respx.mock
+@pytest.mark.parametrize("hard_links", [True, False])
+@pytest.mark.parametrize("fat12", [True, False])
+async def test_a_second_preparation_never_replaces_the_iso_a_session_mapped(tmp_path: Path, monkeypatch, fat12,
+                                                                           hard_links):
+    if not hard_links:
+        def no_link(*_):
+            raise OSError("not supported")
+
+        monkeypatch.setattr(iso_prep.os, "link", no_link)
+    iso = _iso(_fat12_esp() if fat12 else fat.build_fat16(ESP_SECTORS, "EFI", []))
+    url = "http://repo.test/isos/rhcos.iso"
+    respx.head(url).mock(return_value=httpx.Response(200, headers={"etag": '"v1"', "content-length": str(len(iso))}))
+    respx.get(url).mock(return_value=httpx.Response(200, content=iso))
+
+    async def prepare():
+        return await iso_prep.prepare(iso_url=url, iso_dir=str(tmp_path), cache_scope="r", cache_gb=1, min_free_gb=0,
+                                      heartbeat=lambda _: None)
+
+    mapped = Path((await prepare()).path)
+    os.utime(mapped, (1, 1))
+    before = mapped.stat()
+
+    def unchanged() -> bool:
+        after = mapped.stat()
+        return (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+    await prepare()  # another run: from the cache
+    assert unchanged()
+    # One that was past the cache lookup when the first finished (a timed-out attempt, a concurrent run).
+    monkeypatch.setattr(iso_prep, "_cached", lambda root, *key: (None, mapped.name.split(".")[0],
+                                                                 root / f"{mapped.name.split('.')[0]}.json"))
+    await prepare()
+    part = tmp_path / "late.part"
+    part.write_bytes(b"late")
+    iso_prep._publish(part, mapped)
+    assert unchanged()
+
+
+async def test_a_slow_volume_is_heartbeated_through(monkeypatch):
+    monkeypatch.setattr(iso_prep, "_HEARTBEAT_EVERY", 0.01)
+    beats: list[dict] = []
+    assert await iso_prep._in_thread(beats.append, {"stage": "hashing"}, lambda: time.sleep(0.2) or "sha") == "sha"
+    assert len(beats) > 3 and beats[-1] == {"stage": "hashing"}
 
 
 @respx.mock

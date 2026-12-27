@@ -160,7 +160,7 @@ publishes a GitHub Release of this repo, `release-<date>-<short sha>`
 version, the one it replaces, its digest and the commits that changed it, and every image
 that was not, at the version it stays at. The first release is a baseline: every image at
 its current version. A branch run shows the same page as its run summary. A branch push
-runs the tests its change can reach (`scripts/affected_tests.py`), `main` the whole suite, eight
+runs the tests its change can reach (`scripts/affected_tests.py`), `main` the whole suite, four
 tests at a time. Before them, the `test` job fails on unused code: ruff (unused imports and locals), vulture
 (unused functions, classes, methods, attributes) and deptry once per image
 (`scripts/check_image_dependencies.py`: each image's `requirements.txt` against the files
@@ -1533,7 +1533,7 @@ Run the checks yourself at any time; the checker needs only a system `python3`:
 ```bash
 python3 scripts/check_conventions.py                       # whole repo, cross-file rules too
 python3 scripts/check_conventions.py --file path/to/x.py   # one file, what the hook sees
-.venv/bin/python -m pytest -q -n 8                         # the suite, conventions included
+.venv/bin/python -m pytest -q -n 4                         # the suite, conventions included
 git diff --name-only origin/main | python3 scripts/affected_tests.py   # the test files a change needs
 .venv/bin/ruff check . && .venv/bin/vulture                # unused code (pyproject.toml)
 .venv/bin/python scripts/check_image_dependencies.py       # deptry, once per image

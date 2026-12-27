@@ -229,7 +229,7 @@ jobs:
   # include tests/test_conventions.py, the mechanical half of CLAUDE.md, so a
   # convention slip is a red run here, not a workflow stuck RUNNING in production.
   # `main` runs the whole suite, a branch the tests its change can reach (`changes`).
-  # Eight at once on the runner's four CPUs (pytest-xdist): most of a test's time is
+  # Four at once, the runner's CPUs (pytest-xdist): most of a test's time is
   # waiting for its own Temporal test server, not computing. That server, starved of CPU,
   # now and then loses a timer (2026-12-28: one 31 minutes overdue on its own clock), so a
   # test that fails with tests/manual_time.py's two messages for a stuck server is run
@@ -264,7 +264,7 @@ jobs:
         env:
           TESTS: ${{ needs.changes.outputs.tests }}
         run: >-
-          python -m pytest -q -n 8 --durations=10
+          python -m pytest -q -n 4 --durations=10
           --reruns 2 --only-rerun "runs were still going after" --only-rerun "the test server did not jump"
           ${TESTS}
 

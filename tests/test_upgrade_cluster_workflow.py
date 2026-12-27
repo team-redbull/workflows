@@ -1208,6 +1208,9 @@ class TestTheControlPlaneSlots:
             await h.until(UpgradePhase.AWAITING_APPROVAL)
             await h.decide(Run.approve, ALICE)
             waiting = await h.until(UpgradePhase.WAITING_FOR_SLOT)
+            while waiting.waiting_for is None:  # the phase comes first, the reason once every slot was tried
+                await asyncio.sleep(0.02)
+                waiting = await h.progress()
             assert f"a control-plane slot on {MCE}" in waiting.waiting_for
             assert fleet.commits == []
             await blocker.terminate()

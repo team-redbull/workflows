@@ -8,7 +8,7 @@ paths:
 `.env` off and sets every settings key. Harnesses and what to pin: the `redbull-workflows`
 skill's references/testing.md.
 
-- **Tests run eight at a time and in any order** (`pytest -n 8`), and a branch push runs only the
+- **Tests run four at a time and in any order** (`pytest -n 4`), and a branch push runs only the
   files its change can reach (`scripts/affected_tests.py`): a test may not lean on what another
   one imported or left behind, nor share a port or a file outside `tmp_path`.
 - **Workflow tests** run the REAL workflow with mock activities on one Worker per queue

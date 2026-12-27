@@ -1106,13 +1106,13 @@ refused until a person destroys it. See the
 ### `add-server-to-upi` — one bare-metal server into a UPI cluster as a Node
 
 ```
-POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_name=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
+POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_names=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
 ```
 
 Query parameters, no body (optional: `bond_mode`, `join_timeout_minutes`, `requested_by`);
 `root_device` is required, with no default. The Node is named after the server. A failed run
-can be sent again: it takes over the lock the first one left. Instead of `server_name`,
-`flavor=c203` (and `zone=az1`, `count=3`) lets the pool pick free servers named
+can be sent again: it takes over the lock the first one left. Up to 20 servers go in one request
+(`server_names=a&server_names=b`), one run each. Instead of `server_names`, `flavor=c203` (and `zone=az1`, `count=3`) lets the pool pick free servers named
 `ocp-<flavor>-mtl-<site>-…`, one run each, the site being the cluster's segment's.
 
 The cluster's node VLAN, the server from server-scan (locked), two link-UP NICs

@@ -41,7 +41,7 @@ from workflow_domains.upi_lifecycle.create_upi_cluster import CreateUpiClusterWo
 
 router = APIRouter(prefix="/workflows/upi-lifecycle", tags=["upi-lifecycle"])
 
-# A pool draw's slots, `_1`..`_100`, and the most servers one request picks (add-server-to-mce's limits).
+# A pool draw's slots, `_1`..`_100`, and the most servers one request joins (add-server-to-mce's limits).
 _MAX_SLOTS = 100
 _MAX_JOINS_PER_REQUEST = 20
 _POOL_WORD = re.compile(r"[a-z0-9]+")
@@ -131,14 +131,14 @@ class AddServerToUpiRequest(BaseModel):
     Swagger shows one input per field with its description; an optional field
     left empty is not sent. Which server, exactly one of (the operator, 2026-12-27):
 
-    - `server_name`: that machine, one run;
+    - `server_names`: those machines, one run each;
     - `flavor` (and `zone`): the pool picks, add-server-to-mce's way — a free
       server named `ocp-<flavor>-mtl-<site>-…`, the site the cluster's segment's
       (`mtl` is every bare-metal server's size) — `count` of them, one run each.
 
     `root_device` is required with no default: `/dev/sdX` can name another disk
     on another boot or vendor, so the caller names the disk (a pool is one
-    configuration, so one path serves it). Node labels are not taken (a query string has no map, and the operator
+    configuration, so one path serves it; servers named together must share it too). Node labels are not taken (a query string has no map, and the operator
     does not set them), nor a hostname: the Node is named after its server, so
     two servers can never be asked in under one name and a Ready Node of that
     name IS the server. The history-decoded input keeps both for runs started
@@ -149,12 +149,14 @@ class AddServerToUpiRequest(BaseModel):
 
     cluster: str = Field(min_length=1, description="The UPI cluster, exactly as create-upi-cluster was given it: "
                          "its upi-server worker polls `upi-server-activity-<cluster>`.", examples=["ocp4-prod-mce-tlv-a"])
-    server_name: str | None = Field(default=None, max_length=63, description="ONE machine, by its server-scan "
-                                    "name (`ocp-r760-tlv-abc1234`); lowercased, it is also the Node's name. "
-                                    "Or leave it empty and send `flavor`.")
+    server_names: list[str] = Field(default=[], description="Exactly these machines, by their server-scan "
+                                           f"names (`ocp-r760-tlv-abc1234`): one, or up to {_MAX_JOINS_PER_REQUEST} "
+                                           "(`server_names=a&server_names=b`), joined IN PARALLEL, one run each. "
+                                           "Lowercased, a name is also the Node's. All of them are installed on the "
+                                           "one `root_device`. Or leave it empty and send `flavor`.")
     flavor: str | None = Field(default=None, max_length=32, description="Let the pool pick a free server of this "
                                "configuration, e.g. `c203`: one named `ocp-<flavor>-mtl-<site>-…` in server-scan, "
-                               "the site being the cluster's segment's. Not with `server_name`.")
+                               "the site being the cluster's segment's. Not with `server_names`.")
     zone: str | None = Field(default=None, description="With `flavor`, optional: only servers server-scan has in "
                              "this zone (`az1`). Empty = any zone.")
     count: int | None = Field(default=None, ge=1, le=_MAX_JOINS_PER_REQUEST, description="With `flavor`: how many "
@@ -173,10 +175,12 @@ class AddServerToUpiRequest(BaseModel):
     requested_by: str | None = Field(default=None, max_length=128, description="Optional: who asked, shown in "
                                      "each run's progress and result.")
 
-    @field_validator("server_name", "flavor", "zone", "requested_by", mode="before")
+    @field_validator("server_names", "flavor", "zone", "requested_by", mode="before")
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
-        """`?requested_by=` (an empty query value) means not given."""
+        """`?requested_by=` (an empty query value) means not given; an empty name in the list, neither."""
+        if isinstance(value, list):
+            return [item for item in value if not isinstance(item, str) or item.strip()]
         return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("cluster")
@@ -199,12 +203,20 @@ class AddServerToUpiRequest(BaseModel):
             raise ValueError(f"zone: {problem}")
         return value
 
-    @field_validator("server_name")
+    @field_validator("server_names")
     @classmethod
-    def _server_name(cls, value: str | None) -> str | None:
-        if value is not None and not _DNS_LABEL.fullmatch(value.lower()):
-            raise ValueError(f"server_name {value!r} must be a DNS label: lowercased, it is the Node's name")
-        return value
+    def _server_names(cls, names: list[str]) -> list[str]:
+        """Each once, case-insensitive: the run id lowercases the name, so `ocp-X` and `ocp-x` are one run."""
+        if len(names) > _MAX_JOINS_PER_REQUEST:
+            raise ValueError(f"`server_names` lists {len(names)} servers; at most {_MAX_JOINS_PER_REQUEST} per request")
+        seen: set[str] = set()
+        for name in names:
+            if not _DNS_LABEL.fullmatch(name.lower()):
+                raise ValueError(f"server name {name!r} must be a DNS label: lowercased, it is the Node's name")
+            if name.lower() in seen:
+                raise ValueError(f"server {name} is listed more than once")
+            seen.add(name.lower())
+        return names
 
     @field_validator("root_device")
     @classmethod
@@ -216,21 +228,25 @@ class AddServerToUpiRequest(BaseModel):
 
     @model_validator(mode="after")
     def _one_way_to_choose_the_server(self) -> AddServerToUpiRequest:
-        if (self.server_name is None) == (self.flavor is None):
-            raise ValueError("send exactly one of `server_name` (that machine) or `flavor` (the pool picks one)")
-        if self.server_name is not None and (self.zone is not None or self.count is not None):
-            raise ValueError("`zone` and `count` go with `flavor`, not `server_name`")
+        if bool(self.server_names) == (self.flavor is not None):
+            raise ValueError("send exactly one of `server_names` (those machines) or `flavor` (the pool picks)")
+        if self.server_names and (self.zone is not None or self.count is not None):
+            raise ValueError("`zone` and `count` go with `flavor`, not `server_names`")
         return self
 
-    def run_input(self) -> AddServerToUpiInput:
-        """One run's input. `count` is the request's alone: every server is a run of its own."""
-        return AddServerToUpiInput(**self.model_dump(exclude={"count"}))
+    def run_input(self, server_name: str | None) -> AddServerToUpiInput:
+        """One run's input (None: the pool picks). `count` and the list are the request's alone."""
+        return AddServerToUpiInput(server_name=server_name, **self.model_dump(exclude={"count", "server_names"}))
 
 
 class AddServerToUpiItem(BaseModel):
-    """One run of a pool draw: its START only. The server it draws is in its progress and result."""
+    """One run of a multi-server request: its START only.
 
-    slot: int
+    `server_name` for a named server; `slot` for a pool run, whose server is in its progress and result.
+    """
+
+    slot: int | None = None
+    server_name: str | None = None
     workflow_id: str
     status: Literal["started", "already_running", "failed"]
     run_id: str | None = None
@@ -238,11 +254,13 @@ class AddServerToUpiItem(BaseModel):
 
 
 class AddServerToUpiBatchResponse(BaseModel):
-    """The answer to `count`: one item per slot looked at, in order, the busy ones stepped over included.
+    """The answer to `count` or to several `server_names`: always 202 with a per-run report, as add-server-to-mce's.
 
-    Always 202 with a per-run report, as add-server-to-mce's: `started` < `count`
-    means not enough free slots, or a start Temporal refused (`failed`; the walk
-    stops there). A pool with fewer free servers fails the runs it cannot serve.
+    For `count`, one item per slot looked at, in order, the busy ones stepped over
+    included: `started` < `count` means not enough free slots, or a start Temporal
+    refused (`failed`; the walk stops there). A pool with fewer free servers fails
+    the runs it cannot serve. For names, one item per name, in order; a refused
+    one does not stop the rest.
     """
 
     started: int
@@ -252,8 +270,11 @@ class AddServerToUpiBatchResponse(BaseModel):
 
 
 def _each_parameter_once(request: Request) -> None:
-    """A repeated query parameter is a 422: the last one would win silently, and one of them picks the disk to wipe."""
-    names = [name for name, _ in request.query_params.multi_items()]
+    """A repeated query parameter is a 422: the last one would win silently, and one of them picks the disk to wipe.
+
+    `server_names` is a list, which a query string writes as a repeated parameter.
+    """
+    names = [name for name, _ in request.query_params.multi_items() if name != "server_names"]
     repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
         raise HTTPException(status_code=422, detail=f"sent more than once: {', '.join(repeated)}")
@@ -307,8 +328,9 @@ async def start_add_server_to_upi(
     worker, boots the server from it (Redfish virtual media, or a Cisco's KVM),
     approves its CSRs until its Node is Ready and completes. Which server:
 
-    - **`server_name`**: that machine (`add-server-to-upi-<cluster>_<server>`),
-      answered with `{workflow_id, run_id}`; a 409 while it is already joining.
+    - **`server_names`**: those machines (`add-server-to-upi-<cluster>_<server>`).
+      One is answered with `{workflow_id, run_id}`, a 409 while it is already
+      joining; several run in parallel, answered with a per-run report.
     - **`flavor`** (and `zone`): the pool picks a free server of that
       configuration, `ocp-<flavor>-mtl-<site>-…`, in the first free slot
       (`add-server-to-upi-<cluster>_<flavor>-mtl[-<zone>]_<slot>`). Sent again while
@@ -318,19 +340,19 @@ async def start_add_server_to_upi(
     Two runs never take one server: server-scan locks the one it hands out. No
     free server is a FAILED run (ServerNotAvailableError), not a 4xx here.
     """
-    if params.server_name is not None:
-        workflow_id = add_server_to_upi_workflow_id(params.cluster, params.server_name)
+    if len(params.server_names) == 1:
+        workflow_id = add_server_to_upi_workflow_id(params.cluster, params.server_names[0])
         try:
-            handle = await _start_join(client, params, workflow_id)
+            handle = await _start_join(client, params, workflow_id, params.server_names[0])
         except WorkflowAlreadyStartedError:
             raise _conflict("add-server-to-upi", workflow_id) from None
         return StartWorkflowResponse(workflow_id=handle.id, run_id=handle.result_run_id or "")
+    if params.server_names:
+        return _report(await _start_named_joins(client, params, params.server_names))
 
     results = await _start_pool_joins(client, params, params.count or 1)
     if params.count is not None:
-        counts = {status: sum(item.status == status for item in results)
-                  for status in ("started", "already_running", "failed")}
-        return AddServerToUpiBatchResponse(**counts, results=results)
+        return _report(results)
     last = results[-1]
     if last.status == "started":
         return StartWorkflowResponse(workflow_id=last.workflow_id, run_id=last.run_id or "")
@@ -340,13 +362,39 @@ async def start_add_server_to_upi(
                                                 "add-server-to-upi run in flight")
 
 
-async def _start_join(client: Client, params: AddServerToUpiRequest, workflow_id: str) -> WorkflowHandle:
+def _report(results: list[AddServerToUpiItem]) -> AddServerToUpiBatchResponse:
+    counts = {status: sum(item.status == status for item in results)
+              for status in ("started", "already_running", "failed")}
+    return AddServerToUpiBatchResponse(**counts, results=results)
+
+
+async def _start_join(
+    client: Client, params: AddServerToUpiRequest, workflow_id: str, server_name: str | None = None
+) -> WorkflowHandle:
     return await client.start_workflow(
         AddServerToUpiWorkflow.run,
-        AddServerToUpiRunArgs(input=params.run_input()),
+        AddServerToUpiRunArgs(input=params.run_input(server_name)),
         id=workflow_id,
         task_queue=ADD_SERVER_TO_UPI_WORKFLOW_QUEUE,
     )
+
+
+async def _start_named_joins(
+    client: Client, params: AddServerToUpiRequest, names: list[str]
+) -> list[AddServerToUpiItem]:
+    """One run per named server, in order; one that is running or refused does not stop the rest."""
+    results: list[AddServerToUpiItem] = []
+    for name in names:
+        workflow_id = add_server_to_upi_workflow_id(params.cluster, name)
+        item = AddServerToUpiItem(server_name=name, workflow_id=workflow_id, status="started")
+        try:
+            item.run_id = (await _start_join(client, params, workflow_id, name)).result_run_id or ""
+        except WorkflowAlreadyStartedError:
+            item.status = "already_running"
+        except Exception as exc:  # noqa: BLE001 — reported for this server, the others still start
+            item.status, item.error = "failed", str(exc)
+        results.append(item)
+    return results
 
 
 async def _start_pool_joins(client: Client, params: AddServerToUpiRequest, count: int) -> list[AddServerToUpiItem]:

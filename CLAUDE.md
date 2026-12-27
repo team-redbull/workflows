@@ -268,8 +268,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   The same day its route took QUERY parameters like provision-cluster's (Swagger: one input
   each) and dropped `node_labels` (a query string has no map; the operator sets none).
   And the same day the server may be PICKED, add-server-to-mce's way: `flavor` (and `zone`,
-  `count`) instead of `server_name`, one run per server on slot ids
-  (`add-server-to-upi-<cluster>_<flavor>-mtl[-<zone>]_<slot>`). There is no InfraEnv to carry the
+  `count`) instead of names, one run per server on slot ids
+  (`add-server-to-upi-<cluster>_<flavor>-mtl[-<zone>]_<slot>`). `server_names` takes 1-20 names, one
+  run each, as add-server-to-mce's does; a list in a query string is the parameter repeated, so it is
+  the one name `_each_parameter_once` lets through. One `root_device` serves the whole request. There is no InfraEnv to carry the
   labels, so the caller gives the flavor and zone, the SITE is the cluster's segment's, and the
   size is not asked: `mtl` for all bare metal in the naming convention. The worker builds at most
   NODE_IMAGE_MAX_PARALLEL_BUILDS ISOs at once (every `oc` shares its memory).

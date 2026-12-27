@@ -15,7 +15,7 @@ PATH = "/workflows/upi-lifecycle/add-server-to-upi"
 DISK = "/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0"
 POOL = {"cluster": "ocp4-prod-mce-tlv-a", "flavor": "c203", "root_device": DISK}
 SLOT = "add-server-to-upi-ocp4-prod-mce-tlv-a_c203-mtl"
-PARAMS = {"cluster": "ocp4-prod-mce-tlv-a", "server_name": "OCP-R760-TLV-ABC1234", "root_device": DISK}
+PARAMS = {"cluster": "ocp4-prod-mce-tlv-a", "server_names": "OCP-R760-TLV-ABC1234", "root_device": DISK}
 
 
 class _FakeHandle:
@@ -82,9 +82,9 @@ def test_an_empty_optional_parameter_is_not_given(client, fake):
     {**PARAMS, "root_device": [DISK, "/dev/sda"]},             # the last one would win
     {**PARAMS, "node_labels": "a=b"},                          # not a parameter
     {**PARAMS, "hostname": "worker-1"},                        # nor this: the Node is named after its server
-    {**PARAMS, "server_name": "ocp_r760"},                     # so the server's name must be one a Node can have
+    {**PARAMS, "server_names": "ocp_r760"},                     # so the server's name must be one a Node can have
     {**PARAMS, "flavor": "c203"},                              # a machine AND a pool
-    {**PARAMS, "server_name": ""},                             # neither
+    {**PARAMS, "server_names": ""},                             # neither
     {**PARAMS, "count": 2},                                    # count is a pool's
     {**PARAMS, "zone": "az1"},                                 # so is zone
     {**POOL, "zone": "zone-1"},
@@ -92,6 +92,11 @@ def test_an_empty_optional_parameter_is_not_given(client, fake):
     {**POOL, "count": 21},
     {**POOL, "count": 0},
     {**PARAMS, "bond_mode": "balance-rr"},
+    {**PARAMS, "server_name": "ocp-r760-tlv-abc1234"},         # the old spelling
+    {**PARAMS, "server_names": ["ocp-a", "OCP-A"]},            # one server, twice
+    {**PARAMS, "server_names": ["ocp-a", "ocp_b"]},
+    {**PARAMS, "server_names": "ocp-a,ocp-b"},                 # a list is the parameter repeated
+    {**PARAMS, "server_names": [f"ocp-{n}" for n in range(21)]},
 ])
 def test_the_edge_refuses(client, fake, params):
     assert client.post(PATH, params=params).status_code == 422
@@ -103,7 +108,7 @@ def test_swagger_shows_one_query_parameter_per_field_and_no_body(client):
 
     assert "requestBody" not in operation
     params = {p["name"]: p for p in operation["parameters"]}
-    assert set(params) == {"cluster", "server_name", "flavor", "zone", "count", "root_device", "bond_mode",
+    assert set(params) == {"cluster", "server_names", "flavor", "zone", "count", "root_device", "bond_mode",
                            "join_timeout_minutes", "requested_by"}
     assert {name for name, p in params.items() if p["required"]} == {"cluster", "root_device"}
     assert all(p["in"] == "query" and p.get("description") for p in params.values())
@@ -112,6 +117,21 @@ def test_swagger_shows_one_query_parameter_per_field_and_no_body(client):
 def test_a_named_server_already_joining_is_a_409(client, fake):
     fake.busy = {"add-server-to-upi-ocp4-prod-mce-tlv-a_ocp-r760-tlv-abc1234"}
     assert client.post(PATH, params=PARAMS).status_code == 409
+
+
+def test_several_names_start_one_run_each_and_report_each(client, fake):
+    prefix = "add-server-to-upi-ocp4-prod-mce-tlv-a_"
+    fake.busy, fake.refuse = {f"{prefix}ocp-b"}, f"{prefix}ocp-c"
+    response = client.post(PATH, params={**PARAMS, "server_names": ["OCP-A", "ocp-b", "ocp-c", "ocp-d"]})
+
+    assert response.status_code == 202, response.text
+    report = response.json()
+    assert (report["started"], report["already_running"], report["failed"]) == (2, 1, 1)
+    assert [(r["server_name"], r["workflow_id"], r["status"], r["slot"]) for r in report["results"]] == [
+        ("OCP-A", f"{prefix}ocp-a", "started", None), ("ocp-b", f"{prefix}ocp-b", "already_running", None),
+        ("ocp-c", f"{prefix}ocp-c", "failed", None), ("ocp-d", f"{prefix}ocp-d", "started", None)]
+    assert [(a.input.server_name, a.input.flavor, a.input.root_device) for a in fake.args] == [
+        ("OCP-A", None, DISK), ("ocp-d", None, DISK)]
 
 
 def test_a_flavor_starts_one_run_in_the_first_free_slot(client, fake):

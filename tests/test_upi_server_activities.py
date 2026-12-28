@@ -133,6 +133,14 @@ async def test_builds_over_the_cap_wait_their_turn(tmp_path: Path, monkeypatch):
         f"http://isos/w{i}.iso" for i in range(1, 6)]
 
 
+def test_the_image_holds_what_oc_copies_the_iso_with():
+    """Without rsync, oc falls back to tar, which never finds the ISO (its Dockerfile says why)."""
+    dockerfile = Path(node_image.__file__).with_name("Dockerfile").read_text(encoding="utf-8")
+    runtime = dockerfile[dockerfile.rindex("\nFROM "):]
+    installs = [line for line in runtime.replace("\\\n", " ").splitlines() if "apt-get install" in line]
+    assert any("rsync" in line.split() for line in installs)
+
+
 async def test_a_cancelled_build_kills_oc(tmp_path: Path):
     pid_file = tmp_path / "pid"
     oc = tmp_path / "oc"

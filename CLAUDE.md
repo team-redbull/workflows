@@ -2160,7 +2160,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   no Redfish) is no longer refused: EVERY server boots through the boot-from-iso CHILD, Redfish or
   the UCS KVM by its BMC, released once the Node is Ready (2026-12-21, the boot-from-iso bullet).
   The nodes-config binds MACs to LOGICAL names (`nic1`, `nic2`); the ISO is built by `oc adm
-  node-image create` as the worker's ServiceAccount (cluster-admin by default — node-image needs it)
+  node-image create` as the worker's ServiceAccount (cluster-admin by default — node-image needs it),
+  whose image must hold `rsync`: oc's fallback, tar, never finds the ISO (2026-12-28),
   and served by the worker pod's own nginx sidecar from its volume (ONE replica). Only THIS host's
   CSRs are approved (the bootstrapper's client CSR with CN `system:node:<hostname>`, the serving CSR
   BY that node). After the join, server-scan's lock is extended a day; on a failure it is left to

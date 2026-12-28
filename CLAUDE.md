@@ -2177,7 +2177,11 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   The nodes-config binds MACs to LOGICAL names (`nic1`, `nic2`); the ISO is built by `oc adm
   node-image create` as the worker's ServiceAccount (cluster-admin by default — node-image needs it),
   whose image must hold `rsync`: oc's fallback, tar, never finds the ISO (2026-12-28),
-  and served by the worker pod's own nginx sidecar from its volume (ONE replica). Only THIS host's
+  and served by the worker pod's own nginx sidecar from its volume (ONE replica). The nodes-config
+  writes the MTU on the NICs, the bond and the VLAN (NODE_IMAGE_MTU, 9000; the operator, 2026-12-29:
+  nodes had joined at 1500, since nothing named one). It is the worker's setting, not a parameter:
+  a cluster's nodes share it. add-server-to-mce's NMStateConfig names none ON PURPOSE: the operator
+  has it from the InfraEnv (2026-12-29). Only THIS host's
   CSRs are approved (the bootstrapper's client CSR with CN `system:node:<hostname>`, the serving CSR
   BY that node). After the join, server-scan's lock is extended a day; on a failure it is left to
   its TTL and nothing is undone. Not built yet: a remove path.

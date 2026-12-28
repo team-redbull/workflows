@@ -107,7 +107,7 @@
             <h3>build_node_iso</h3>
             <span class="phase">phase <b>building-iso</b></span>
           </div>
-          <p>On the cluster's upi-server worker: the host's <code>nodes-config.yaml</code> — <code>nic1</code>/<code>nic2</code> bound to their MACs, <code>bond0</code> (802.3ad by default) over them, <code>bond0.&lt;vlan&gt;</code> on DHCP, the install disk if <code>root_device</code> names one — and <code>oc adm node-image create</code>. The ISO lands in the worker's ISO volume as <code>&lt;hostname&gt;.iso</code> next to the config's hash: the same config is never built twice.</p>
+          <p>On the cluster's upi-server worker: the host's <code>nodes-config.yaml</code> — <code>nic1</code>/<code>nic2</code> bound to their MACs, <code>bond0</code> (802.3ad by default) over them, <code>bond0.&lt;vlan&gt;</code> on DHCP, all at MTU 9000, the install disk if <code>root_device</code> names one — and <code>oc adm node-image create</code>. The ISO lands in the worker's ISO volume as <code>&lt;hostname&gt;.iso</code> next to the config's hash: the same config is never built twice.</p>
           <div class="calls"><div class="call nxt"><span class="verb">OC</span><span class="path">oc adm node-image create --dir … (as the worker's ServiceAccount)</span></div></div>
         </div>
       </div>
@@ -205,6 +205,12 @@ to OpenShift 4.22 with that link only: a SATA disk has a second one (<code>…-a
 not know. When no disk matches, it takes no other one: the install does not start, and the run ends in
 <code>NodeJoinTimeoutError</code>. <code>/dev/disk/by-id/...</code> is a 422: the installer takes no such link. A
 <code>root_device</code> holds for every server of the request, so name servers of one configuration together.</p>
+<p><b>The MTU.</b> The node installs and joins with MTU 9000 on its two NICs, <code>bond0</code> and <code>bond0.&lt;vlan&gt;</code>.
+It is the cluster&rsquo;s setting, not a parameter: <code>nodeImage.mtu</code> in the <code>upi-server-worker</code> chart. The switch
+ports must carry it, and for a UCS-managed Cisco server the service profile&rsquo;s vNICs too. Where they do not, small packets
+pass and large ones are lost: DHCP answers, then the install can hang pulling images. A node that joined at 1500 (before
+2026-12-29) keeps it: remove the Node and add the server again. This is the MTU of the node, not of the pod network,
+which the cluster sets for itself.</p>
 <p>One server a run, whichever way it is chosen. A pool run takes the first free slot (<code>_1</code>…<code>_100</code>), so the
 same request sent again picks another server; server-scan's lock keeps two runs off one machine, and a pool with no
 free server fails the run (<code>ServerNotAvailableError</code>). The runs go in parallel except their ISO builds,
@@ -232,7 +238,7 @@ visible as a pending activity.</p>
   <section id="rerun">
     <div class="sec-head"><h2>Run it again</h2></div>
     <p>The same server and cluster: the ISO is reused when its config is the same
-(another <code>root_device</code>, or none, is another config), and a Node already
+(another <code>root_device</code>, or none, or another MTU, is another config), and a Node already
 Ready skips straight to finishing. A cancel undoes nothing.</p>
   </section>
 

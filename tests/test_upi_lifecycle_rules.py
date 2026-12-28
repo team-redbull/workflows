@@ -112,11 +112,12 @@ def test_the_bond_config_binds_macs_to_logical_names_with_dhcp_on_the_vlan():
     members = [BondMember(logical_name="nic1", mac="aa:00:00:00:00:01", port_key="a"),
                BondMember(logical_name="nic2", mac="aa:00:00:00:00:02", port_key="b")]
     host = nodes_config.nodes_config(hostname="w1", root_device="/dev/sda", members=members, bond_mode="802.3ad",
-                                     vlan_id=105)["hosts"][0]
+                                     vlan_id=105, mtu=9000)["hosts"][0]
     assert [i["macAddress"] for i in host["interfaces"]] == ["aa:00:00:00:00:01", "aa:00:00:00:00:02"]
     ifaces = {i["name"]: i for i in host["networkConfig"]["interfaces"]}
     assert ifaces["bond0"]["link-aggregation"] == {"mode": "802.3ad", "port": ["nic1", "nic2"]}
     assert ifaces["bond0.105"]["ipv4"] == {"enabled": True, "dhcp": True}
+    assert {name: i["mtu"] for name, i in ifaces.items()} == dict.fromkeys(["nic1", "nic2", "bond0", "bond0.105"], 9000)
 
 
 def test_only_a_disk_the_request_names_becomes_a_hint():
@@ -125,7 +126,7 @@ def test_only_a_disk_the_request_names_becomes_a_hint():
 
     def host(root_device: str | None) -> dict:
         config = nodes_config.nodes_config(hostname="w1", root_device=root_device, members=members,
-                                           bond_mode="802.3ad", vlan_id=105)
+                                           bond_mode="802.3ad", vlan_id=105, mtu=9000)
         return yaml.safe_load(nodes_config.render(config))["hosts"][0]
 
     named = host("/dev/nvme0n1")

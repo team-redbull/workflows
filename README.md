@@ -1122,7 +1122,7 @@ can be sent again: it takes over the lock the first one left. Up to 20 servers g
 
 The cluster's node VLAN, the server from server-scan (locked), two link-UP NICs
 on distinct ports for bond0 (add-server-to-mce's policy), an `oc adm node-image create`
-ISO with `bond0.<vlan>` on DHCP, the server booted from it by ONE step whatever its BMC —
+ISO with `bond0.<vlan>` on DHCP at MTU 9000 (the worker chart's `nodeImage.mtu`), the server booted from it by ONE step whatever its BMC —
 the `boot-from-iso` child: Redfish virtual media with a one-time boot (DELL, HP,
 INTERSIGHT), or for a UCS-managed Cisco server (no Redfish) its KVM virtual DVD, mapped by
 Cisco's own KVM page in a headless browser beside the cluster's worker (2026-12-21) —
@@ -1418,6 +1418,7 @@ would hide which segments actually got a workflow.
 | `ISO_BASE_URL`, `ISO_DIR` | `upi-server-config` | where the BMCs fetch the node ISOs (the chart's Route), and where the worker writes them |
 | `NODE_IMAGE_REGISTRY_CONFIG`, `NODE_IMAGE_INSECURE` | `upi-server-config` | `oc adm node-image create`'s registry auth and `--insecure` |
 | `NODE_IMAGE_MAX_PARALLEL_BUILDS` | `upi-server-config` | how many ISO builds run at once (3); the rest of a pool draw queues |
+| `NODE_IMAGE_MTU` | `upi-server-config` | the MTU a new node installs and joins with (9000), on its NICs, bond0 and `bond0.<vlan>`; the switch ports must carry it |
 | `UCSC_HOST` | `upi-server-config` (with the chart's `ucs.enabled`) | boot-from-iso's UCS path: UCS Central, read-only. The UCS keys are optional as a whole: without them a UCS-managed Cisco server's boot fails `BmcCredentialsMissingError` |
 | `UCSC_USERNAME`/`UCSC_PASSWORD`, `UCSM_USERNAME`/`UCSM_PASSWORD` | Secret `upi-server-credentials` | UCS Central (reads profiles), and ONE UCS Manager account for every domain (KVM tokens, hard reset) |
 | `KVM_BROWSER_CDP_URL` | `upi-server-config` | the Chromium sidecar's DevTools endpoint, `http://127.0.0.1:9222`; loopback only, refused otherwise |

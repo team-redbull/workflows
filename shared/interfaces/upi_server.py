@@ -96,7 +96,8 @@ async def inspect_upi_node(request: UpiNodeInspectRequest) -> UpiNodeState:
 async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
     """Render the host's nodes-config.yaml and build its ISO with `oc adm node-image create`.
 
-    bond0 (`bond_mode`) over the two members, by MAC, with `bond0.<vlan>` on DHCP;
+    bond0 (`bond_mode`) over the two members, by MAC, with `bond0.<vlan>` on DHCP,
+    all at the worker's NODE_IMAGE_MTU (9000);
     the install disk from `root_device` (None: no hint, the installer picks it). Built in a
     scratch folder of ISO_DIR and renamed to `<hostname>.iso` only when complete,
     beside `<hostname>.sha256` (the config's hash): an ISO already there for the

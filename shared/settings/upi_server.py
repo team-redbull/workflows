@@ -53,6 +53,9 @@ class UpiServerActivitySettings(BaseSettings):
     # How many `oc adm node-image create` run at once in this worker: each shares
     # the container's memory, so a pool draw of many servers queues its builds.
     node_image_max_parallel_builds: int = 3
+    # The MTU of the node's NICs, bond0 and bond0.<vlan>, from the installer's first
+    # packet on. The switch ports, and a UCS server's vNICs, must carry it.
+    node_image_mtu: int = 9000
 
     # --- boot-from-iso's UCS path: a UCS-managed CISCO server (IPMI, no Redfish) ---
     # OPTIONAL as a whole: a cluster with no Cisco servers sets none of it, and a
@@ -113,6 +116,13 @@ class UpiServerActivitySettings(BaseSettings):
         if builds < 1:
             raise ValueError("node_image_max_parallel_builds must be at least 1")
         return builds
+
+    @field_validator("node_image_mtu")
+    @classmethod
+    def _ethernet_mtu(cls, mtu: int) -> int:
+        if not 1500 <= mtu <= 9216:
+            raise ValueError(f"node_image_mtu must be 1500 to 9216, got {mtu}")
+        return mtu
 
     @field_validator("kvm_boot_post_window_minutes", "kvm_boot_idle_minutes", "kvm_boot_fullstream_quiet_minutes")
     @classmethod

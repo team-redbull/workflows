@@ -247,6 +247,7 @@ async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
         members=request.members,
         bond_mode=request.bond_mode,
         vlan_id=request.vlan_id,
+        mtu=_settings.node_image_mtu,
     ))
     sha = nodes_config.config_hash(text)
     store = _store()
@@ -259,8 +260,8 @@ async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
         slots = _build_slots()
         await _heartbeat_until(slots.acquire(), f"{request.hostname}: waiting for a build slot")
         try:
-            activity.logger.info("building the node-image ISO for %s (vlan %d, %s, install disk: %s)",
-                                 request.hostname, request.vlan_id, request.bond_mode,
+            activity.logger.info("building the node-image ISO for %s (vlan %d, %s, MTU %d, install disk: %s)",
+                                 request.hostname, request.vlan_id, request.bond_mode, _settings.node_image_mtu,
                                  request.root_device or "the installer's choice")
             iso = await node_image.build(
                 oc_bin=OC_BIN, store=store, hostname=request.hostname, config_text=text, config_sha256=sha,

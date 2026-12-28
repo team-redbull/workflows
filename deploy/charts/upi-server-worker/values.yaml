@@ -79,8 +79,8 @@ ucs:
   bootIdleMinutes: 12
   bootFullstreamQuietMinutes: 5
   browser:
-    # A headless Chromium the operator has tested Cisco's KVM page with, mirrored
-    # into the disconnected registry. REQUIRED when enabled.
+    # Empty = the worker's own image, which holds Chromium since 2026-12-28 (an older
+    # one does not: the sidecar then fails to start). Set it to run another Chromium.
     image: ""
     pullPolicy: IfNotPresent
     # The DevTools port, on 127.0.0.1 ONLY: the protocol has no authentication,

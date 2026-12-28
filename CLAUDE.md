@@ -255,7 +255,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `boot-from-iso-<server>`, no route), boots a server by Redfish OR — a UCS-managed CISCO server —
   over its KVM, BOTH on the cluster's upi-server worker: the UCS code is the folder
   `activities/upi_server/ucs_kvm/`, the UCS Central / UCS Manager accounts are in its Secret beside
-  the BMC passwords, and the chart's optional `ucs.enabled` adds a headless Chromium SIDECAR. TWO
+  the BMC passwords, and the chart's optional `ucs.enabled` adds a headless Chromium SIDECAR: the
+  worker's own image with another command, so nobody has to find and mirror a browser (2026-12-28). TWO
   limbs, not three (the operator, 2026-12-21: "if Redfish there this should also"): a hub
   `ucs-kvm-worker` existed for a day and was folded in — the worker that builds the ISO maps it
   (linked from its own volume, nothing downloaded), and every BMC credential lives in one place.

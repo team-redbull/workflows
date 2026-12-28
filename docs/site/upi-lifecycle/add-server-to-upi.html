@@ -241,7 +241,7 @@ Ready skips straight to finishing. A cancel undoes nothing.</p>
     <ul>
 <li><b>upi-server-worker</b>, one per UPI cluster, inside it: its ServiceAccount (cluster-admin by default, for
 node-image), server-scan's ADMIN token, the BMC credentials per vendor, the ISO volume and its nginx sidecar + Route.
-With <code>ucs.enabled</code> (UCS-managed Cisco servers only): UCS Central and UCS Manager accounts, a Chromium sidecar,
+With <code>ucs.enabled</code> (UCS-managed Cisco servers only): UCS Central and UCS Manager accounts, a Chromium sidecar (the same image),
 and reach to UCS Central, every UCS Manager (443) and every CIMC&rsquo;s KVM (:2068).</li>
 <li><b>segment-lifecycle-worker</b>: the cluster's node segment.</li>
 </ul>

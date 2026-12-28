@@ -154,12 +154,15 @@ async def test_an_iso_is_reused_only_for_the_same_install_disk(tmp_path: Path, m
     assert logged == ["the installer's choice", "/dev/sda", "the installer's choice"]
 
 
-def test_the_image_holds_what_oc_copies_the_iso_with():
-    """Without rsync, oc falls back to tar, which never finds the ISO (its Dockerfile says why)."""
+@pytest.mark.parametrize("package", [
+    "rsync",  # without it oc falls back to tar, which never finds the ISO (the Dockerfile says why)
+    "chromium",  # the chart's browser sidecar is this image: it runs Cisco's KVM page
+])
+def test_the_image_holds_the_programs_the_boot_needs(package):
     dockerfile = Path(node_image.__file__).with_name("Dockerfile").read_text(encoding="utf-8")
     runtime = dockerfile[dockerfile.rindex("\nFROM "):]
     installs = [line for line in runtime.replace("\\\n", " ").splitlines() if "apt-get install" in line]
-    assert any("rsync" in line.split() for line in installs)
+    assert any(package in line.split() for line in installs)
 
 
 async def test_a_cancelled_build_kills_oc(tmp_path: Path):

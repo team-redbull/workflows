@@ -188,7 +188,7 @@
     <div class="sec-head"><div class="eyebrow">Reference</div><h2>The UCS path&rsquo;s knobs on the upi-server worker</h2></div>
     <p class="note" style="margin-bottom:10px">The cluster&rsquo;s <code>upi-server-worker</code> chart with
     <code>ucs.enabled</code> (only where the cluster has UCS-managed Cisco servers): a Chromium <b>sidecar</b> beside the
-    worker, reached on loopback only (the DevTools protocol has no authentication; the worker refuses any other address),
+    worker (the same image, unless <code>ucs.browser.image</code> names another), reached on loopback only (the DevTools protocol has no authentication; the worker refuses any other address),
     mounting the ISO volume read-only at the worker&rsquo;s path. The pod needs network reach to UCS Central and every
     UCS Manager (443) and every CIMC&rsquo;s KVM (:2068, from the browser). The worker is <b>one replica</b>: a rollout
     kills the sessions in flight, and their runs fail <code>KvmSessionLostError</code>.</p>

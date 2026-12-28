@@ -11,10 +11,12 @@ FROM python:3.12-slim
 
 # rsync: node-image copies the ISO out of its pod with it. Without it oc falls back to
 # tar, which can never work: it gets a literal `*.iso` ("Cannot stat"), no shell expands it.
+# chromium: boot-from-iso runs Cisco's KVM page in it. The chart's `browser` sidecar
+# (ucs.enabled) is this same image with another command, so there is no second image to mirror.
 # nmstatectl is not needed here: node-image validates the network config inside
 # the cluster, in the pod it starts.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates rsync \
+    && apt-get install -y --no-install-recommends ca-certificates chromium rsync \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=oc /usr/bin/oc /usr/local/bin/oc

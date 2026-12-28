@@ -24,7 +24,8 @@ ADMIN role, and `<VENDOR>_BMC_USERNAME` / `_PASSWORD` for DELL, HP, INTERSIGHT; 
   Route — the URL the BMCs mount (`ISO_BASE_URL`). ONE replica (`Recreate`): the ISO is
   on the volume of the pod that built it;
 - with `ucs.enabled` (a cluster with UCS-managed Cisco servers, which have no Redfish):
-  a headless Chromium sidecar (`ucs.browser.image`) that runs Cisco's own KVM page for
+  a headless Chromium sidecar (the worker's own image, unless `ucs.browser.image` names
+  another) that runs Cisco's own KVM page for
   boot-from-iso's UCS path, on loopback only — its debugging protocol has no
   authentication, so no Service port reaches it. It mounts the ISO volume read-only at
   `/isos`; the worker links the node-image ISO into `/isos/ucs-kvm` (its EFI image

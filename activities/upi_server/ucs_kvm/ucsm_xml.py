@@ -6,7 +6,8 @@ address (where the CIMC's KVM listens), the server's serial and power state, KVM
 tokens (`aaaGetNComputeAuthTokenByDn`, what the UCSM UI mints to launch a KVM)
 and a HARD power cycle — never a graceful one: `cycle-immediate` asks the OS
 over ACPI and waits forever on a wedged one. A server found off is powered on
-instead, and one this powered off is always asked back on.
+instead, and one this powered off is always asked back on. On and off are written
+where the server's switch is: on its service profile (`_set_power`).
 
 Plain parameters, no settings, no Temporal (CLAUDE.md §1). One AsyncClient per
 session (AC001). TLS is not verified: a fabric interconnect serves a
@@ -42,6 +43,8 @@ POWER_ON = "admin-up"
 _RESET_SEEN_WITHIN = 90.0
 _OFF_WITHIN = 180.0
 _ON_WITHIN = 600.0
+# A server off for this long with UCS Manager doing nothing about it stays off.
+_POWER_ON_SEEN_WITHIN = 180.0
 # How long UCS Manager may answer nothing during a power cycle (a fabric
 # interconnect failing over takes minutes) before the cycle gives up.
 _OUTAGE_TOLERATED = 300.0
@@ -59,6 +62,13 @@ class ServerUnit:
     model: str
     oper_power: str
     fsm_descr: str
+    admin_power: str = ""
+    profile_dn: str = ""  # the service profile associated with it, in this domain
+
+    @property
+    def power_switch_dn(self) -> str:
+        """The object an on/off is written on: the profile's `lsPower` when a policy owns the unit's power."""
+        return f"{self.profile_dn}/power" if self.admin_power == "policy" and self.profile_dn else self.dn
 
 
 @dataclass(frozen=True)
@@ -184,6 +194,8 @@ async def server_unit(session: UcsmSession, server_dn: str) -> ServerUnit | None
         model=unit.get("model") or "",
         oper_power=unit.get("operPower") or "",
         fsm_descr=(unit.get("fsmDescr") or "").strip(),
+        admin_power=unit.get("adminPower") or "",
+        profile_dn=unit.get("assignedToDn") or "",
     )
 
 
@@ -231,14 +243,31 @@ async def mgmt_kvm_ip(session: UcsmSession, server_dn: str) -> str:
     return addr if addr and addr != "0.0.0.0" else ""
 
 
-async def _set_admin_power(session: UcsmSession, server_dn: str, value: str) -> None:
-    dn = xml_attr(server_dn)
+async def _write(session: UcsmSession, dn: str, change: str) -> None:
+    dn = xml_attr(dn)
     await session.call(
         "configConfMos",
         'inHierarchical="false"',
-        f'<inConfigs><pair key="{dn}"><computeRackUnit adminPower="{value}" dn="{dn}" status="modified"/>'
-        "</pair></inConfigs>",
+        f'<inConfigs><pair key="{dn}"><{change} dn="{dn}" status="modified"/></pair></inConfigs>',
     )
+
+
+async def _set_admin_power(session: UcsmSession, server_dn: str, value: str) -> None:
+    await _write(session, server_dn, f'computeRackUnit adminPower="{value}"')
+
+
+async def _set_power(session: UcsmSession, unit: ServerUnit, value: str) -> None:
+    """On or off, written where this server's switch is.
+
+    `adminPower="policy"`, an associated server's, says its service profile owns the
+    power: UCS Manager answers an on/off written on the rack unit with success and
+    changes nothing (seen twice, 2026-12-28). It goes on the profile's `lsPower`, as
+    Cisco's ucsm_apis, Red Hat's fence_cisco_ucs and MAAS write it.
+    """
+    if unit.power_switch_dn == unit.dn:
+        await _set_admin_power(session, unit.dn, value)
+    else:
+        await _write(session, unit.power_switch_dn, f'lsPower state="{value}"')
 
 
 async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
@@ -269,7 +298,8 @@ async def hard_power_cycle(
 ) -> PowerCycle:
     """HARD reset; off then on when the reset is ignored for 90 s; then wait for on and idle.
 
-    A server that is OFF is powered on instead: a reset may leave it off.
+    A server that is OFF is powered on instead: a reset may leave it off. One that
+    is still off at the end is an error, never a result: nothing will read the ISO.
     `on_reset_sent` runs the moment UCS Manager accepted the reset (or that
     power-on) — the caller records that the server is now booting. `on_poll`
     runs on every poll and every unanswered one (the caller heartbeats).
@@ -319,7 +349,7 @@ async def hard_power_cycle(
 
     async def back_on() -> None:
         try:
-            await patiently(lambda: _set_admin_power(session, server_dn, POWER_ON))
+            await patiently(lambda: _set_power(session, unit, POWER_ON))
         except (UcsError, UcsAuthError, UcsRequestRejectedError) as exc:
             raise UcsRequestRejectedError(
                 f"{server_dn} was sent admin-down and then admin-up failed, so it may be left powered OFF: "
@@ -327,8 +357,9 @@ async def hard_power_cycle(
             ) from None
 
     escalated = False
-    if (await read()).oper_power == "off":
-        await _set_admin_power(session, server_dn, POWER_ON)
+    unit = await read()
+    if unit.oper_power == "off":
+        await _set_power(session, unit, POWER_ON)
         on_reset_sent()
     else:
         await _set_admin_power(session, server_dn, POWER_HARD_RESET)
@@ -336,7 +367,7 @@ async def hard_power_cycle(
         escalated = await reset_ignored()
     if escalated:
         try:
-            await patiently(lambda: _set_admin_power(session, server_dn, POWER_OFF))
+            await patiently(lambda: _set_power(session, unit, POWER_OFF))
             deadline = answered() + _OFF_WITHIN
             while (await read()).oper_power != "off":
                 if answered() >= deadline:
@@ -350,8 +381,20 @@ async def hard_power_cycle(
             # asked back on, and this session stays open until it was.
             await _to_the_end(back_on())
     deadline = answered() + _ON_WITHIN
+    idle_since = answered()  # off, and UCS Manager doing nothing about it
     unit = await read()
     while not (unit.oper_power == "on" and not unit.fsm_descr) and answered() < deadline:
+        if unit.oper_power != "off" or unit.fsm_descr:
+            idle_since = answered()
+        elif answered() - idle_since >= _POWER_ON_SEEN_WITHIN:
+            break
         await sleep(10)
         unit = await read()
+    if unit.oper_power == "off":
+        raise UcsRequestRejectedError(
+            f"{server_dn} is still powered OFF {int(clock() - started)} s after its power cycle began, so it cannot "
+            f"boot the ISO: UCS Manager {session.host} took the request and did not power it on. Its switch is "
+            f"{unit.power_switch_dn} (adminPower={unit.admin_power or 'unknown'}): power it on there and look at "
+            "the server's faults"
+        )
     return PowerCycle(seconds=int(clock() - started), escalated=escalated, power=unit.oper_power)

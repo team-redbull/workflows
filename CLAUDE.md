@@ -450,6 +450,14 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **The power cycle never leaves a server off** (review, 2026-12-27): a server found off gets
     `admin-up`, not a reset; once `admin-down` was sent, `admin-up` is always sent, on an error and on
     a cancel too; each UCS Manager outage up to 5 min is waited out and no deadline runs through it.
+  - **On and off go where the server's switch is** (the operator, 2026-12-28, seen twice): a rack unit
+    with `adminPower="policy"` — any with a service profile — answers an `adminPower` on/off with success
+    and changes nothing, so it is written on the profile's `lsPower` (`<assignedToDn>/power`), the one
+    thing this flow changes on a profile; the hard reset stays on the rack unit. A server still off
+    after 3 idle minutes (10 at most) is `UcsRequestRejectedError`, never a result: the boot watch
+    would blame the ISO 15 min later. The operator's profiles are GLOBAL (made in UCS Central), and
+    whether UCS Manager takes `lsPower` on its copy of one is not verified; Central itself refuses it
+    since 2.0(1j) (error 170, CSCvp40200) and has `lsServerOperation` (`<profile>/remote-oper`) instead.
   - **Each session gets its own browser context and window** (`disposeOnDetach`), so a background
     tab is never throttled and a dead worker takes its sessions with it. The CDP endpoint must be
     loopback (`UpiServerActivitySettings` refuses anything else: the protocol has no auth). The KVM

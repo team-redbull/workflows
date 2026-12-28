@@ -136,7 +136,9 @@
           <li>after the primary login, <code>activateVMedia()</code>, its confirm() accepted;</li>
           <li>the ISO handed to the page&rsquo;s <code>#fileDisk</code> and mapped as the CD/DVD;</li>
           <li>a <b>HARD</b> power cycle (<code>computeRackUnit</code>), escalated to off and then on
-          when the reset is ignored for 90 s; a server found off is powered on instead. UCS Manager may stop answering for
+          when the reset is ignored for 90 s; a server found off is powered on instead. On and off are written on the service
+          profile (<code>lsPower</code>) when it owns the power (<code>adminPower="policy"</code>): written on the rack unit, UCS
+          Manager accepts them and changes nothing. UCS Manager may stop answering for
           5 min (a failover) without failing it. Once off was sent, on is always sent too, also after an error or a cancel;</li>
           <li>then the session is held. Every 10 s the worker heartbeats the ISO bytes read (counted from the page&rsquo;s own
           websocket frames) and the boot watch&rsquo;s reading.</li>
@@ -170,6 +172,8 @@
           <code>IsoRejectedError</code>, <code>IsoNotReadError</code>, <code>KvmSessionLostError</code></li>
           <li>A <code>UcsRequestRejectedError</code> that says the server <b>may be left powered OFF</b>: the power-on after a
           power-off did not reach UCS Manager. Power it on there.</li>
+          <li>One that says the server is <b>still powered OFF</b>: UCS Manager took the power-on and did nothing for 3 minutes
+          (10 at most). Boot the server from its service profile (in UCS Central when the profile is a global one) and look at its faults.</li>
         </ul>
         <p style="font-size:var(--fs-14);color:var(--ink-2)">Retried: <code>RedfishError</code>, <code>UcsError</code>,
         <code>IsoDownloadError</code>, <code>IsoCacheFullError</code>, and <code>KvmBrowserError</code> before the power cycle.</p>
@@ -198,7 +202,7 @@
         <tbody>
           <tr><td class="k">UCSC_HOST</td><td class="muted">upi-server-config</td><td class="muted">UCS Central (read-only use).</td></tr>
           <tr><td class="k">UCSC_USERNAME / UCSC_PASSWORD</td><td class="muted">Secret upi-server-credentials</td><td class="muted">Reads service profiles and compute systems.</td></tr>
-          <tr><td class="k">UCSM_USERNAME / UCSM_PASSWORD</td><td class="muted">Secret upi-server-credentials</td><td class="muted">One account for every domain: mints KVM tokens, hard-resets a rack unit.</td></tr>
+          <tr><td class="k">UCSM_USERNAME / UCSM_PASSWORD</td><td class="muted">Secret upi-server-credentials</td><td class="muted">One account for every domain: mints KVM tokens, hard-resets a rack unit, switches its service profile&rsquo;s power.</td></tr>
           <tr><td class="k">KVM_BROWSER_CDP_URL</td><td class="muted">upi-server-config</td><td class="muted">The sidecar&rsquo;s DevTools endpoint, <code>http://127.0.0.1:9222</code>. Loopback only.</td></tr>
           <tr><td class="k">KVM_FI_WEB_HOST</td><td class="muted">upi-server-config</td><td class="muted">The host serving <code>kvm.html</code>; empty = the domain&rsquo;s UCS Manager.</td></tr>
           <tr><td class="k">KVM_PORT</td><td class="muted">upi-server-config</td><td class="muted">The CIMC&rsquo;s KVM service, 2068.</td></tr>

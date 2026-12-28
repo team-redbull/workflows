@@ -259,19 +259,25 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   limbs, not three (the operator, 2026-12-21: "if Redfish there this should also"): a hub
   `ucs-kvm-worker` existed for a day and was folded in — the worker that builds the ISO maps it
   (linked from its own volume, nothing downloaded), and every BMC credential lives in one place.
-  Do not split it out again. add-server-to-upi's `root_device` is REQUIRED with no default (the
-  operator, 2026-12-27): `/dev/sdX` can name another disk on another boot or vendor, and choosing
-  the disk from server-scan's storage data was judged too complicated, so the caller names it.
-  The worker refuses a run without one (`NodeImageBuildError`); do not add a default back.
-  Only `/dev/<name>` or `/dev/disk/by-path/<ID_PATH>`: the installer refuses by-id, and up to 4.22
-  matches a by-path only as udev's ID_PATH (not a SATA disk's second, `ata-1` link).
-  The same day its route took QUERY parameters like provision-cluster's (Swagger: one input
+  Do not split it out again. add-server-to-upi's `root_device` is OPTIONAL (the operator,
+  2026-12-28; required for a day before that): not sent, or empty, `nodes-config.yaml` has no
+  `rootDeviceHints` and the installer (assisted-service, in the ISO) picks the disk and installs
+  with no pause. Do not put a default of ours there: `/dev/sdX` can name another disk on another
+  boot or vendor, and choosing the disk from server-scan's storage data was judged too complicated.
+  The installer takes the first eligible disk (100 GB or more): non-NVMe before NVMe, then FC, HDD,
+  SSD, then the smallest; from 4.22 disks with a boot sector come first (its `ListEligibleDisks`).
+  So a server with an NVMe boot disk and SAS/SATA data disks, or one that sees a SAN LUN, needs
+  `root_device`. Sent, it is only `/dev/<name>` or `/dev/disk/by-path/<ID_PATH>`: the installer
+  refuses by-id, and up to 4.22 matches a by-path only as udev's ID_PATH (not a SATA disk's second,
+  `ata-1` link). When no disk matches it, the installer takes no other: the install does not start
+  (`NodeJoinTimeoutError`).
+  On 2026-12-27 its route took QUERY parameters like provision-cluster's (Swagger: one input
   each) and dropped `node_labels` (a query string has no map; the operator sets none).
   And the same day the server may be PICKED, add-server-to-mce's way: `flavor` (and `zone`,
   `count`) instead of names, one run per server on slot ids
   (`add-server-to-upi-<cluster>_<flavor>-mtl[-<zone>]_<slot>`). `server_names` takes 1-20 names, one
   run each, as add-server-to-mce's does; a list in a query string is the parameter repeated, so it is
-  the one name `_each_parameter_once` lets through. One `root_device` serves the whole request. There is no InfraEnv to carry the
+  the one name `_each_parameter_once` lets through. A `root_device` serves the whole request. There is no InfraEnv to carry the
   labels, so the caller gives the flavor and zone, the SITE is the cluster's segment's, and the
   size is not asked: `mtl` for all bare metal in the naming convention. The worker builds at most
   NODE_IMAGE_MAX_PARALLEL_BUILDS ISOs at once (every `oc` shares its memory).

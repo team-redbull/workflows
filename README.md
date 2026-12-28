@@ -1109,8 +1109,13 @@ refused until a person destroys it. See the
 POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&server_names=ocp-r760-tlv-abc1234&root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
 ```
 
-Query parameters, no body (optional: `bond_mode`, `join_timeout_minutes`, `requested_by`);
-`root_device` is required, with no default. The Node is named after the server. A failed run
+Query parameters, no body (optional: `root_device`, `bond_mode`, `join_timeout_minutes`,
+`requested_by`). Without `root_device` the OpenShift installer picks the install disk and installs at
+once, with no pause to check. It takes the first disk of at least 100 GB: non-NVMe before NVMe, then
+FC, HDD, SSD, then the smallest (from 4.22, disks with a boot sector first). Send it when that can be
+the wrong disk: an NVMe boot disk beside SAS or SATA data disks, or a server that sees a SAN LUN.
+Best is a `/dev/disk/by-path/...` path, since `/dev/sdX` can change between boots. When no disk
+matches it, the install does not start: no other disk is taken. The Node is named after the server. A failed run
 can be sent again: it takes over the lock the first one left. Up to 20 servers go in one request
 (`server_names=a&server_names=b`), one run each. Instead of `server_names`, `flavor=c203` (and `zone=az1`, `count=3`) lets the pool pick free servers named
 `ocp-<flavor>-mtl-<site>-…`, one run each, the site being the cluster's segment's.

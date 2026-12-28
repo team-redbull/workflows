@@ -10,19 +10,16 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from temporalio.testing import ActivityEnvironment
 
 from activities.upi_provisioning import cluster_ready, installer_job
-from activities.upi_server import activities as upi_server_activities
 from activities.upi_server import node_api, nodes_config
-from shared.exceptions import InstallerConfigRejectedError, NodeImageBuildError
+from shared.exceptions import InstallerConfigRejectedError
 from shared.models.segment_lifecycle import SegmentEntry
 from shared.models.server_lifecycle import BondMember
 from shared.models.upi_lifecycle import (
     INSTALL_CONFIG_KEYS,
     InstallerStep,
     InstallerStepRequest,
-    NodeIsoRequest,
     UpiNode,
 )
 from workflow_domains.upi_lifecycle.router import AddServerToUpiRequest, CreateUpiClusterRequest
@@ -122,6 +119,20 @@ def test_the_bond_config_binds_macs_to_logical_names_with_dhcp_on_the_vlan():
     assert ifaces["bond0.105"]["ipv4"] == {"enabled": True, "dhcp": True}
 
 
+def test_only_a_disk_the_request_names_becomes_a_hint():
+    members = [BondMember(logical_name="nic1", mac="aa:00:00:00:00:01", port_key="a"),
+               BondMember(logical_name="nic2", mac="aa:00:00:00:00:02", port_key="b")]
+
+    def host(root_device: str | None) -> dict:
+        config = nodes_config.nodes_config(hostname="w1", root_device=root_device, members=members,
+                                           bond_mode="802.3ad", vlan_id=105)
+        return yaml.safe_load(nodes_config.render(config))["hosts"][0]
+
+    named = host("/dev/nvme0n1")
+    assert named.pop("rootDeviceHints") == {"deviceName": "/dev/nvme0n1"}
+    assert host(None) == host("") == named, "nothing else changes, and an empty name is no hint"
+
+
 def test_only_this_hosts_csrs_are_approved():
     assert node_api.csr_is_for_host(_csr("system:node:w1", node_api.NODE_BOOTSTRAPPER), "w1")
     assert node_api.csr_is_for_host(_csr("system:node:w1", "system:node:w1"), "w1")
@@ -154,9 +165,8 @@ def test_the_edge_refuses_what_the_run_would():
     assert (run.server_name, run.root_device) == ("OCP-R760-1", disk)
     with pytest.raises(ValueError):
         AddServerToUpiRequest(cluster="ocp4-x", server_names=["s1"], root_device=disk, bond_mode="balance-rr")
-    # root_device is required, with no default (2026-12-27), and must be a /dev/ path.
-    with pytest.raises(ValueError):
-        AddServerToUpiRequest(cluster="ocp4-x", server_names=["s1"])
+    # root_device is optional (2026-12-28); one that is sent must be a /dev/ path.
+    assert AddServerToUpiRequest(cluster="ocp4-x", server_names=["s1"]).run_input("s1").root_device is None
     with pytest.raises(ValueError):
         AddServerToUpiRequest(cluster="ocp4-x", server_names=["s1"], root_device="sda")
 
@@ -179,12 +189,3 @@ def test_mce_values_that_are_not_one_mapping_are_refused_at_the_edge(values):
 def test_mce_values_travel_verbatim():
     for values in ("imagePath: registry/ocp  # ours\n", "# nothing yet\n", "", None):
         assert CreateUpiClusterRequest(cluster=REQ.cluster, site="tlv", mce_values=values).run_input().mce_values == values
-
-
-async def test_the_worker_refuses_a_run_without_an_install_disk():
-    """A run started before root_device was required (2026-12-27) carries None: refused, no /dev/sda fallback."""
-    members = [BondMember(logical_name="nic1", mac="aa:00:00:00:00:01", port_key="a"),
-               BondMember(logical_name="nic2", mac="aa:00:00:00:00:02", port_key="b")]
-    request = NodeIsoRequest(hostname="w1", root_device=None, members=members, bond_mode="802.3ad", vlan_id=105)
-    with pytest.raises(NodeImageBuildError, match="root_device"):
-        await ActivityEnvironment().run(upi_server_activities.build_node_iso, request)

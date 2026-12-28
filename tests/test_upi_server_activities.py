@@ -133,6 +133,27 @@ async def test_builds_over_the_cap_wait_their_turn(tmp_path: Path, monkeypatch):
         f"http://isos/w{i}.iso" for i in range(1, 6)]
 
 
+async def test_an_iso_is_reused_only_for_the_same_install_disk(tmp_path: Path, monkeypatch, caplog):
+    """Else a retry that adds `root_device`, or drops it, would boot the ISO of the other choice."""
+    oc = tmp_path / "oc"   # its "ISO" is the nodes-config.yaml it was given: `oc adm node-image create --dir=<dir>`
+    oc.write_text('#!/bin/sh\ndir="${4#--dir=}"\ncp "$dir/nodes-config.yaml" "$dir/node.iso"\n')
+    oc.chmod(0o755)
+    monkeypatch.setattr(activities, "OC_BIN", str(oc))
+    monkeypatch.setattr(activities, "_BUILD_SLOTS", None)
+    monkeypatch.setattr(activities._settings, "iso_dir", str(tmp_path / "isos"))
+    caplog.set_level("INFO")
+
+    async def build(root_device: str | None) -> tuple[bool, bool]:
+        iso = await ActivityEnvironment().run(activities.build_node_iso, NodeIsoRequest(
+            hostname="w1", root_device=root_device, members=MEMBERS, bond_mode="802.3ad", vlan_id=105))
+        return iso.built, "rootDeviceHints" in (tmp_path / "isos" / "w1.iso").read_text()
+
+    assert [await build(disk) for disk in (None, None, "/dev/sda", "/dev/sda", None)] == [
+        (True, False), (False, False), (True, True), (False, True), (True, False)]
+    logged = [m.split("install disk: ")[1].split(")")[0] for m in caplog.messages if "install disk: " in m]
+    assert logged == ["the installer's choice", "/dev/sda", "the installer's choice"]
+
+
 def test_the_image_holds_what_oc_copies_the_iso_with():
     """Without rsync, oc falls back to tar, which never finds the ISO (its Dockerfile says why)."""
     dockerfile = Path(node_image.__file__).with_name("Dockerfile").read_text(encoding="utf-8")

@@ -136,10 +136,11 @@ class AddServerToUpiRequest(BaseModel):
       server named `ocp-<flavor>-mtl-<site>-…`, the site the cluster's segment's
       (`mtl` is every bare-metal server's size) — `count` of them, one run each.
 
-    `root_device` is required with no default: `/dev/sdX` can name another disk
-    on another boot or vendor, so the caller names the disk (a pool is one
-    configuration, so one path serves it; servers named together must share it too). Node labels are not taken (a query string has no map, and the operator
-    does not set them), nor a hostname: the Node is named after its server, so
+    `root_device` is optional (the operator, 2026-12-28): without it the
+    installer picks the disk. Sent, it holds for every server of the request (a
+    pool is one configuration, so one path serves it; servers named together must
+    share it too). Node labels are not taken (a query string has no map, and the
+    operator does not set them), nor a hostname: the Node is named after its server, so
     two servers can never be asked in under one name and a Ready Node of that
     name IS the server. The history-decoded input keeps both for runs started
     before.
@@ -152,8 +153,8 @@ class AddServerToUpiRequest(BaseModel):
     server_names: list[str] = Field(default=[], description="Exactly these machines, by their server-scan "
                                            f"names (`ocp-r760-tlv-abc1234`): one, or up to {_MAX_JOINS_PER_REQUEST} "
                                            "(`server_names=a&server_names=b`), joined IN PARALLEL, one run each. "
-                                           "Lowercased, a name is also the Node's. All of them are installed on the "
-                                           "one `root_device`. Or leave it empty and send `flavor`.")
+                                           "Lowercased, a name is also the Node's. A `root_device` holds for all "
+                                           "of them. Or leave it empty and send `flavor`.")
     flavor: str | None = Field(default=None, max_length=32, description="Let the pool pick a free server of this "
                                "configuration, e.g. `c203`: one named `ocp-<flavor>-mtl-<site>-…` in server-scan, "
                                "the site being the cluster's segment's. Not with `server_names`.")
@@ -162,12 +163,17 @@ class AddServerToUpiRequest(BaseModel):
     count: int | None = Field(default=None, ge=1, le=_MAX_JOINS_PER_REQUEST, description="With `flavor`: how many "
                               "servers to pick and join IN PARALLEL, one run each, answered with a per-run "
                               "report. Empty = one.")
-    root_device: str = Field(min_length=1, description="The install disk, a `/dev/` path (nodes-config "
-                             "`rootDeviceHints.deviceName`). Required, no default: `/dev/sdX` names can change "
-                             "between boots. Best `/dev/disk/by-path/<ID_PATH>`, with the ID_PATH that `udevadm info "
-                             "-q property -n /dev/sda` prints on the server: the installer matches exactly that link. "
-                             "`/dev/disk/by-id/...` is refused, the installer does not take it.",
-                             examples=["/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0"])
+    root_device: str | None = Field(default=None, description="Optional: the install disk, a `/dev/` path "
+                                    "(nodes-config `rootDeviceHints.deviceName`). Empty = the OpenShift installer "
+                                    "picks it and installs at once, with no pause to check. It takes the first disk of "
+                                    "at least 100 GB: non-NVMe before NVMe, then FC, HDD, SSD, then the smallest (from "
+                                    "4.22, disks with a boot sector first). Send it when that can be the wrong disk: "
+                                    "an NVMe boot disk beside SAS or SATA data disks, or a server that sees a SAN LUN. "
+                                    "Best `/dev/disk/by-path/<ID_PATH>` (`/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0`), "
+                                    "with the ID_PATH that `udevadm info -q property -n /dev/sda` prints on the "
+                                    "server: the installer matches exactly that link, and `/dev/sdX` names can change "
+                                    "between boots. When no disk matches it, the install does not start: no other "
+                                    "disk is taken. `/dev/disk/by-id/...` is refused, the installer does not take it.")
     bond_mode: Literal["802.3ad", "active-backup"] = Field(default="802.3ad", description="bond0's mode; the "
                                                            "switch ports are configured for 802.3ad.")
     join_timeout_minutes: int = Field(default=90, ge=10, le=480, description="How long a run waits for its "
@@ -175,7 +181,7 @@ class AddServerToUpiRequest(BaseModel):
     requested_by: str | None = Field(default=None, max_length=128, description="Optional: who asked, shown in "
                                      "each run's progress and result.")
 
-    @field_validator("server_names", "flavor", "zone", "requested_by", mode="before")
+    @field_validator("server_names", "flavor", "zone", "root_device", "requested_by", mode="before")
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
         """`?requested_by=` (an empty query value) means not given; an empty name in the list, neither."""
@@ -220,8 +226,8 @@ class AddServerToUpiRequest(BaseModel):
 
     @field_validator("root_device")
     @classmethod
-    def _root_device(cls, value: str) -> str:
-        if not _ROOT_DEVICE.fullmatch(value):
+    def _root_device(cls, value: str | None) -> str | None:
+        if value is not None and not _ROOT_DEVICE.fullmatch(value):
             raise ValueError(f"root_device {value!r} must be /dev/<name> or /dev/disk/by-path/<ID_PATH>: the "
                              "installer takes no other form")
         return value

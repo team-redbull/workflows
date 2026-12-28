@@ -68,8 +68,8 @@ derivation in stack-export:
     so it outranks every layer). The prefix is argocd-platform's
     `hostedClusters/values.yaml` (`ocp4-`), which configValues.yaml may
     override because the `<site>-mces` ApplicationSet passes it as a value file.
-  * the HostedCluster is `openshift-<clusterName>` in `hcp-<clusterName>`
-    (`templates/hc.yaml:34-35`).
+  * the HostedCluster is `ocp4-<clusterName>` in `hcp-<clusterName>`; the values'
+    `hostedCluster.namePrefix` replaces `ocp4-` (the chart's `hc.name`).
   Whatever the chart would refuse to render, and every duplicate key, is a
   line in `problems`, never an exception.
 """
@@ -106,6 +106,8 @@ MCE_VERSION_FILE = "version.yaml"
 CONFIG_VALUES = f"{SITES}/configValues.yaml"
 # argocd-platform hostedClusters/values.yaml `clusterFilePrefix` (stack-export).
 DEFAULT_CLUSTER_FILE_PREFIX = "ocp4-"
+# The chart's own default for hostedCluster.namePrefix: no value layer has to say it.
+HOSTED_CLUSTER_PREFIX = "ocp4-"
 
 KIND_ALL = "all"
 KIND_HC = "hc"
@@ -251,8 +253,11 @@ class ClusterValues:
 
     @property
     def hosted_cluster(self) -> str:
-        """The HostedCluster the chart renders (`templates/hc.yaml:34`)."""
-        return f"openshift-{self.cluster_name}"
+        """The HostedCluster the chart renders (its `hc.name`): the prefix is never doubled."""
+        settings = self.merged.get("hostedCluster")
+        prefix = settings.get("namePrefix", HOSTED_CLUSTER_PREFIX) if isinstance(settings, dict) else HOSTED_CLUSTER_PREFIX
+        prefix = "" if prefix is None else str(prefix)
+        return self.cluster_name if self.cluster_name.startswith(prefix) else f"{prefix}{self.cluster_name}"
 
     @property
     def hosted_cluster_namespace(self) -> str:

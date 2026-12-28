@@ -64,7 +64,7 @@ def test_layers_merge_as_helm_does_and_the_file_name_gives_the_cluster_name(tmp_
     })
     values = day1_repo.load_cluster_values(tmp_path, CLUSTER)
     assert values.cluster_name == "kubevirt-s-a-1"
-    assert values.hosted_cluster == "openshift-kubevirt-s-a-1"
+    assert values.hosted_cluster == "ocp4-kubevirt-s-a-1"
     assert values.hosted_cluster_namespace == "hcp-kubevirt-s-a-1"
     assert values.own == {"platform": "agent", "extra": None}
     # Maps merge deep, a scalar is replaced by the later layer, a list is replaced whole, a null deletes.
@@ -435,11 +435,23 @@ class TestTheRecord:
         record = day1.cluster("ocp4-prod-kv-five-az1-a")
         assert record == day1_repo.ClusterRecord(
             name="ocp4-prod-kv-five-az1-a", site="five", folder=SEED_FIVE_1, kind="kv", env="prod",
-            zone="az1", id="a", cluster_name="prod-kv-five-az1-a", hosted_cluster="openshift-prod-kv-five-az1-a",
+            zone="az1", id="a", cluster_name="prod-kv-five-az1-a", hosted_cluster="ocp4-prod-kv-five-az1-a",
             hosted_cluster_namespace="hcp-prod-kv-five-az1-a",
             path=f"sites/five/mces/{SEED_FIVE_1}/hostedClusters/ocp4-prod-kv-five-az1-a.yaml",
             problems=[], revision=REVISION,
         )
+
+    @pytest.mark.parametrize("cluster, values, name", [
+        ("prod-alpha", {}, "ocp4-prod-alpha"),
+        ("ocp4-prod-alpha", {}, "ocp4-prod-alpha"),  # never doubled
+        ("prod-alpha", {"hostedCluster": {"enabled": True}}, "ocp4-prod-alpha"),
+        ("prod-alpha", {"hostedCluster": {"namePrefix": "openshift-"}}, "openshift-prod-alpha"),
+        ("prod-alpha", {"hostedCluster": {"namePrefix": ""}}, "prod-alpha"),
+        ("prod-alpha", {"hostedCluster": None}, "ocp4-prod-alpha"),
+    ])
+    def test_the_hosted_cluster_is_named_as_the_chart_names_it(self, cluster, values, name):
+        read = day1_repo.ClusterValues(path="x", own={}, merged=values, cluster_name=cluster)
+        assert (read.hosted_cluster, read.hosted_cluster_namespace) == (name, f"hcp-{cluster}")
 
     def test_every_record_carries_the_commit_it_was_read_at(self, day1):
         assert {record.revision for record in day1.clusters()} == {REVISION}
@@ -459,7 +471,7 @@ class TestTheRecord:
     def test_the_files_own_cluster_name_and_its_yaml_problems_are_carried(self, day1, tmp_path):
         legacy = day1.cluster("ocp4-legacy")
         assert (legacy.cluster_name, legacy.hosted_cluster, legacy.hosted_cluster_namespace) == (
-            "legacy-named", "openshift-legacy-named", "hcp-legacy-named")
+            "legacy-named", "ocp4-legacy-named", "hcp-legacy-named")
         _write(tmp_path, {_hc("five", "ocp4-prod-mce-five-a", "ocp4-prod-iac-five-a"): "mastertag: 1\nmastertag: 2\n"})
         assert "written twice" in day1.cluster("ocp4-prod-iac-five-a").problems[0]
 

@@ -2041,7 +2041,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
 - **The cluster-upgrade hub limb (`upgrade-gitops-worker`) works on `main` only**: Argo CD
   renders nothing else. It reads the rules after day1's own `scripts/validate_upgrade_rules.py`
   passed them, and a cluster file the way the hostedclusters-setup chart renders it — the value
-  layers merged as Helm does, the HostedCluster `openshift-<clusterName>` in `hcp-<clusterName>`
+  layers merged as Helm does, the HostedCluster `ocp4-<clusterName>` in `hcp-<clusterName>`
   (`clusterName` the file's own, else its name minus `ocp4-`), NodePools `.name` else
   `<clusterName>-<infraEnv>` — every duplicate a `problems` line, never an exception. A commit edits
   ONLY its key lines as text, re-parses, and refuses (`Day1ChangeRejectedError`) unless only those
@@ -2653,8 +2653,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   test-only mock service. A segment is born Available. If firewalls ever return, the shape above is
   the precedent — but it is history, not current design.
 - **cluster-upgrade's MCE limb names the HostedCluster by ITS name, not the day1 file's.** The
-  hostedclusters-setup chart renders `<cluster>.yaml` as `openshift-<clusterName>` in
-  `hcp-<clusterName>`; the file's name names only the Argo CD Application. Planning takes the real
+  hostedclusters-setup chart renders `<cluster>.yaml` as `ocp4-<clusterName>` in
+  `hcp-<clusterName>` (`hostedCluster.namePrefix` in the values replaces `ocp4-`; until 2026-12-28
+  this repo said `openshift-`, which only the chart's sanitized export did); the file's name names only the Argo CD Application. Planning takes the real
   name from `Day1Cluster.hosted_cluster(_namespace)` into `UpgradeContext`, and every MCE request
   carries it as optional `hosted_cluster` / `hosted_cluster_namespace` (`cluster` keeps meaning the
   file): the limb GETs the HostedCluster there, the evidence takes NodePools by that

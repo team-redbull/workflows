@@ -343,7 +343,7 @@ class TestReadingAClusterFile:
         assert cluster.path == PROD_PATH and cluster.blob == _blob(origin, PROD_PATH)
         assert cluster.revision == _git("rev-parse", "main", cwd=origin).strip()
         # Its own clusterName names the HostedCluster, not the file name (hc.yaml:34-35).
-        assert (cluster.hosted_cluster, cluster.hosted_cluster_namespace) == ("openshift-prod-alpha", "hcp-prod-alpha")
+        assert (cluster.hosted_cluster, cluster.hosted_cluster_namespace) == ("ocp4-prod-alpha", "hcp-prod-alpha")
         assert cluster.mastertag == "4.18.56" and cluster.top_level_workertag is None
         # imagePath from the MCE layer, which outranks the site's.
         assert cluster.image_path == "quay.io/openshift-release-dev" and cluster.image_hc is None
@@ -358,7 +358,7 @@ class TestReadingAClusterFile:
         cluster = await day1_repo.read_cluster(repo_url=str(origin), token="", cluster=SLIM)
         # File name minus .yaml and clusterFilePrefix (hcAppset.yaml:35).
         assert (cluster.hosted_cluster, cluster.hosted_cluster_namespace) == (
-            "openshift-lab-beta-site1", "hcp-lab-beta-site1",
+            "ocp4-lab-beta-site1", "hcp-lab-beta-site1",
         )
         # <clusterName>-<infraEnvName> (nodepool.yaml:22); the chart's default of one replica.
         assert [(np.name, np.workertag, np.replicas) for np in cluster.nodepools] == [
@@ -374,7 +374,7 @@ class TestReadingAClusterFile:
         (tmp_path / "sites/site1/mces/ocp4-mce-workflow-test/values.yaml").write_text("hostedCluster:\n  enabled: true\n")
         (tmp_path / path).write_text(DEMO_FILE)
         cluster = day1_values.read_cluster(tmp_path, path, revision="r", blob="b")
-        assert (cluster.hosted_cluster, cluster.hosted_cluster_namespace) == ("openshift-upgrade-demo", "hcp-upgrade-demo")
+        assert (cluster.hosted_cluster, cluster.hosted_cluster_namespace) == ("ocp4-upgrade-demo", "hcp-upgrade-demo")
         assert (cluster.image_path, cluster.release_repo, cluster.cpo_repo) == (
             "quay.io/openshift-release-dev", "ocp-release", "",
         )
@@ -394,7 +394,7 @@ class TestReadingAClusterFile:
         (tmp_path / "sites/configValues.yaml").write_text("clusterFilePrefix: ocp4-lab-\n")
         (tmp_path / SLIM_PATH).write_text(SLIM_FILE)
         cluster = day1_values.read_cluster(tmp_path, SLIM_PATH, revision="r", blob="b")
-        assert cluster.hosted_cluster == "openshift-beta-site1"
+        assert cluster.hosted_cluster == "ocp4-beta-site1"
 
     def test_duplicates_and_what_the_chart_refuses_are_problems_with_their_lines(self, tmp_path):
         (tmp_path / "sites" / SITE / "mces" / MCE / "hostedClusters").mkdir(parents=True)

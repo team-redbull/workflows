@@ -686,7 +686,7 @@ class KvFleet:
         lifecycle = lifecycle or "prod"
         folder = f"sites/{site}/mces/ocp4-{lifecycle}-seed-{site}-{zone}-a/hostedClusters"
         entry = KvClusterEntry(
-            name=name, cluster_name=name.removeprefix("ocp4-"), hosted_cluster=f"openshift-{name.removeprefix('ocp4-')}",
+            name=name, cluster_name=name.removeprefix("ocp4-"), hosted_cluster=f"ocp4-{name.removeprefix('ocp4-')}",
             path=f"{folder}/{name}.yaml", zone=zone if confirmed_zone == "same" else confirmed_zone,
             id=parsed_id if identifier == "from-name" else identifier, problems=list(problems or []),
         )

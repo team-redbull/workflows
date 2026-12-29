@@ -8,16 +8,18 @@ THE INSTALLER IS team-redbull/bootstrap-installer (`main`: disconnected vSphere,
 operator 2026-11-27: the workflow drives it, it stays the ONE place the install
 logic lives. Two invocations, one Job each (shared/models/upi_lifecycle.InstallerStep):
 
-  prepare  `bootstrap.py --skip-terraform --skip-argocd`: IPs from the segment,
-           install-config / tfvars / v4InternalSubnet, ignition, the *.apps DNS
-           record. Then the script stores the admin kubeconfig and the node IP
-           lists (of cluster-context.yaml, which also holds the vCenter password,
-           so never the file itself) in the Secret `upi-<cluster>-kubeconfig`.
-           bootstrap-installer only LOGS a DNS record it could not make and exits 0,
-           so the script fails on that line of its log.
+  prepare  `bootstrap.py --skip-dns --skip-terraform --skip-argocd`: IPs from the
+           segment, install-config / tfvars / v4InternalSubnet, ignition. Then the
+           script stores the admin kubeconfig and the cluster's addresses
+           (RECORDED_KEYS of cluster-context.yaml, which also holds the vCenter
+           password, so never the file itself) in the Secret
+           `upi-<cluster>-kubeconfig`. The ingress DNS records and the DHCP scope
+           are the worker's (cluster_network.py): bootstrap-installer runs without
+           the hub's services.
   install  `bootstrap.py --skip-ignition --skip-dns --skip-argocd`: terraform
-           apply (it asks "yes" on stdin, so the script answers it) and its CSR
-           loop. A loop that times out exits 0 — the workflow's own readiness
+           apply (it asks "yes" on stdin, so the script answers it), its CSR
+           loop, and the bootstrap's address out of api and api-int. A loop that
+           times out exits 0 — the workflow's own readiness
            check (await_upi_cluster_ready) is what decides. Then the script marks the
            Secret INSTALLED_LABEL=true: a later run of the cluster finds it installed
            (find_installed_upi_cluster) and runs neither Job.
@@ -86,6 +88,8 @@ _CONFIG_FILES = {
 
 KUBECONFIG_KEY = "kubeconfig"
 NODES_KEY = "nodes.yaml"
+# What of cluster-context.yaml is kept there. No other key: the file has the vCenter password.
+RECORDED_KEYS = ("control_plane_ips", "infra_ips", "compute_ips", "bootstrap_ip", "gateway", "base_domain", "dns_servers")
 
 APP_LABEL = "app.kubernetes.io/managed-by"
 APP_VALUE = "upi-cluster-worker"
@@ -199,34 +203,25 @@ def job_script(cluster: str, step: InstallerStep, *, csr_timeout_minutes: int) -
             ' then run it again. If not: destroy it (bootstrap.py --destroy) before preparing it again" >&2',
             "  exit 3",
             "fi",
-            # A fresh openshift-install directory (its bootstrap certificates live 24 h),
-            # and a log that holds this attempt only: it is searched below.
+            # A fresh openshift-install directory (its bootstrap certificates live 24 h).
             'rm -rf "$W/install" "$W/ignition" "$W/auth"',
-            f'LOG="$W"/{q(cluster + "-bootstrap.log")}',
-            'rm -f "$LOG"',
         ]
     # A writable copy of the terraform code (and its provider mirror), fresh each step.
     lines.append('rm -rf "$W/vsphere" && cp -r /app/vsphere "$W/vsphere"')
     args = f"--config {q(CLUSTER_MOUNT + '/' + CLUSTER_FILE)} --work-dir {q(WORK_MOUNT)}"
     if step == InstallerStep.PREPARE:
         lines += [
-            f"python3 bootstrap.py {args} --skip-terraform --skip-argocd",
-            # Without *.apps the cluster installs and never becomes Available.
-            'if grep -q "Failed to create wildcard DNS record" "$LOG"; then',
-            '  echo "the *.apps DNS record was not created (the DNS API error above): fix it, then run again" >&2',
-            "  exit 5",
-            "fi",
-            # The admin kubeconfig and the IPs the cluster must have, for the limb.
+            # --skip-dns: an image of before 2026-12-29 would ask the old *.apps service.
+            f"python3 bootstrap.py {args} --skip-dns --skip-terraform --skip-argocd",
+            # The admin kubeconfig and the cluster's addresses, for the limb.
             'KC=""',
             'for f in "$W/auth/kubeconfig" "$W/install/auth/kubeconfig" "$W/ignition/auth/kubeconfig"; do',
             '  if [ -s "$f" ]; then KC="$f"; break; fi',
             "done",
             '[ -n "$KC" ] || { echo "no auth/kubeconfig under $W after prepare" >&2; exit 4; }',
-            # ONLY the node IP lists of cluster-context.yaml: the file also holds the
-            # vCenter password (bootstrap-installer dumps its whole template context).
             "python3 -c 'import sys, yaml; c = yaml.safe_load(open(sys.argv[1])) or {}; "
-            'yaml.safe_dump({k: c.get(k) or [] for k in ("control_plane_ips", "infra_ips", "compute_ips")}, '
-            "sys.stdout)' \"$W/cluster-context.yaml\" > /tmp/nodes.yaml",
+            f"yaml.safe_dump({{k: c[k] for k in sys.argv[2:] if c.get(k)}}, sys.stdout)' "
+            f'"$W/cluster-context.yaml" {" ".join(RECORDED_KEYS)} > /tmp/nodes.yaml',
             f"oc create secret generic {q(secret)}"
             f' --from-file={KUBECONFIG_KEY}="$KC"'
             f" --from-file={NODES_KEY}=/tmp/nodes.yaml"

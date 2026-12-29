@@ -1,4 +1,5 @@
-# bootstrap-installer's site profiles, mounted by every Job over config/sites/.
+# bootstrap-installer's site profiles, mounted by every Job over config/sites/: each site's
+# own keys over installer.defaults.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,7 +7,11 @@ metadata:
   labels:
     {{- include "upw.labels" . | nindent 4 }}
 data:
-  {{- range $site, $profile := .Values.installer.sites }}
+  {{- range $site, $own := .Values.installer.sites }}
+  {{- $profile := deepCopy ($own | default dict) }}
+  {{- range $key, $value := $.Values.installer.defaults }}
+  {{- if not (hasKey $profile $key) }}{{ $_ := set $profile $key $value }}{{ end }}
+  {{- end }}
   {{ $site }}.yaml: |
     {{- toYaml $profile | nindent 4 }}
   {{- end }}

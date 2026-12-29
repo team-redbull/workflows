@@ -15,8 +15,9 @@ segment's CIDR with the mask dropped, e.g. 10.20.90.0):
   * DELETE /api/v1/scopes/{network} — Bearer DHCP_API_TOKEN. 204 whether or not
     the scope existed, so a retry is always safe.
 
-This is the ONLY write the orchestrator makes to the DHCP API, and it is only
-ever a delete: Crossplane remains the one creator and updater of scopes.
+This is the ONLY write made to the DHCP API for a hosted cluster, and it is only
+ever a delete: Crossplane remains the one creator and updater of their scopes
+(a UPI cluster's is create-upi-cluster's, activities/upi_provisioning/network_services.py).
 """
 
 from __future__ import annotations

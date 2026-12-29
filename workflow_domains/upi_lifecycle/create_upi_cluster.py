@@ -21,10 +21,17 @@ Shape of the run:
                            Then steps 2 and 3 are skipped.
   2. preparing           — Job `prepare`: IPs from the segment (infra .1-.3,
                            masters .4-.6, bootstrap .7, gateway .254 by default),
-                           install-config, ignition, the *.apps DNS record; the
-                           admin kubeconfig into a hub Secret.
+                           install-config, ignition; the admin kubeconfig and
+                           the addresses into a hub Secret.
+     creating-dns-records — avi (an A record per infra node), ingress and *.apps
+                           (CNAMEs), through the DNS API: without *.apps the
+                           cluster never becomes Available.
+     creating-dhcp-scope — the node network's scope, through the DHCP API, the
+                           nodes' static addresses excluded. Both before the VMs,
+                           so a refused token costs nothing.
   3. installing          — Job `install`: terraform apply (the VMs, their DNS
-                           records) and bootstrap-installer's CSR loop.
+                           records, api and api-int) and bootstrap-installer's
+                           CSR loop.
   4. verifying-cluster   — every expected IP a Ready Node, ClusterVersion
                            Available, this host's nodes' CSRs approved meanwhile.
   5. registering-argocd  — the hub Argo CD cluster Secret `cluster-<cluster>`,
@@ -77,6 +84,10 @@ with workflow.unsafe.imports_passed_through():
         AllocateSegmentFailedError,
         ArgoClusterSecretConflictError,
         Day1SiteNotFoundError,
+        DhcpApiAuthError,
+        DhcpScopeInvalidError,
+        DnsApiAuthError,
+        DnsRecordRejectedError,
         GitProviderAuthError,
         GitProviderRequestRejectedError,
         HubAccessError,
@@ -96,6 +107,8 @@ with workflow.unsafe.imports_passed_through():
     )
     from shared.interfaces.upi_provisioning import (
         await_upi_cluster_ready,
+        ensure_upi_dhcp_scope,
+        ensure_upi_ingress_dns,
         find_installed_upi_cluster,
         register_upi_cluster_in_argocd,
         run_installer_step,
@@ -124,6 +137,7 @@ with workflow.unsafe.imports_passed_through():
         MceFolderPublishRequest,
         SegmentAllocations,
         UpiClusterKind,
+        UpiNetworkRequest,
         node_segment_type,
     )
     from shared.workflow_ids import allocate_segment_workflow_id
@@ -139,6 +153,8 @@ _READY_ACTIVITY_TIMEOUT = timedelta(seconds=_READY_TIMEOUT_SECONDS + 600)
 _SHORT_TIMEOUT = timedelta(minutes=3)
 # A few hub reads, then three tries of an installed cluster's API.
 _INSTALLED_CHECK_TIMEOUT = timedelta(minutes=5)
+# At most three calls of the DHCP API, 150 s each.
+_DHCP_TIMEOUT = timedelta(minutes=10)
 _GIT_ACTIVITY_TIMEOUT = timedelta(seconds=180)
 _ACTIVITY_TIMEOUT = timedelta(seconds=90)
 # The merge wait (provision-cluster's numbers — constants: changing one is a
@@ -153,6 +169,10 @@ _PERMANENT_ACTIVITY_ERRORS: tuple[type[Exception], ...] = (
     UpiClusterAccessError,
     UpiClusterNotReadyError,
     ArgoClusterSecretConflictError,
+    DnsApiAuthError,
+    DnsRecordRejectedError,
+    DhcpApiAuthError,
+    DhcpScopeInvalidError,
     Day1SiteNotFoundError,
     MceFolderConflictError,
     MceFolderNotFoundError,
@@ -264,13 +284,16 @@ class CreateUpiClusterWorkflow:
             )
             state.already_installed = found.installed
             workflow.logger.info("%s already installed: %s (%s)", cluster, found.installed, found.detail)
-        if not state.already_installed:
-            if state.prepared is None:
-                self._phase = "preparing"
-                state.prepared = await self._installer_step(request, InstallerStep.PREPARE, node_segment)
-            if state.installed is None:
-                self._phase = "installing"
-                state.installed = await self._installer_step(request, InstallerStep.INSTALL, node_segment)
+        if not state.already_installed and state.prepared is None:
+            self._phase = "preparing"
+            state.prepared = await self._installer_step(request, InstallerStep.PREPARE, node_segment)
+        # Also for a cluster an earlier run installed: it may be waiting for these.
+        if state.status is None and workflow.patched("create-upi-cluster-dns-dhcp"):
+            await self._network_services(UpiNetworkRequest(
+                cluster=cluster, site=request.site, segment=node_segment.segment))
+        if not state.already_installed and state.installed is None:
+            self._phase = "installing"
+            state.installed = await self._installer_step(request, InstallerStep.INSTALL, node_segment)
         self._job_name = None
 
         # Step 4 — the cluster serves.
@@ -324,6 +347,8 @@ class CreateUpiClusterWorkflow:
             merged_sha=state.merged_sha,
             already_installed=bool(state.already_installed),
             requested_by=request.requested_by,
+            ingress_dns=state.ingress_dns,
+            dhcp_scope=state.dhcp_scope,
         )
 
     async def _installer_step(
@@ -343,6 +368,27 @@ class CreateUpiClusterWorkflow:
             heartbeat_timeout=_HEARTBEAT,
             retry_policy=_RETRY_POLICY,
         )
+
+    async def _network_services(self, request: UpiNetworkRequest) -> None:
+        state = self._state
+        if state.ingress_dns is None:
+            self._phase = "creating-dns-records"
+            state.ingress_dns = await workflow.execute_activity(
+                ensure_upi_ingress_dns,
+                request,
+                task_queue=UPI_PROVISIONING_ACTIVITY_QUEUE,
+                start_to_close_timeout=_SHORT_TIMEOUT,
+                retry_policy=_RETRY_POLICY,
+            )
+        if state.dhcp_scope is None:
+            self._phase = "creating-dhcp-scope"
+            state.dhcp_scope = await workflow.execute_activity(
+                ensure_upi_dhcp_scope,
+                request,
+                task_queue=UPI_PROVISIONING_ACTIVITY_QUEUE,
+                start_to_close_timeout=_DHCP_TIMEOUT,
+                retry_policy=_RETRY_POLICY,
+            )
 
     async def _register_mce(self, request: CreateUpiClusterInput) -> None:
         state = self._state

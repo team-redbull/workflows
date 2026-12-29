@@ -50,12 +50,11 @@ _BOOTSTRAP = '''
 import os, pathlib, sys
 work = pathlib.Path(sys.argv[sys.argv.index("--work-dir") + 1]) / os.environ["CLUSTER"]
 (work / "seen").write_text(" ".join(sorted(p.name for p in work.iterdir())))
-dns_down = os.environ.get("DNS_DOWN")
-with open(work / f"{os.environ['CLUSTER']}-bootstrap.log", "a") as log:
-    log.write("[ERROR  ] Failed to create wildcard DNS record: 503\\n" if dns_down else "[INFO   ] DNS record created\\n")
+(work / "flags").write_text(" ".join(a for a in sys.argv if a.startswith("--skip")))
 (work / "auth").mkdir(exist_ok=True)
 (work / "auth" / "kubeconfig").write_text("new")
-(work / "cluster-context.yaml").write_text("control_plane_ips: [10.1.5.4]\\nvcenter_password: hunter2\\n")
+(work / "cluster-context.yaml").write_text(
+    "control_plane_ips: [10.1.5.4]\\ncompute_ips: []\\ngateway: 10.1.5.254\\nvcenter_password: hunter2\\n")
 '''
 _OC = '''#!/bin/sh
 echo "$*" >> "$OC_CALLS"
@@ -93,7 +92,6 @@ class _Pod:
             (self.work / folder).mkdir()
         (self.work / "install" / ".openshift_install_state.json").write_text("{}")
         (self.work / "auth" / "kubeconfig").write_text("old")
-        (self.work / f"{CLUSTER}-bootstrap.log").write_text("Failed to create wildcard DNS record: old\n")
 
 
 @pytest.fixture
@@ -112,7 +110,7 @@ def test_prepare_refuses_a_volume_that_may_hold_vms_and_leaves_it_as_it_is(pod, 
 
 
 def test_prepare_starts_openshift_install_from_a_fresh_directory(pod):
-    """The bootstrap certificates in the old state live 24 h; the old log's DNS error is not this attempt's."""
+    """The bootstrap certificates in the old state live 24 h."""
     pod.leave_an_earlier_attempt('{"resources": []}')
     result = pod.run(InstallerStep.PREPARE)
     assert result.returncode == 0, result.stderr
@@ -120,19 +118,19 @@ def test_prepare_starts_openshift_install_from_a_fresh_directory(pod):
     assert (pod.work / "auth" / "kubeconfig").read_text() == "new"
 
 
-def test_prepare_stores_the_node_ips_and_marks_the_cluster_not_installed(pod):
+def test_prepare_stores_the_addresses_and_marks_the_cluster_not_installed(pod):
     result = pod.run(InstallerStep.PREPARE)
     assert result.returncode == 0, result.stderr
     calls = pod.calls.read_text()
-    assert "control_plane_ips" in calls and "hunter2" not in calls
+    assert "control_plane_ips: - 10.1.5.4 gateway: 10.1.5.254 \n" in calls, "and nothing else: the file has the vCenter password"
     assert f"{installer_job.INSTALLED_LABEL}=false" in calls and "apply -f -" in calls
 
 
-def test_prepare_fails_when_the_apps_dns_record_was_not_created(pod):
-    """bootstrap-installer logs it and exits 0; the cluster would never become Available."""
-    result = pod.run(InstallerStep.PREPARE, DNS_DOWN="1")
-    assert result.returncode == 5 and "*.apps DNS record was not created" in result.stderr
-    assert pod.calls.read_text() == ""
+@pytest.mark.parametrize("step", list(InstallerStep))
+def test_neither_step_asks_bootstrap_installer_for_the_ingress_dns(pod, step):
+    """The worker makes it (ensure_upi_ingress_dns); an older image would call the service that is gone."""
+    assert pod.run(step).returncode == 0
+    assert "--skip-dns" in (pod.work / "flags").read_text().split()
 
 
 def test_a_finished_install_marks_the_cluster_installed(pod):
@@ -178,6 +176,10 @@ def test_an_absent_trust_bundle_is_not_mounted():
     """A subPath the Secret lacks is mounted as an empty directory, which would be read as the bundle."""
     assert "/app/config/additional-trust-bundle.pem" not in _mounts(trust_bundle=False)
     assert "/app/config/pull-secret.json" in _mounts(trust_bundle=False)
+
+
+SITE = "site_name: tlv\ndns_api_url: https://dns.test\ndhcp_api_url: https://dhcp.test\n"
+SECRET_KEYS = ("pull-secret.json", "ssh.pub", "vsphere-password", "dns-api-token", "dhcp-api-token")
 
 
 # --- the activities, on a fake hub ------------------------------------------------------------
@@ -240,8 +242,8 @@ def _handler(hub: _Hub) -> type[BaseHTTPRequestHandler]:
 @pytest.fixture
 def hub(monkeypatch):
     fake = _Hub()
-    fake.put("configmaps", "upi-cluster-sites", data={"tlv.yaml": "site_name: tlv"})
-    fake.install_secret("pull-secret.json", "ssh.pub", "vsphere-password")
+    fake.put("configmaps", "upi-cluster-sites", data={"tlv.yaml": SITE})
+    fake.install_secret(*SECRET_KEYS)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(fake))
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     configuration = k8s_client.Configuration()
@@ -286,6 +288,17 @@ async def test_a_step_makes_its_volume_config_and_job_and_waits_for_it(hub):
 async def test_an_install_secret_without_a_key_is_refused_before_anything_is_made(hub):
     hub.install_secret("ssh.pub", "vsphere-password")
     with pytest.raises(InstallerConfigRejectedError, match="pull-secret.json"):
+        await _step()
+    assert hub.writes == []
+
+
+@pytest.mark.parametrize(("keys", "site", "message"), [
+    (SECRET_KEYS[:-1], SITE, "has no dhcp-api-token"), (SECRET_KEYS, "site_name: tlv", "no dns_api_url")])
+async def test_prepare_is_refused_without_the_dns_or_the_dhcp_api(hub, keys, site, message):
+    """Before the Job, not after it: the steps that need them come next."""
+    hub.install_secret(*keys)
+    hub.put("configmaps", "upi-cluster-sites", data={"tlv.yaml": site})
+    with pytest.raises(InstallerConfigRejectedError, match=message):
         await _step()
     assert hub.writes == []
 

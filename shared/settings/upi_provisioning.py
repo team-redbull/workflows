@@ -15,8 +15,9 @@ class UpiProvisioningActivitySettings(BaseSettings):
     The worker talks to the hub's API as its own ServiceAccount (in-cluster
     config) and holds no credential of its own: the vCenter password, the pull
     secret, the trust bundle and the SSH key are in INSTALLER_SECRET_NAME, which
-    only the Jobs mount (the worker looks at which keys it has); each installed
-    cluster's admin kubeconfig is in a Secret the prepare Job writes.
+    the Jobs mount; the worker reads only the DNS and DHCP APIs' tokens there, for
+    each call. Each installed cluster's admin kubeconfig is in a Secret the prepare
+    Job writes.
 
     Keep aligned with deploy/charts/upi-cluster-worker (ConfigMap
     `upi-cluster-config`).
@@ -35,8 +36,9 @@ class UpiProvisioningActivitySettings(BaseSettings):
     # (the prepare Job stores the kubeconfig), nothing else.
     installer_service_account: str = "upi-cluster-installer"
     # Secret keys: pull-secret.json (with the registry nodes are added from — the
-    # runbook's Artifactory), ssh.pub, vsphere-password; additional-trust-bundle.pem
-    # is optional.
+    # runbook's Artifactory), ssh.pub, vsphere-password, and the tokens the site
+    # profiles name (dns-api-token, dhcp-api-token); additional-trust-bundle.pem is
+    # optional.
     installer_secret_name: str = "upi-cluster-install"
     # ConfigMap of bootstrap-installer site profiles, one key per site
     # (`<site>.yaml`), mounted over the image's config/sites/. The image's

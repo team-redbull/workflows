@@ -4,7 +4,8 @@ Implemented in activities/upi_provisioning/activities.py, registered on
 UPI_PROVISIONING_ACTIVITY_QUEUE by the `upi-cluster-worker` on the hub. The
 worker acts as its own ServiceAccount on the hub: it runs bootstrap-installer as
 Jobs in its namespace, reads the installed cluster's admin kubeconfig from the
-Secret the prepare Job stored, and writes Argo CD's cluster Secret.
+Secret the prepare Job stored, writes Argo CD's cluster Secret, and asks the DNS and
+DHCP APIs for what the cluster's network needs.
 """
 
 from __future__ import annotations
@@ -20,6 +21,9 @@ from shared.models.upi_lifecycle import (
     InstallerStepRequest,
     InstallerStepResult,
     UpiClusterStatus,
+    UpiDhcpScope,
+    UpiIngressDns,
+    UpiNetworkRequest,
 )
 
 
@@ -55,11 +59,46 @@ async def run_installer_step(request: InstallerStepRequest) -> InstallerStepResu
     seen is never made again.
 
     Raises InstallerConfigRejectedError (`install_config` sets something it may not,
-    a site without a profile, an install Secret without a key the Job needs),
+    a site without a profile, an install Secret without a key the Job needs, and at
+    `prepare` a site without the DNS or DHCP API or its token),
     InstallerJobFailedError (the Job Failed — its log tail in the message — was
     deleted, or its pod did not start), HubAccessError (403, or a 400/422 for a
     manifest) — all deterministic; HubApiError, retried, for a hub API outage or
     while a Job of ANOTHER run of this cluster is active on the same volume.
+    """
+    ...
+
+
+@activity.defn
+async def ensure_upi_ingress_dns(request: UpiNetworkRequest) -> UpiIngressDns:
+    """Put the cluster's ingress records through the DNS API, each name's whole set.
+
+    `avi.<cluster>.<domain>`: one A record per infra node the prepare Job recorded;
+    `ingress.<cluster>.<domain>`: a CNAME to it; `*.apps.<cluster>.<domain>`: a CNAME to
+    `ingress`. The API and its token are the site profile's `dns_api_url` and
+    `dns_api_token_env` (a key of the install Secret). Idempotent: whatever else is at
+    these three names is replaced.
+
+    Raises DnsApiAuthError, DnsRecordRejectedError, InstallerConfigRejectedError (no API,
+    no token, no recorded addresses) — deterministic; DnsApiError and HubApiError, retried.
+    """
+    ...
+
+
+@activity.defn
+async def ensure_upi_dhcp_scope(request: UpiNetworkRequest) -> UpiDhcpScope:
+    """The DHCP scope of the cluster's node network, read back: created, or the one there.
+
+    Created: every address of the segment but the gateway and the cluster's static ones
+    (masters, infra, bootstrap, compute: its exclusions), the cluster's DNS servers and
+    domain, the site's lease and failover. A scope that exists is kept as it is — a UPI
+    segment may be shared, or the scope made by hand — but for the exclusions it lacks.
+    `network` None, with a note, for a cluster prepared before 2026-12-29: its gateway was
+    not recorded, so nothing is made.
+
+    Raises DhcpApiAuthError, DhcpScopeInvalidError, InstallerConfigRejectedError —
+    deterministic; DhcpApiError (also a scope that does not read back with the
+    exclusions) and HubApiError, retried.
     """
     ...
 

@@ -12,8 +12,9 @@ file alone, so it must hold vCenter's CA too), and `installer.sites` filled with
 bootstrap-installer's site profiles. The Jobs mount the Secret's files one by one at
 the fixed paths bootstrap-installer reads (`/app/config/pull-secret.json`,
 `ssh-public-key.pub`, `additional-trust-bundle.pem`); a run is refused while a
-required key is missing. The site profile alone says which vCenter, which
-`openshift-install` and which APIs are used: a request cannot.
+required key is missing. The site profile alone says which vCenter, which OpenShift
+release and which APIs are used, and which mirror `openshift-install` is taken from: a
+request cannot, not even with its own `image_mirrors`.
 
 ## What it creates, per cluster (in its namespace)
 

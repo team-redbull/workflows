@@ -171,7 +171,7 @@ compute_num_cpus compute_memory compute_disk_size bootstrap_disk_size vm_templat
 control_plane_ip_offsets bootstrap_ip_offset compute_ip_offsets cluster_network_cidr cluster_network_host_prefix
 service_network_cidr dns_servers image_mirrors</code>, their values numbers and plain words, or a <code>vm_network</code>
 with a quote, a backslash or a line break. The vCenter and its
-credentials, <code>openshift_install_bin</code> (the OpenShift version), <code>base_domain</code>, the placement and the APIs
+credentials, <code>openshift_version</code>, the mirror <code>openshift-install</code> is taken from, <code>base_domain</code>, the placement and the APIs
 are the site profile's: a request that could set them could send the site's vCenter password anywhere. A second request
 while the run goes is a 409. The API has no auth: this route creates VMs.</p>
   </section>

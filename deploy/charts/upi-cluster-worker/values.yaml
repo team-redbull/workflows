@@ -9,19 +9,22 @@ temporal:
   namespace: default
 
 installer:
-  # REQUIRED: bootstrap-installer's image (`main`, vSphere), built with
-  # bin/openshift-install-4.20 and bin/oc (its Dockerfile says how).
+  # REQUIRED: bootstrap-installer's image (vSphere). It holds no openshift-install: the
+  # prepare Job takes the one of the release it installs from the site's mirror, so the
+  # Job must reach that registry (its docs/VERSIONS_AND_CNI.md).
   image: ""
   serviceAccount: upi-cluster-installer
   # An EXISTING Secret (nothing secret in Git) with: pull-secret.json (it must
-  # include the registry nodes are later added from — the runbook's Artifactory),
+  # include the site's mirror, and the registry nodes are later added from — the
+  # runbook's Artifactory),
   # ssh.pub, vsphere-password, and only for a private CA additional-trust-bundle.pem.
   secretName: upi-cluster-install
   # bootstrap-installer site profiles, one per site, rendered into the ConfigMap
   # the Jobs mount as config/sites/. Each is config/sites/<site>.yaml's content:
   # vcenter, vcenter_user, vcenter_password_env: VSPHERE_PASSWORD, datacenter,
   # vsphere_cluster, vsphere_datastore_cluster, vsphere_dvs_name, vsphere_folder,
-  # vm_template, base_domain, search_domain, dns_servers, and this environment's
+  # openshift_version ("4.22", or exactly "4.22.30", in quotes), vm_template (or
+  # vm_templates, one per version), base_domain, search_domain, dns_servers, and this environment's
   # image_mirrors, wildcard_dns_api_url and tool paths (they override defaults.yaml).
   # Only here: a request's install_config sets node sizing, IP offsets and networking.
   sites: {}

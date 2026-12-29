@@ -266,7 +266,7 @@ async def test_list_day1_clusters_answers_from_day1_main_with_the_commit_it_read
     first, second = listed.clusters
     assert first.problems == [] and second.problems == []  # a NodePool's zone label is not read
     assert (first.cluster_name, first.hosted_cluster, first.hosted_cluster_namespace, first.path) == (
-        "prod-kv-five-az1-a", "openshift-prod-kv-five-az1-a", "hcp-prod-kv-five-az1-a",
+        "prod-kv-five-az1-a", "ocp4-prod-kv-five-az1-a", "hcp-prod-kv-five-az1-a",
         f"{seed}/ocp4-prod-kv-five-az1-a.yaml")
 
     everything = await env.run(limb.list_day1_clusters, Day1ClusterQuery())
@@ -327,7 +327,7 @@ async def test_list_kv_clusters_answers_a_zones_clusters_oldest_first_with_the_b
     assert "ocp4-<lifecycle>-kv-<site>-<zone>-<id>" in by_name["ocp4-test-kubevirt-five"].problems[0]
     first = by_name["ocp4-prod-kv-five-az1-a"]
     assert (first.cluster_name, first.hosted_cluster, first.path) == (
-        "prod-kv-five-az1-a", "openshift-prod-kv-five-az1-a", f"{seed}/ocp4-prod-kv-five-az1-a.yaml")
+        "prod-kv-five-az1-a", "ocp4-prod-kv-five-az1-a", f"{seed}/ocp4-prod-kv-five-az1-a.yaml")
     # What create-vm will use of it: exactly the five confirmed for the zone, oldest first.
     from workflow_domains.vm_lifecycle.create_vm import usable
 

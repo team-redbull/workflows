@@ -255,23 +255,30 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `boot-from-iso-<server>`, no route), boots a server by Redfish OR — a UCS-managed CISCO server —
   over its KVM, BOTH on the cluster's upi-server worker: the UCS code is the folder
   `activities/upi_server/ucs_kvm/`, the UCS Central / UCS Manager accounts are in its Secret beside
-  the BMC passwords, and the chart's optional `ucs.enabled` adds a headless Chromium SIDECAR. TWO
+  the BMC passwords, and the chart's optional `ucs.enabled` adds a headless Chromium SIDECAR: the
+  worker's own image with another command, so nobody has to find and mirror a browser (2026-12-28). TWO
   limbs, not three (the operator, 2026-12-21: "if Redfish there this should also"): a hub
   `ucs-kvm-worker` existed for a day and was folded in — the worker that builds the ISO maps it
   (linked from its own volume, nothing downloaded), and every BMC credential lives in one place.
-  Do not split it out again. add-server-to-upi's `root_device` is REQUIRED with no default (the
-  operator, 2026-12-27): `/dev/sdX` can name another disk on another boot or vendor, and choosing
-  the disk from server-scan's storage data was judged too complicated, so the caller names it.
-  The worker refuses a run without one (`NodeImageBuildError`); do not add a default back.
-  Only `/dev/<name>` or `/dev/disk/by-path/<ID_PATH>`: the installer refuses by-id, and up to 4.22
-  matches a by-path only as udev's ID_PATH (not a SATA disk's second, `ata-1` link).
-  The same day its route took QUERY parameters like provision-cluster's (Swagger: one input
+  Do not split it out again. add-server-to-upi's `root_device` is OPTIONAL (the operator,
+  2026-12-28; required for a day before that): not sent, or empty, `nodes-config.yaml` has no
+  `rootDeviceHints` and the installer (assisted-service, in the ISO) picks the disk and installs
+  with no pause. Do not put a default of ours there: `/dev/sdX` can name another disk on another
+  boot or vendor, and choosing the disk from server-scan's storage data was judged too complicated.
+  The installer takes the first eligible disk (100 GB or more): non-NVMe before NVMe, then FC, HDD,
+  SSD, then the smallest; from 4.22 disks with a boot sector come first (its `ListEligibleDisks`).
+  So a server with an NVMe boot disk and SAS/SATA data disks, or one that sees a SAN LUN, needs
+  `root_device`. Sent, it is only `/dev/<name>` or `/dev/disk/by-path/<ID_PATH>`: the installer
+  refuses by-id, and up to 4.22 matches a by-path only as udev's ID_PATH (not a SATA disk's second,
+  `ata-1` link). When no disk matches it, the installer takes no other: the install does not start
+  (`NodeJoinTimeoutError`).
+  On 2026-12-27 its route took QUERY parameters like provision-cluster's (Swagger: one input
   each) and dropped `node_labels` (a query string has no map; the operator sets none).
   And the same day the server may be PICKED, add-server-to-mce's way: `flavor` (and `zone`,
   `count`) instead of names, one run per server on slot ids
   (`add-server-to-upi-<cluster>_<flavor>-mtl[-<zone>]_<slot>`). `server_names` takes 1-20 names, one
   run each, as add-server-to-mce's does; a list in a query string is the parameter repeated, so it is
-  the one name `_each_parameter_once` lets through. One `root_device` serves the whole request. There is no InfraEnv to carry the
+  the one name `_each_parameter_once` lets through. A `root_device` serves the whole request. There is no InfraEnv to carry the
   labels, so the caller gives the flavor and zone, the SITE is the cluster's segment's, and the
   size is not asked: `mtl` for all bare metal in the naming convention. The worker builds at most
   NODE_IMAGE_MAX_PARALLEL_BUILDS ISOs at once (every `oc` shares its memory).
@@ -443,6 +450,14 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **The power cycle never leaves a server off** (review, 2026-12-27): a server found off gets
     `admin-up`, not a reset; once `admin-down` was sent, `admin-up` is always sent, on an error and on
     a cancel too; each UCS Manager outage up to 5 min is waited out and no deadline runs through it.
+  - **On and off go where the server's switch is** (the operator, 2026-12-28, seen twice): a rack unit
+    with `adminPower="policy"` — any with a service profile — answers an `adminPower` on/off with success
+    and changes nothing, so it is written on the profile's `lsPower` (`<assignedToDn>/power`), the one
+    thing this flow changes on a profile; the hard reset stays on the rack unit. A server still off
+    after 3 idle minutes (10 at most) is `UcsRequestRejectedError`, never a result: the boot watch
+    would blame the ISO 15 min later. The operator's profiles are GLOBAL (made in UCS Central), and
+    whether UCS Manager takes `lsPower` on its copy of one is not verified; Central itself refuses it
+    since 2.0(1j) (error 170, CSCvp40200) and has `lsServerOperation` (`<profile>/remote-oper`) instead.
   - **Each session gets its own browser context and window** (`disposeOnDetach`), so a background
     tab is never throttled and a dead worker takes its sessions with it. The CDP endpoint must be
     loopback (`UpiServerActivitySettings` refuses anything else: the protocol has no auth). The KVM
@@ -2160,8 +2175,13 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   no Redfish) is no longer refused: EVERY server boots through the boot-from-iso CHILD, Redfish or
   the UCS KVM by its BMC, released once the Node is Ready (2026-12-21, the boot-from-iso bullet).
   The nodes-config binds MACs to LOGICAL names (`nic1`, `nic2`); the ISO is built by `oc adm
-  node-image create` as the worker's ServiceAccount (cluster-admin by default — node-image needs it)
-  and served by the worker pod's own nginx sidecar from its volume (ONE replica). Only THIS host's
+  node-image create` as the worker's ServiceAccount (cluster-admin by default — node-image needs it),
+  whose image must hold `rsync`: oc's fallback, tar, never finds the ISO (2026-12-28),
+  and served by the worker pod's own nginx sidecar from its volume (ONE replica). The nodes-config
+  writes the MTU on the NICs, the bond and the VLAN (NODE_IMAGE_MTU, 9000; the operator, 2026-12-29:
+  nodes had joined at 1500, since nothing named one). It is the worker's setting, not a parameter:
+  a cluster's nodes share it. add-server-to-mce's NMStateConfig names none ON PURPOSE: the operator
+  has it from the InfraEnv (2026-12-29). Only THIS host's
   CSRs are approved (the bootstrapper's client CSR with CN `system:node:<hostname>`, the serving CSR
   BY that node). After the join, server-scan's lock is extended a day; on a failure it is left to
   its TTL and nothing is undone. Not built yet: a remove path.

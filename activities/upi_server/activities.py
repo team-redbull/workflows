@@ -39,7 +39,6 @@ from activities.upi_server.ucs_kvm import iso_prep, kvm_session
 from activities.upi_server.ucs_kvm.boot_watch import BootWatchRules
 from shared.exceptions import (
     BmcCredentialsMissingError,
-    NodeImageBuildError,
     NodeJoinTimeoutError,
     ServerNotAvailableError,
     UpiNodeApiError,
@@ -242,19 +241,13 @@ async def _heartbeat_until(awaitable: Any, note: str) -> Any:
 
 @activity.defn
 async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
-    if not request.root_device:
-        # Required on the request since 2026-12-27, with no default: only a run
-        # started before then reaches here without one.
-        raise NodeImageBuildError(
-            f"no install disk for {request.hostname}: add-server-to-upi needs `root_device` "
-            "(there is no default); start the run again with it"
-        )
     text = nodes_config.render(nodes_config.nodes_config(
         hostname=request.hostname,
         root_device=request.root_device,
         members=request.members,
         bond_mode=request.bond_mode,
         vlan_id=request.vlan_id,
+        mtu=_settings.node_image_mtu,
     ))
     sha = nodes_config.config_hash(text)
     store = _store()
@@ -267,8 +260,9 @@ async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
         slots = _build_slots()
         await _heartbeat_until(slots.acquire(), f"{request.hostname}: waiting for a build slot")
         try:
-            activity.logger.info("building the node-image ISO for %s (vlan %d, %s)", request.hostname,
-                                 request.vlan_id, request.bond_mode)
+            activity.logger.info("building the node-image ISO for %s (vlan %d, %s, MTU %d, install disk: %s)",
+                                 request.hostname, request.vlan_id, request.bond_mode, _settings.node_image_mtu,
+                                 request.root_device or "the installer's choice")
             iso = await node_image.build(
                 oc_bin=OC_BIN, store=store, hostname=request.hostname, config_text=text, config_sha256=sha,
                 registry_config=_settings.node_image_registry_config, insecure=_settings.node_image_insecure,

@@ -12,8 +12,10 @@ platform's fabric is wired for:
   * `networkConfig`: both members up with no address, `bond0` over them in
     `bond_mode` (802.3ad — the switch ports are configured for it), and
     `bond0.<vlan>` taking its address by DHCP. The VLAN is the cluster's node
-    segment's.
-  * `rootDeviceHints.deviceName`: the install disk.
+    segment's. `mtu` is written on all four: unwritten, the kernel's 1500 is what
+    the node installs AND joins with.
+  * `rootDeviceHints.deviceName`: the install disk, when the request names one.
+    Without it there is no hint at all, and the installer picks the disk itself.
 
 The hostname is the Node's name. The hash of the rendered text is what the ISO
 store keys a build on, so a retry with the same config builds nothing twice.
@@ -32,7 +34,7 @@ BOND_NAME = "bond0"
 
 
 def nodes_config(
-    *, hostname: str, root_device: str, members: list[BondMember], bond_mode: str, vlan_id: int
+    *, hostname: str, root_device: str | None, members: list[BondMember], bond_mode: str, vlan_id: int, mtu: int
 ) -> dict[str, Any]:
     if len(members) != 2:
         raise ValueError(f"a bond takes exactly two members, got {len(members)}")
@@ -42,6 +44,7 @@ def nodes_config(
             "name": m.logical_name,
             "type": "ethernet",
             "state": "up",
+            "mtu": mtu,
             "mac-address": m.mac,
             "ipv4": {"enabled": False},
             "ipv6": {"enabled": False},
@@ -52,6 +55,7 @@ def nodes_config(
         "name": BOND_NAME,
         "type": "bond",
         "state": "up",
+        "mtu": mtu,
         "ipv4": {"enabled": False},
         "ipv6": {"enabled": False},
         "link-aggregation": {"mode": bond_mode, "port": ports},
@@ -60,6 +64,7 @@ def nodes_config(
         "name": f"{BOND_NAME}.{vlan_id}",
         "type": "vlan",
         "state": "up",
+        "mtu": mtu,
         "vlan": {"base-iface": BOND_NAME, "id": vlan_id},
         "ipv4": {"enabled": True, "dhcp": True},
         "ipv6": {"enabled": False},
@@ -68,7 +73,7 @@ def nodes_config(
         "hosts": [
             {
                 "hostname": hostname,
-                "rootDeviceHints": {"deviceName": root_device},
+                **({"rootDeviceHints": {"deviceName": root_device}} if root_device else {}),
                 "interfaces": [{"name": m.logical_name, "macAddress": m.mac} for m in members],
                 "networkConfig": {"interfaces": [*ethernet, bond, vlan]},
             }

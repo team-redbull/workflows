@@ -370,6 +370,7 @@ def _add_mocks(calls: dict, *, vendor: str = "DELL", server_name: str = "ocp-r76
     @activity.defn
     async def build_node_iso(request: NodeIsoRequest) -> NodeIso:
         calls.setdefault("iso", []).append((request.hostname, request.vlan_id, [m.mac for m in request.members]))
+        calls.setdefault("disk", []).append(request.root_device)
         return NodeIso(url=f"http://isos/{request.hostname}.iso",
                        config_sha256="x", size_bytes=1, built=True)
 
@@ -456,6 +457,7 @@ async def test_a_server_joins_with_a_bond_on_the_clusters_vlan():
         result = await _add(client)
     assert calls["lookup"] == ["MCE"]
     assert calls["iso"] == [("ocp-r760-tlv-abc", 105, ["aa:00:00:00:00:01", "aa:00:00:00:00:02"])]
+    assert calls["disk"] == [None], "the request named none: the installer picks it"
     assert calls["boot"] == ["http://isos/ocp-r760-tlv-abc.iso"]
     assert calls["finish"] == [{"node-role.kubernetes.io/storage": ""}]
     # The lock again right before the boot (the join timeout and an hour), then for a day.
@@ -478,7 +480,7 @@ async def test_a_pool_run_draws_by_flavor_site_and_zone_and_names_the_node_after
         result = await _add(client, _POOL_RUN)
     # The site is the cluster's segment's; the trailing `-` keeps `tlv` from drawing `tlv2`.
     assert calls["allocate"] == [None] and calls["draw"] == [("^ocp-c203-mtl-tlv-", "az1")]
-    assert calls["iso"][0][0] == "ocp-c203-mtl-tlv-fch2145v1ab"
+    assert calls["iso"][0][0] == "ocp-c203-mtl-tlv-fch2145v1ab" and calls["disk"] == ["/dev/nvme0n1"]
     assert (result.server_name, result.hostname) == ("ocp-c203-mtl-tlv-FCH2145V1AB", "ocp-c203-mtl-tlv-fch2145v1ab")
 
 

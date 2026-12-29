@@ -33,10 +33,15 @@ class FakeUcsm:
 
     login_ok: bool = True
     ignores_reset: bool = False
+    ignores_power_on: bool = False
+    # An associated server's: its service profile owns the switch, and an on/off
+    # written on the rack unit is answered with success and changes nothing.
+    admin_power: str = "policy"
     power: str = "on"
     fsm: str = ""
     methods: list[str] = field(default_factory=list)
     power_writes: list[str] = field(default_factory=list)
+    power_targets: list[str] = field(default_factory=list)  # the dn each of them was written on
     logins: int = 0
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -62,6 +67,7 @@ class FakeUcsm:
                 return self._xml(
                     f'<configResolveDn dn="{RACK}" response="yes"><outConfig><computeRackUnit dn="{RACK}" '
                     f'serial="WZP2345ABCD" model="UCSC-C220-M5SX" operPower="{self.power}" operState="ok" '
+                    f'adminPower="{self.admin_power}" assignedToDn="{SP_DN if self.admin_power == "policy" else ""}" '
                     f'fsmDescr="{self.fsm}"/></outConfig></configResolveDn>'
                 )
             return self._xml(f'<configResolveDn dn="{dn}" response="yes"><outConfig/></configResolveDn>')
@@ -69,13 +75,17 @@ class FakeUcsm:
             return self._xml('<aaaGetNComputeAuthTokenByDn response="yes" outUser="__computeToken__" '
                              'outTokens="tok0,tok1,tok2,tok3"/>')
         if method == "configConfMos":
-            value = re.search(r'adminPower="([^"]+)"', body).group(1)
+            wrote, value = re.search(r'<(computeRackUnit adminPower|lsPower state)="([^"]+)"', body).groups()
             self.power_writes.append(value)
-            if value == ucsm_xml.POWER_HARD_RESET and not self.ignores_reset:
-                self.power = "off"
+            self.power_targets.append(re.search(r' dn="([^"]+)"', body).group(1))
+            owned_elsewhere = wrote.startswith("computeRackUnit") and self.admin_power == "policy"
+            if value == ucsm_xml.POWER_HARD_RESET:
+                self.power = self.power if self.ignores_reset else "off"
+            elif owned_elsewhere:
+                pass  # success, and nothing happens
             elif value == ucsm_xml.POWER_OFF:
                 self.power = "off"
-            elif value == ucsm_xml.POWER_ON:
+            elif value == ucsm_xml.POWER_ON and not self.ignores_power_on:
                 self.power = "on"
             return self._xml('<configConfMos response="yes"><outConfigs/></configConfMos>')
         raise AssertionError(f"unexpected {method}")
@@ -220,6 +230,50 @@ async def test_silence_past_the_tolerance_ends_the_cycle(ucsm):
     with pytest.raises(UcsError, match="unreachable"):
         await _cycle(clock)
     assert 300 <= clock.now <= 330
+
+
+async def test_on_and_off_go_to_the_service_profile_that_owns_the_switch(ucsm):
+    ucsm.power = "off"
+    cycle = await _cycle(Clock())
+    assert cycle.power == "on" and ucsm.power_writes == [ucsm_xml.POWER_ON]
+    assert ucsm.power_targets == [f"{SP_DN}/power"]
+    # off then on, when a reset is ignored: both on the profile; the reset itself on the rack unit
+    ucsm.ignores_reset = True
+    ucsm.power_writes.clear()
+    ucsm.power_targets.clear()
+    cycle = await _cycle(Clock())
+    assert cycle.power == "on" and cycle.escalated
+    assert ucsm.power_writes == [ucsm_xml.POWER_HARD_RESET, ucsm_xml.POWER_OFF, ucsm_xml.POWER_ON]
+    assert ucsm.power_targets == [RACK, f"{SP_DN}/power", f"{SP_DN}/power"]
+
+
+async def test_a_rack_unit_no_policy_owns_is_switched_itself(ucsm):
+    ucsm.admin_power, ucsm.power = "admin-down", "off"
+    cycle = await _cycle(Clock())
+    assert cycle.power == "on" and ucsm.power_targets == [RACK]
+
+
+async def test_a_power_on_that_changes_nothing_fails_as_that_not_as_an_unread_iso(ucsm):
+    ucsm.power, ucsm.ignores_power_on = "off", True
+    clock = Clock()
+    with pytest.raises(UcsRequestRejectedError, match="still powered OFF") as failed:
+        await _cycle(clock)
+    assert f"{SP_DN}/power" in str(failed.value)  # where to look
+    assert 180 <= clock.now <= 200  # not the ten minutes a slow power-on may take
+
+
+async def test_a_slow_power_on_is_waited_for_while_ucs_manager_works_on_it(ucsm):
+    ucsm.power, ucsm.ignores_power_on, ucsm.fsm = "off", True, "Turning on"
+    clock = Clock()
+
+    async def sleep(seconds: float) -> None:
+        await clock.sleep(seconds)
+        if clock.now >= 400:
+            ucsm.fsm = ""
+        if clock.now >= 450:
+            ucsm.power = "on"
+
+    assert (await _cycle(clock, sleep=sleep)).power == "on"
 
 
 async def test_an_error_after_admin_down_still_powers_the_server_on(ucsm):

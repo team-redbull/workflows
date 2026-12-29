@@ -1,4 +1,4 @@
-"""add-server-to-upi's route: QUERY parameters, no body; root_device required; a pool draw (2026-12-27)."""
+"""add-server-to-upi's route: QUERY parameters, no body; root_device optional; a pool draw (2026-12-27)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from shared.consts import ADD_SERVER_TO_UPI_WORKFLOW_QUEUE
+from shared.models.upi_lifecycle import AddServerToUpiInput
 from workflow_domains.routers.deps import get_temporal_client
 from workflow_domains.upi_lifecycle import router as router_module
 
@@ -68,6 +69,13 @@ def test_the_disk_forms_the_installer_takes(client, fake, disk):
     assert fake.args[0].input.root_device == disk
 
 
+@pytest.mark.parametrize("sent", [{}, {"root_device": ""}, {"root_device": " "}])
+def test_without_a_root_device_the_run_names_no_disk(client, fake, sent):
+    named = {k: v for k, v in PARAMS.items() if k != "root_device"}
+    assert client.post(PATH, params={**named, **sent}).status_code == 202
+    assert fake.args[0].input == AddServerToUpiInput(cluster=PARAMS["cluster"], server_name=PARAMS["server_names"])
+
+
 def test_an_empty_optional_parameter_is_not_given(client, fake):
     response = client.post(PATH, params={**PARAMS, "requested_by": "", "bond_mode": "active-backup"})
 
@@ -76,7 +84,6 @@ def test_an_empty_optional_parameter_is_not_given(client, fake):
 
 
 @pytest.mark.parametrize("params", [
-    {k: v for k, v in PARAMS.items() if k != "root_device"},   # no default install disk
     {**PARAMS, "root_device": "sda"},                          # not a /dev/ path
     {**PARAMS, "root_device": "/dev/disk/by-id/wwn-0x5000"},   # the installer takes no by-id link
     {**PARAMS, "root_device": [DISK, "/dev/sda"]},             # the last one would win
@@ -110,7 +117,7 @@ def test_swagger_shows_one_query_parameter_per_field_and_no_body(client):
     params = {p["name"]: p for p in operation["parameters"]}
     assert set(params) == {"cluster", "server_names", "flavor", "zone", "count", "root_device", "bond_mode",
                            "join_timeout_minutes", "requested_by"}
-    assert {name for name, p in params.items() if p["required"]} == {"cluster", "root_device"}
+    assert {name for name, p in params.items() if p["required"]} == {"cluster"}
     assert all(p["in"] == "query" and p.get("description") for p in params.values())
 
 

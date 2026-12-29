@@ -50,6 +50,11 @@ nodeImage:
   # worker container's memory (resources.limits.memory). A pool draw of more
   # servers queues the rest; their boots and joins stay parallel.
   maxParallelBuilds: 3
+  # The MTU a new node is installed and joins with, on its two NICs, bond0 and
+  # bond0.<vlan>. The switch ports must carry it, and on a UCS-managed server the
+  # service profile's vNICs too: where they do not, large packets are lost and the
+  # install can hang pulling images. Such a network: 1500.
+  mtu: 9000
 
 # boot-from-iso's UCS path: a UCS-managed Cisco server (IPMI, no Redfish) booted
 # over its KVM. Off by default — only a cluster with such servers turns it on;
@@ -79,8 +84,8 @@ ucs:
   bootIdleMinutes: 12
   bootFullstreamQuietMinutes: 5
   browser:
-    # A headless Chromium the operator has tested Cisco's KVM page with, mirrored
-    # into the disconnected registry. REQUIRED when enabled.
+    # Empty = the worker's own image, which holds Chromium since 2026-12-28 (an older
+    # one does not: the sidecar then fails to start). Set it to run another Chromium.
     image: ""
     pullPolicy: IfNotPresent
     # The DevTools port, on 127.0.0.1 ONLY: the protocol has no authentication,

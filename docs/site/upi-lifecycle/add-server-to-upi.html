@@ -107,7 +107,7 @@
             <h3>build_node_iso</h3>
             <span class="phase">phase <b>building-iso</b></span>
           </div>
-          <p>On the cluster's upi-server worker: the host's <code>nodes-config.yaml</code> — <code>nic1</code>/<code>nic2</code> bound to their MACs, <code>bond0</code> (802.3ad by default) over them, <code>bond0.&lt;vlan&gt;</code> on DHCP, the install disk — and <code>oc adm node-image create</code>. The ISO lands in the worker's ISO volume as <code>&lt;hostname&gt;.iso</code> next to the config's hash: the same config is never built twice.</p>
+          <p>On the cluster's upi-server worker: the host's <code>nodes-config.yaml</code> — <code>nic1</code>/<code>nic2</code> bound to their MACs, <code>bond0</code> (802.3ad by default) over them, <code>bond0.&lt;vlan&gt;</code> on DHCP, all at MTU 9000, the install disk if <code>root_device</code> names one — and <code>oc adm node-image create</code>. The ISO lands in the worker's ISO volume as <code>&lt;hostname&gt;.iso</code> next to the config's hash: the same config is never built twice.</p>
           <div class="calls"><div class="call nxt"><span class="verb">OC</span><span class="path">oc adm node-image create --dir … (as the worker's ServiceAccount)</span></div></div>
         </div>
       </div>
@@ -174,16 +174,16 @@
 
   <section id="start">
     <div class="sec-head"><h2>How you start it and how you watch it</h2></div>
-    <pre><code>POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&amp;server_names=ocp-r760-tlv-abc1234&amp;root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
+    <pre><code>POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&amp;server_names=ocp-r760-tlv-abc1234
 POST /workflows/upi-lifecycle/add-server-to-upi?cluster=ocp4-prod-mce-tlv-a&amp;flavor=c203&amp;zone=az1&amp;count=3&amp;root_device=/dev/disk/by-path/pci-0000:18:00.0-scsi-0:2:0:0
 
 required   cluster                the UPI cluster, as create-upi-cluster was given it
-           root_device            the install disk, a /dev/ path (no default)
 one of     server_names           those servers in server-scan, 1 to 20 (server_names=a&amp;server_names=b), in
                                   parallel; lowercased, a name is also the Node's
            flavor                 the pool picks: a free ocp-&lt;flavor&gt;-mtl-&lt;site&gt;-… server
 optional   zone                   with flavor: only servers in this zone (az1)
            count                  with flavor: how many, in parallel (1; at most 20)
+           root_device            the install disk, a /dev/ path; not sent: the installer picks it (below)
            bond_mode              802.3ad (default) | active-backup
            join_timeout_minutes   90
            requested_by
@@ -191,15 +191,26 @@ optional   zone                   with flavor: only servers in this zone (az1)
 → 202 with count, or several names (server_name instead of slot): {"started": 3, "already_running": 0, "failed": 0, "results": [{"slot": 1, "workflow_id":
       "add-server-to-upi-ocp4-prod-mce-tlv-a_c203-mtl-az1_1", "status": "started", …}, …]}</code></pre>
 <p>Query parameters, no body, like provision-cluster: Swagger shows one input per parameter, and an optional one left
-empty is not sent. <code>root_device</code> has no default: <code>/dev/sdX</code> names can change between boots and
-between vendors (a server with a boot RAID card, a data RAID and virtual-media drives), so the caller names the disk; a
-<code>/dev/disk/by-path/...</code> link is stable. Take it from the server itself: <code>/dev/disk/by-path/</code> plus the
+empty is not sent. A parameter sent twice is a 422, <code>server_names</code> aside. Node labels and a hostname are not parameters (2026-12-27): the Node is named after its server, so a
+Ready Node of that name is the server.</p>
+<p><b>The install disk.</b> <code>root_device</code> is optional. Without it the OpenShift installer picks the disk. It takes
+the first one of at least 100 GB: non-NVMe before NVMe, then FC, HDD, SSD, then the smallest (from OpenShift 4.22, disks that
+already have a boot sector come first). The install then starts by itself, with no pause to check the disk. <b>Send
+<code>root_device</code> when that can be the wrong disk</b>: a server with an NVMe boot disk and SAS or SATA data disks, or one that
+sees a SAN LUN. The worker&rsquo;s log line for the ISO says which disk was asked for, or that it is the installer&rsquo;s choice.</p>
+<p>Best is a <code>/dev/disk/by-path/...</code> link: <code>/dev/sdX</code> names can change between boots and between vendors (a server with a
+boot RAID card, a data RAID and virtual-media drives). Take it from the server itself: <code>/dev/disk/by-path/</code> plus the
 <code>ID_PATH</code> that <code>udevadm info -q property -n /dev/sda</code> prints. The installer compares the whole string, and up
 to OpenShift 4.22 with that link only: a SATA disk has a second one (<code>…-ata-1</code> beside <code>…-ata-1.0</code>) that it does
-not know, and a disk it cannot find ends in <code>NodeJoinTimeoutError</code>. <code>/dev/disk/by-id/...</code> is a 422: the
-installer takes no such link. A parameter sent twice is a 422 too, <code>server_names</code> aside. Every server of one request is installed on the same
-<code>root_device</code>, so name servers of one configuration together. Node labels and a hostname are not parameters (2026-12-27): the Node is named after its server, so a
-Ready Node of that name is the server.</p>
+not know. When no disk matches, it takes no other one: the install does not start, and the run ends in
+<code>NodeJoinTimeoutError</code>. <code>/dev/disk/by-id/...</code> is a 422: the installer takes no such link. A
+<code>root_device</code> holds for every server of the request, so name servers of one configuration together.</p>
+<p><b>The MTU.</b> The node installs and joins with MTU 9000 on its two NICs, <code>bond0</code> and <code>bond0.&lt;vlan&gt;</code>.
+It is the cluster&rsquo;s setting, not a parameter: <code>nodeImage.mtu</code> in the <code>upi-server-worker</code> chart. The switch
+ports must carry it, and for a UCS-managed Cisco server the service profile&rsquo;s vNICs too. Where they do not, small packets
+pass and large ones are lost: DHCP answers, then the install can hang pulling images. A node that joined at 1500 (before
+2026-12-29) keeps it: remove the Node and add the server again. This is the MTU of the node, not of the pod network,
+which the cluster sets for itself.</p>
 <p>One server a run, whichever way it is chosen. A pool run takes the first free slot (<code>_1</code>…<code>_100</code>), so the
 same request sent again picks another server; server-scan's lock keeps two runs off one machine, and a pool with no
 free server fails the run (<code>ServerNotAvailableError</code>). The runs go in parallel except their ISO builds,
@@ -215,7 +226,9 @@ visible as a pending activity.</p>
 <li><code>ServerNotAvailableError</code>, <code>ServerScanAuthError</code>, <code>AmbiguousServerNameError</code>, <code>ServerReservedError</code> — server-scan's answers.</li>
 <li><code>UnknownBmcVendorError</code>, <code>NoBondableInterfacesError</code>, <code>InvalidServerNameError</code> (a picked server) — the lock is given back.</li>
 <li><code>BootFromIsoFailedError</code> (the child&rsquo;s own error in the message, e.g. <code>RedfishAuthError</code>, <code>IsoNotReadError</code>), <code>BootFromIsoBusyError</code> — the boot.</li>
-<li><code>NodeImageBuildError</code> — oc's stderr in the message; or no <code>root_device</code> (only a run started before it was required).</li>
+<li><code>NodeImageBuildError</code> — oc's stderr in the message. If it asks for a <code>root_device</code>, the cluster's
+<code>upi-server-worker</code> is from before 2026-12-28, when the parameter became optional: upgrade it. (One from before
+2026-12-27 does not ask: it installs on its own default, <code>/dev/sda</code>.)</li>
 <li><code>NodeJoinTimeoutError</code> — the Node's last state and the CSRs approved; look at the server's console.</li>
 <li><code>UpiNodeAccessError</code> — the cluster refused the worker's request for good (400, 403, 422).</li>
 <li>After the allocation, a failure LEAVES the lock to its TTL and undoes nothing (half-done work may still name the machine). Run it again with its name in <code>server_names</code>: the same server and cluster take that lock over (a server the POOL picked stays locked until the TTL; the pool gives another), reuse the ISO already built and boot again; a Node that became Ready meanwhile ends the run at once.</li>
@@ -224,7 +237,8 @@ visible as a pending activity.</p>
 
   <section id="rerun">
     <div class="sec-head"><h2>Run it again</h2></div>
-    <p>The same server and cluster: the ISO is reused when its config is the same, and a Node already
+    <p>The same server and cluster: the ISO is reused when its config is the same
+(another <code>root_device</code>, or none, or another MTU, is another config), and a Node already
 Ready skips straight to finishing. A cancel undoes nothing.</p>
   </section>
 
@@ -233,7 +247,7 @@ Ready skips straight to finishing. A cancel undoes nothing.</p>
     <ul>
 <li><b>upi-server-worker</b>, one per UPI cluster, inside it: its ServiceAccount (cluster-admin by default, for
 node-image), server-scan's ADMIN token, the BMC credentials per vendor, the ISO volume and its nginx sidecar + Route.
-With <code>ucs.enabled</code> (UCS-managed Cisco servers only): UCS Central and UCS Manager accounts, a Chromium sidecar,
+With <code>ucs.enabled</code> (UCS-managed Cisco servers only): UCS Central and UCS Manager accounts, a Chromium sidecar (the same image),
 and reach to UCS Central, every UCS Manager (443) and every CIMC&rsquo;s KVM (:2068).</li>
 <li><b>segment-lifecycle-worker</b>: the cluster's node segment.</li>
 </ul>

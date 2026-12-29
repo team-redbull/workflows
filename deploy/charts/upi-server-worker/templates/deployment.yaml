@@ -37,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: upi-server-worker
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "usw.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           envFrom:
             - configMapRef:
@@ -95,7 +95,7 @@ spec:
         # authentication. It mounts the ISO volume at the worker's path, as the
         # page is handed an ISO by path.
         - name: browser
-          image: {{ .Values.ucs.browser.image | quote }}
+          image: {{ .Values.ucs.browser.image | default (include "usw.image" .) | quote }}
           imagePullPolicy: {{ .Values.ucs.browser.pullPolicy }}
           command:
             {{- range .Values.ucs.browser.command }}

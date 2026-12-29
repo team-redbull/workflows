@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 import respx
+import yaml
 from httpx import Response
 from kubernetes import client as k8s_client
 from temporalio.exceptions import ApplicationError
@@ -131,6 +132,57 @@ async def test_builds_over_the_cap_wait_their_turn(tmp_path: Path, monkeypatch):
     assert most == 2
     assert isinstance(results[0], RuntimeError) and [r.url for r in results[1:]] == [
         f"http://isos/w{i}.iso" for i in range(1, 6)]
+
+
+@pytest.fixture
+def built_iso(tmp_path: Path, monkeypatch) -> Path:
+    """w1's ISO, built by an `oc` whose "ISO" is the nodes-config.yaml it was given (`node-image create --dir=<dir>`)."""
+    oc = tmp_path / "oc"
+    oc.write_text('#!/bin/sh\ndir="${4#--dir=}"\ncp "$dir/nodes-config.yaml" "$dir/node.iso"\n')
+    oc.chmod(0o755)
+    monkeypatch.setattr(activities, "OC_BIN", str(oc))
+    monkeypatch.setattr(activities, "_BUILD_SLOTS", None)
+    monkeypatch.setattr(activities._settings, "iso_dir", str(tmp_path / "isos"))
+    return tmp_path / "isos" / "w1.iso"
+
+
+async def test_an_iso_is_reused_only_for_the_same_install_disk(built_iso: Path, caplog):
+    """Else a retry that adds `root_device`, or drops it, would boot the ISO of the other choice."""
+    caplog.set_level("INFO")
+
+    async def build(root_device: str | None) -> tuple[bool, bool]:
+        iso = await ActivityEnvironment().run(activities.build_node_iso, NodeIsoRequest(
+            hostname="w1", root_device=root_device, members=MEMBERS, bond_mode="802.3ad", vlan_id=105))
+        return iso.built, "rootDeviceHints" in built_iso.read_text()
+
+    assert [await build(disk) for disk in (None, None, "/dev/sda", "/dev/sda", None)] == [
+        (True, False), (False, False), (True, True), (False, True), (True, False)]
+    logged = [m.split("install disk: ")[1].split(")")[0] for m in caplog.messages if "install disk: " in m]
+    assert logged == ["the installer's choice", "/dev/sda", "the installer's choice"]
+
+
+async def test_the_node_installs_with_the_workers_mtu(built_iso: Path, monkeypatch):
+    """9000 unless the chart says otherwise; an ISO of another MTU is built again."""
+    async def build() -> tuple[bool, set[int]]:
+        iso = await ActivityEnvironment().run(activities.build_node_iso, NodeIsoRequest(
+            hostname="w1", members=MEMBERS, bond_mode="802.3ad", vlan_id=105))
+        host = yaml.safe_load(built_iso.read_text())["hosts"][0]
+        return iso.built, {i["mtu"] for i in host["networkConfig"]["interfaces"]}
+
+    assert await build() == (True, {9000})
+    monkeypatch.setattr(activities._settings, "node_image_mtu", 1500)
+    assert await build() == (True, {1500})
+
+
+@pytest.mark.parametrize("package", [
+    "rsync",  # without it oc falls back to tar, which never finds the ISO (the Dockerfile says why)
+    "chromium",  # the chart's browser sidecar is this image: it runs Cisco's KVM page
+])
+def test_the_image_holds_the_programs_the_boot_needs(package):
+    dockerfile = Path(node_image.__file__).with_name("Dockerfile").read_text(encoding="utf-8")
+    runtime = dockerfile[dockerfile.rindex("\nFROM "):]
+    installs = [line for line in runtime.replace("\\\n", " ").splitlines() if "apt-get install" in line]
+    assert any(package in line.split() for line in installs)
 
 
 async def test_a_cancelled_build_kills_oc(tmp_path: Path):

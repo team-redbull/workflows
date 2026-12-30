@@ -34,8 +34,8 @@ async def find_installed_upi_cluster(request: InstalledClusterRequest) -> Instal
     `installed=True` only on proof: the Secret `upi-<cluster>-kubeconfig` carries the
     label its install Job set when bootstrap-installer finished, AND the cluster's own
     API answers that kubeconfig (three tries, about a minute). Anything less is
-    `installed=False` with the reason in `detail`, and the prepare Job still refuses a
-    work volume whose terraform state lists resources. Read-only.
+    `installed=False` with the reason in `detail`, and the prepare Job looks at the work
+    volume: nothing made there, an install to go on with, or refused. Read-only.
 
     Raises InstallerConfigRejectedError (the installed cluster's nodes are not in
     `segment`: another kind or site than it was built with) and HubAccessError —
@@ -56,7 +56,10 @@ async def run_installer_step(request: InstallerStepRequest) -> InstallerStepResu
     the INSTALLER_IMAGE. Each object is found before it is created, so a retry —
     on this worker or another — attaches to the same Job. Then polls the Job every
     15 s, heartbeating, until it completes. A Job that disappeared after it was
-    seen is never made again.
+    seen is never made again. The port group is the request's `vm_network`, else the
+    site profile's `vm_network_template`, else VM_NETWORK_TEMPLATE, filled from the segment.
+    `prepare` on a volume where an earlier install stopped half way keeps its ignition
+    configs, and `install` then makes what is missing.
 
     Raises InstallerConfigRejectedError (`install_config` sets something it may not,
     a site without a profile, an install Secret without a key the Job needs, and at

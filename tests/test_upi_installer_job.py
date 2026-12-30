@@ -12,10 +12,12 @@ import asyncio
 import base64
 import dataclasses
 import json
+import os
 import re
 import subprocess
 import sys
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,20 +48,25 @@ REQUEST = InstallerStepRequest(cluster=CLUSTER, site="tlv", step=InstallerStep.P
 
 # --- the script ----------------------------------------------------------------------------
 
+_CONTEXT = "control_plane_ips: [10.1.5.4]\ncompute_ips: []\ngateway: 10.1.5.254\nvcenter_password: hunter2\nvm_template: rhcos-422\n"
 _BOOTSTRAP = '''
 import os, pathlib, sys
+if os.environ.get("CONFIG_REFUSED"):
+    sys.exit("no vm_network")
 work = pathlib.Path(sys.argv[sys.argv.index("--work-dir") + 1]) / os.environ["CLUSTER"]
+work.mkdir(parents=True, exist_ok=True)
 (work / "seen").write_text(" ".join(sorted(p.name for p in work.iterdir())))
 (work / "flags").write_text(" ".join(a for a in sys.argv if a.startswith("--skip")))
 (work / "auth").mkdir(exist_ok=True)
 (work / "auth" / "kubeconfig").write_text("new")
-(work / "cluster-context.yaml").write_text(
-    "control_plane_ips: [10.1.5.4]\\ncompute_ips: []\\ngateway: 10.1.5.254\\nvcenter_password: hunter2\\n")
+(work / "cluster-context.yaml").write_text(os.environ["CONTEXT"])
 '''
 _OC = '''#!/bin/sh
 echo "$*" >> "$OC_CALLS"
 case "$*" in
   "label --overwrite"*) [ -z "$HUB_DOWN" ] ;;
+  "get secret"*) [ -z "$HUB_DOWN" ] && printf %s "$INSTALLED" ;;
+  *"get configmap bootstrap"*) printf %s "$BOOTSTRAP" ;;
   "create secret"*) echo "nodes: $(cat "$TMP_DIR/nodes.yaml" | tr '\\n' ' ')" >> "$OC_CALLS"; echo manifest ;;
   *) cat ;;
 esac
@@ -83,7 +90,8 @@ class _Pod:
         return subprocess.run(
             ["sh", "-c", script], cwd=self.root / "app", capture_output=True, text=True, timeout=60,
             env={"PATH": f"{self.root}/bin:/usr/bin:/bin", "CLUSTER": CLUSTER, "OC_CALLS": str(self.calls),
-                 "TMP_DIR": f"{self.root}/tmp", "HUB_DOWN": "", **env},
+                 "TMP_DIR": f"{self.root}/tmp", "HUB_DOWN": "", "INSTALLED": "", "BOOTSTRAP": "", "CONTEXT": _CONTEXT,
+                 **env},
         )
 
     def leave_an_earlier_attempt(self, tfstate: str) -> None:
@@ -92,6 +100,13 @@ class _Pod:
             (self.work / folder).mkdir()
         (self.work / "install" / ".openshift_install_state.json").write_text("{}")
         (self.work / "auth" / "kubeconfig").write_text("old")
+        (self.work / "cluster-context.yaml").write_text(_CONTEXT)
+        for role in ("bootstrap", "master", "worker"):
+            (self.work / "ignition" / f"{role}.ign").write_text("old")
+
+    def age_the_ignition(self, hours: float) -> None:
+        when = time.time() - hours * 3600
+        os.utime(self.work / "ignition" / "bootstrap.ign", (when, when))
 
 
 @pytest.fixture
@@ -99,19 +114,62 @@ def pod(tmp_path: Path) -> _Pod:
     return _Pod(tmp_path)
 
 
-@pytest.mark.parametrize("tfstate", ['{"resources": [{"type": "vsphere_folder"}]}', '{"resources": [trunca'])
-def test_prepare_refuses_a_volume_that_may_hold_vms_and_leaves_it_as_it_is(pod, tfstate):
+HALF_WAY = json.dumps({"resources": [
+    {"mode": "data", "type": "vsphere_network"}, {"mode": "managed", "type": "vsphere_virtual_machine"},
+    {"mode": "managed", "type": "null_resource"}]})
+
+
+@pytest.mark.parametrize(("hours", "bootstrap"), [(0, ""), (11, "progressing"), (72, "complete")])
+def test_an_install_that_stopped_half_way_goes_on_with_its_ignition(pod, hours, bootstrap):
+    """New ignition would not fit the VMs that stand; terraform makes the ones that are missing."""
+    pod.leave_an_earlier_attempt(HALF_WAY)
+    pod.age_the_ignition(hours)
+    result = pod.run(InstallerStep.PREPARE, BOOTSTRAP=bootstrap)
+    assert result.returncode == 0, result.stderr
+    assert "RESUME: terraform already made 2 things (null_resource, vsphere_virtual_machine)" in result.stderr
+    assert (pod.work / "ignition" / "bootstrap.ign").read_text() == (pod.work / "auth" / "kubeconfig").read_text() == "old"
+    assert not (pod.work / "seen").exists(), "bootstrap.py did not run on the volume"
+    assert f"{installer_job.INSTALLED_LABEL}=false" in pod.calls.read_text()
+
+
+def test_what_the_vms_do_not_carry_may_be_corrected_before_going_on(pod):
+    pod.leave_an_earlier_attempt(HALF_WAY)
+    result = pod.run(InstallerStep.PREPARE, CONTEXT=_CONTEXT + "vm_network: other\ndns_update_server: 10.0.0.10\n")
+    assert result.returncode == 0 and "RESUME" in result.stderr
+
+
+@pytest.mark.parametrize(("tfstate", "hours", "env", "message"), [
+    ('{"resources": [trunca', 0, {}, "cannot be read"),
+    (HALF_WAY, 0, {"INSTALLED": "true"}, "its API does not answer"),
+    (HALF_WAY, 0, {"HUB_DOWN": "1"}, "could not be read"),
+    (HALF_WAY, 0, {"CONTEXT": _CONTEXT.replace("422", "500").replace("5.254", "5.1")}, "gateway, vm_template changed"),
+    (HALF_WAY, 0, {"CONTEXT": _CONTEXT + "ntp_servers: [ntp1]\n"}, "ntp_servers changed"),
+    (HALF_WAY, 0, {"CONFIG_REFUSED": "1"}, "refuses today's configuration"),
+    (HALF_WAY, 13, {"BOOTSTRAP": "progressing"}, "13 hours old"),
+])
+def test_prepare_refuses_what_cannot_go_on_and_leaves_it_as_it_is(pod, tfstate, hours, env, message):
     pod.leave_an_earlier_attempt(tfstate)
-    result = pod.run(InstallerStep.PREPARE)
-    assert result.returncode == 3 and "REFUSED" in result.stderr and "If it IS installed" in result.stderr
+    pod.age_the_ignition(hours)
+    result = pod.run(InstallerStep.PREPARE, **env)
+    assert result.returncode == 3 and "REFUSED" in result.stderr and message in result.stderr, result.stderr
+    assert "--destroy" in result.stderr
     assert (pod.work / "auth" / "kubeconfig").read_text() == "old"
     assert (pod.work / "install" / ".openshift_install_state.json").exists()
-    assert not (pod.work / "seen").exists() and pod.calls.read_text() == ""
+    assert not (pod.work / "seen").exists() and "create secret" not in pod.calls.read_text()
 
 
-def test_prepare_starts_openshift_install_from_a_fresh_directory(pod):
-    """The bootstrap certificates in the old state live 24 h."""
-    pod.leave_an_earlier_attempt('{"resources": []}')
+def test_vms_without_their_ignition_are_refused(pod):
+    pod.leave_an_earlier_attempt(HALF_WAY)
+    (pod.work / "ignition" / "master.ign").unlink()
+    result = pod.run(InstallerStep.PREPARE)
+    assert result.returncode == 3 and "ignition/master.ign is not in" in result.stderr
+
+
+@pytest.mark.parametrize("tfstate", ['{"resources": []}', '{"resources": [{"mode": "data", "type": "vsphere_network"}]}', ""])
+def test_prepare_starts_openshift_install_from_a_fresh_directory(pod, tfstate):
+    """Nothing was made, only looked up. The bootstrap certificates in the old state live 24 h."""
+    pod.leave_an_earlier_attempt(tfstate)
+    (pod.work / "cluster-context.yaml").unlink()
     result = pod.run(InstallerStep.PREPARE)
     assert result.returncode == 0, result.stderr
     assert (pod.work / "seen").read_text().split() == ["terraform.tfstate", "vsphere"]
@@ -285,6 +343,17 @@ async def test_a_step_makes_its_volume_config_and_job_and_waits_for_it(hub):
     assert "/app/config/additional-trust-bundle.pem" not in [m["mountPath"] for m in mounts], "the Secret has none"
 
 
+@pytest.mark.parametrize("step", list(InstallerStep))
+@pytest.mark.parametrize(("own", "expected"), [(None, "tenant|app-tlv|EPG_tlv_105"), ("mine", "mine")])
+async def test_the_sites_port_group_template_stands_over_the_workers(hub, step, own, expected):
+    """A port group's path differs per vCenter: one template for all sites cannot say it."""
+    hub.put("configmaps", "upi-cluster-sites", data={"tlv.yaml": SITE + "vm_network_template: 'tenant|app-{site}|{epg_name}'\n"})
+    _ends_when_read(hub, f"upi-{CLUSTER}-{step.value}-{TOKEN}")
+    await _step(REQUEST.model_copy(update={"step": step, "vm_network": own}))
+    config = yaml.safe_load(hub.objects[f"configmaps/upi-{CLUSTER}-config"]["data"]["cluster.yaml"])
+    assert config["vm_network"] == expected
+
+
 async def test_an_install_secret_without_a_key_is_refused_before_anything_is_made(hub):
     hub.install_secret("ssh.pub", "vsphere-password")
     with pytest.raises(InstallerConfigRejectedError, match="pull-secret.json"):
@@ -432,7 +501,7 @@ async def test_a_cluster_that_does_not_answer_as_itself_is_not_installed(hub, mo
 
 
 async def test_the_check_waits_for_an_earlier_runs_job(hub, monkeypatch):
-    """Its install may be about to finish: deciding now would send this run to `prepare`, which refuses it."""
+    """Its install may be about to finish: deciding now would send this run to `prepare`."""
     _kubeconfig_secret(hub, "false")
     hub.job(f"upi-{CLUSTER}-install-0ldt0ken", status=ACTIVE)
     with pytest.raises(HubApiError, match="still active"):

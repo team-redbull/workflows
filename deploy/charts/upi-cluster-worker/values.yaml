@@ -25,7 +25,7 @@ installer:
   # the Jobs mount as config/sites/. Each is config/sites/<site>.yaml's content:
   # vcenter, vcenter_user, vcenter_password_env: VSPHERE_PASSWORD, datacenter,
   # vsphere_cluster, vsphere_datastore_cluster, vsphere_dvs_name, vsphere_folder,
-  # openshift_version ("4.22", or exactly "4.22.30", in quotes), vm_template (or
+  # openshift_version (the exact release your mirror has, "4.22.30", in quotes), vm_template (or
   # vm_templates, one per version), base_domain, search_domain, dns_servers, and this environment's
   # image_mirrors and tool paths (they override defaults.yaml).
   # Two APIs of the hub, which the worker calls for every cluster of the site:
@@ -38,6 +38,12 @@ installer:
   #     partnerServer: ...               name is made from the cluster's
   #     mode: HotStandby
   #     reservePercent: 5
+  #     maxClientLeadTimeMinutes: 60     (the default)
+  # And two that differ per vCenter or because the Jobs run in this cluster:
+  #   vm_network_template: "tenant|app|{epg_name}"   when port group names are more than the EPG's;
+  #                                      stands over vmNetworkTemplate below
+  #   dns_update_server: <dns server>    takes the Jobs' own records (nsupdate). Without it the PTR
+  #                                      ones go to this cluster's CoreDNS, which refuses them (NOTIMP)
   # Only here: a request's install_config sets node sizing, IP offsets and networking.
   sites: {}
   # What every site has in common, once: image_mirrors, the APIs above, dns_servers... The
@@ -52,6 +58,7 @@ workVolume:
   storageClassName: ""
 
 # The vSphere port group from the allocated segment: {epg_name} {vlan_id} {site} {cluster}.
+# For the sites whose profile has no vm_network_template.
 vmNetworkTemplate: "{epg_name}"
 
 argocd:

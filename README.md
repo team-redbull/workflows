@@ -1100,8 +1100,8 @@ scope through the hub's two APIs, a wait until every node is Ready and ClusterVe
 cluster Secret `cluster-<cluster>` (destination name = the cluster's), and — for an
 MCE — `sites/<site>/mces/<cluster>/` on `create-upi-cluster/<cluster>`, its merge
 request and the wait for a person to merge it. A re-run after the install finished
-installs nothing and resumes at the readiness wait; one after a failed install is
-refused until a person destroys it. See the
+installs nothing and resumes at the readiness wait; one after an install that failed
+half way goes on with it, or says why it must be destroyed first. See the
 [docs page](docs/site/upi-lifecycle/create-upi-cluster.html).
 
 ### `add-server-to-upi` — one bare-metal server into a UPI cluster as a Node

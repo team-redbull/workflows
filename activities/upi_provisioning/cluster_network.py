@@ -149,6 +149,7 @@ def _failover(configured: Any, scope_name: str) -> dict[str, Any] | None:
     return {
         "relationshipName": f"{scope_name}-failover",
         "serverRole": "Active",
+        "maxClientLeadTimeMinutes": 60,  # Windows' own default; the API refuses a relationship without one
         **configured,
         "reservePercent": 0 if balanced else int(configured.get("reservePercent") or 0),
         "loadBalancePercent": int(configured.get("loadBalancePercent") or 0) if balanced else 0,

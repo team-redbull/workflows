@@ -110,11 +110,12 @@ async def _start_job(request: InstallerStepRequest, name: str) -> dict:
         raise InstallerConfigRejectedError(
             f"the install Secret {namespace}/{secret_name} is missing, or has no {', '.join(missing)}"
         )
+    profile = cluster_network.site_profile(sites, request.site)
     if request.step == InstallerStep.PREPARE:  # refused now, not after the Job
-        profile = cluster_network.site_profile(sites, request.site)
-        for name in ("dns", "dhcp"):
-            cluster_network.service(profile, name, site=request.site, secret_name=secret_name, secret_keys=keys)
-    vm_network = installer_job.vm_network_for(_settings.vm_network_template, request=request)
+        for service in ("dns", "dhcp"):
+            cluster_network.service(profile, service, site=request.site, secret_name=secret_name, secret_keys=keys)
+    template = str(profile.get("vm_network_template") or _settings.vm_network_template)
+    vm_network = installer_job.vm_network_for(template, request=request)
     text = installer_job.cluster_yaml(request, vm_network=vm_network)
     if await hub_api.ensure_pvc(namespace, installer_job.pvc_manifest(
         request.cluster, size=_settings.work_volume_size, storage_class=_settings.work_storage_class
@@ -271,7 +272,7 @@ async def find_installed_upi_cluster(request: InstalledClusterRequest) -> Instal
             raise UpiClusterApiError(f"{cluster}'s API has no ClusterVersion")
     except (UpiClusterAccessError, UpiClusterApiError) as err:
         # No proof (down, destroyed, or another cluster at its address): the prepare
-        # Job's own look at terraform's state decides.
+        # Job's own look at the work volume decides (resume_check.py).
         return InstalledCluster(installed=False, detail=f"an install Job finished, but {err}")
     outside = installer_job.outside_segment(expected, request.segment)
     if outside:

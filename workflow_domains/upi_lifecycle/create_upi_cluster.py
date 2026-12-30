@@ -55,9 +55,10 @@ starts from the allocation (idempotent), then goes by what the earlier one left:
     or a terminated run costs a re-run, never the cluster. Past the merge it
     finds the folder at main (`on_main`) and opens nothing.
   * its Job is still going (a cancelled run leaves it): this run waits for it.
-  * otherwise it makes NEW Jobs (its own token is in their names), and `prepare`
-    refuses a work volume whose terraform state still lists VMs — an install that
-    failed is destroyed by a person first.
+  * otherwise it makes NEW Jobs (its own token is in their names). An install that
+    stopped half way goes on: `prepare` keeps its ignition configs and terraform
+    makes what is missing. Refused, for a person to destroy first, when those are
+    too old or a setting the VMs carry has changed (resume_check.py).
 
 What the run never does: destroy anything, write a hosted cluster, push day1
 `main`, merge, or deploy the cluster's own day2 (Argo CD does, after the merge).

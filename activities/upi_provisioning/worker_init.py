@@ -2,7 +2,8 @@
 
 Runs bootstrap-installer as Jobs in its own namespace, reads each installed
 cluster's admin kubeconfig from the Secret its prepare Job stored, and writes
-Argo CD's cluster Secret in ARGOCD_NAMESPACE — as its own ServiceAccount. Its own
+Argo CD's cluster Secret in ARGOCD_NAMESPACE — as its own ServiceAccount; and calls the
+DNS and DHCP APIs with the tokens of the install Secret. Its own
 deployment because no other limb holds that credential set or runs Jobs (CLAUDE.md §2).
 """
 
@@ -16,6 +17,8 @@ from temporalio.worker import Worker
 
 from activities.upi_provisioning.activities import (
     await_upi_cluster_ready,
+    ensure_upi_dhcp_scope,
+    ensure_upi_ingress_dns,
     find_installed_upi_cluster,
     register_upi_cluster_in_argocd,
     run_installer_step,
@@ -36,8 +39,8 @@ async def main() -> None:
     worker = Worker(
         client,
         task_queue=UPI_PROVISIONING_ACTIVITY_QUEUE,
-        activities=[find_installed_upi_cluster, run_installer_step, await_upi_cluster_ready,
-                    register_upi_cluster_in_argocd],
+        activities=[find_installed_upi_cluster, run_installer_step, ensure_upi_ingress_dns, ensure_upi_dhcp_scope,
+                    await_upi_cluster_ready, register_upi_cluster_in_argocd],
         # The two waits (a Job, a cluster coming up) are cancelled after this on
         # shutdown; the next attempt attaches to the same Job, or resumes the wait
         # from its heartbeat. Keep it below the pod's grace period.

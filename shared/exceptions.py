@@ -164,18 +164,20 @@ class DhcpApiError(OrchestratorError):
 
 
 class DhcpApiAuthError(OrchestratorError):
-    """The DHCP scope API rejected our bearer token (401/403) on a write.
+    """The DHCP scope API rejected our bearer token (401/403).
 
-    Deterministic — a wrong or rotated DHCP_API_TOKEN never fixes itself (the
-    worker's copy has to be updated with the API's own token), so workflows
-    list this type in non_retryable_error_types.
+    Deterministic — a wrong or rotated token never fixes itself (the caller's
+    copy, DHCP_API_TOKEN or the UPI install Secret's `dhcp-api-token`, has to be
+    updated with the API's own token), so workflows list this type in
+    non_retryable_error_types.
     """
 
 
 class DhcpScopeInvalidError(OrchestratorError):
     """The DHCP scope API answered 400 INVALID_SCOPE: the network address we
     derived from the Segments Manager's CIDR is not an IPv4 address it
-    accepts.
+    accepts. From create-upi-cluster, which writes a scope, also a 404 or a 422:
+    a scope it does not take.
 
     Deterministic — the same address is rejected on every retry, and the
     cause is bad data or a bug, not an outage. Non-retryable.
@@ -1913,6 +1915,20 @@ class HubAccessError(OrchestratorError):
     """The hub refused the upi-provisioning limb (403: a verb missing from its
     chart's Role), or answered 400/422 to a manifest it built. Deterministic —
     non-retryable: the chart or the code is fixed, then the run is started again."""
+
+
+class DnsApiError(OrchestratorError):
+    """The DNS API (DNS Record Manager) failed in a way a retry can fix: unreachable, a
+    5xx, a 409. Retryable: every write puts the whole record set of one name."""
+
+
+class DnsApiAuthError(OrchestratorError):
+    """The DNS API refused our token (401/403). Deterministic — non-retryable."""
+
+
+class DnsRecordRejectedError(OrchestratorError):
+    """The DNS API refused a record as sent (400/404/422): a zone it does not hold, a name
+    or an address it does not take. Deterministic — non-retryable."""
 
 
 class UpiClusterAccessError(OrchestratorError):

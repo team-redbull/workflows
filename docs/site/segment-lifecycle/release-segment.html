@@ -226,8 +226,8 @@
           </div>
           <p class="note">A scope still there after the delete is <code>DhcpScopeStillPresentError</code>: something
           re-created it, almost certainly a Crossplane Request that still exists — the Application is not gone
-          yet. The segment is <b>not</b> released. This is the only write the orchestrator ever makes to the DHCP
-          API, and it is only ever a delete: Crossplane remains the one creator and updater of scopes.</p>
+          yet. The segment is <b>not</b> released. This is the only write the orchestrator ever makes to a hosted cluster's
+          DHCP scope, and it is only ever a delete: Crossplane remains the one creator and updater of a hosted cluster's scope.</p>
         </div>
       </div>
 

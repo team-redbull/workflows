@@ -32,6 +32,7 @@ from shared.consts import (
 )
 from shared.exceptions import (
     Day1SiteNotFoundError,
+    DhcpApiAuthError,
     InstallerJobFailedError,
     IsoNotReadError,
     NodeJoinTimeoutError,
@@ -80,6 +81,9 @@ from shared.models.upi_lifecycle import (
     UcsServiceProfileRef,
     UpiClusterKind,
     UpiClusterStatus,
+    UpiDhcpScope,
+    UpiIngressDns,
+    UpiNetworkRequest,
     UpiNode,
     UpiNodeInspectRequest,
     UpiNodeState,
@@ -162,7 +166,8 @@ def _segment_mocks(calls: dict):
 
 
 def _create_mocks(calls: dict, *, install_error: Exception | None = None, installed: bool = False,
-                  day1_error: Exception | None = None, merge_states: tuple[str, ...] = ("open", "merged")):
+                  day1_error: Exception | None = None, dhcp_error: Exception | None = None,
+                  merge_states: tuple[str, ...] = ("open", "merged")):
     @activity.defn
     async def check_mce_folder(request: MceFolderCheckRequest) -> None:
         calls.setdefault("check", []).append((request.site, request.mce, request.branch, "allocate" in calls))
@@ -180,6 +185,18 @@ def _create_mocks(calls: dict, *, install_error: Exception | None = None, instal
         if install_error is not None and request.step.value == "install":
             raise install_error
         return InstallerStepResult(step=request.step, job_name=f"upi-{request.cluster}-{request.step.value}")
+
+    @activity.defn
+    async def ensure_upi_ingress_dns(request: UpiNetworkRequest) -> UpiIngressDns:
+        calls.setdefault("steps", []).append(("dns", request.site, request.segment))
+        return UpiIngressDns(names=[f"avi.{request.cluster}.example"], addresses=["10.1.5.1"])
+
+    @activity.defn
+    async def ensure_upi_dhcp_scope(request: UpiNetworkRequest) -> UpiDhcpScope:
+        calls.setdefault("steps", []).append(("dhcp", request.site, request.segment))
+        if dhcp_error is not None:
+            raise dhcp_error
+        return UpiDhcpScope(network=request.segment.partition("/")[0], created=True)
 
     @activity.defn
     async def await_upi_cluster_ready(request: ClusterReadyRequest) -> UpiClusterStatus:
@@ -211,7 +228,8 @@ def _create_mocks(calls: dict, *, install_error: Exception | None = None, instal
         return MergeRequestState(state=merge_states[min(len(polls), len(merge_states)) - 1], merged_sha="abc123")
 
     return {
-        UPI_PROVISIONING_ACTIVITY_QUEUE: [find_installed_upi_cluster, run_installer_step, await_upi_cluster_ready,
+        UPI_PROVISIONING_ACTIVITY_QUEUE: [find_installed_upi_cluster, run_installer_step, ensure_upi_ingress_dns,
+                                          ensure_upi_dhcp_scope, await_upi_cluster_ready,
                                           register_upi_cluster_in_argocd],
         CLUSTER_LIFECYCLE_ACTIVITY_QUEUE: [check_mce_folder, publish_mce_folder, ensure_merge_request,
                                            get_merge_request_state],
@@ -236,8 +254,11 @@ async def test_an_mce_is_built_registered_and_added_to_day1_after_the_merge():
         result = await _create(client)
     assert calls["check"] == [(SITE, CLUSTER, f"create-upi-cluster/{CLUSTER}", False)], "day1 is asked first"
     assert calls["allocate"] == ["MCE", "INVENTORY"] and calls["find"] == ["10.1.5.0/24"]
-    assert [s[:3] for s in calls["steps"]] == [("prepare", "10.1.5.0/24", 105), ("install", "10.1.5.0/24", 105)]
-    assert len({s[3] for s in calls["steps"]}) == 1, "both Jobs carry the run's one token"
+    assert [s[:3] for s in calls["steps"]] == [
+        ("prepare", "10.1.5.0/24", 105), ("dns", SITE, "10.1.5.0/24"), ("dhcp", SITE, "10.1.5.0/24"),
+        ("install", "10.1.5.0/24", 105)], "the network before the VMs"
+    assert len({s[3] for s in calls["steps"] if len(s) == 4}) == 1, "both Jobs carry the run's one token"
+    assert result.ingress_dns.addresses == ["10.1.5.1"] and result.dhcp_scope.network == "10.1.5.0"
     assert calls["folder"] == [(SITE, CLUSTER, "4.20.8", f"create-upi-cluster/{CLUSTER}")]
     assert len(calls["polls"]) == 2
     assert result.inventory_vlan_id == 106 and result.merge_request_url == MR_URL and result.merged_sha == "abc123"
@@ -259,16 +280,26 @@ async def test_a_failed_installer_job_fails_the_run_after_one_attempt():
         with pytest.raises(WorkflowFailureError) as exc_info:
             await _create(client)
     assert _error(exc_info.value).type == "InstallerJobFailedError"
-    assert [s[0] for s in calls["steps"]] == ["prepare", "install"]
+    assert [s[0] for s in calls["steps"]] == ["prepare", "dns", "dhcp", "install"]
     assert "ready" not in calls and "argo" not in calls
 
 
+async def test_a_refused_dhcp_token_stops_the_run_before_any_vm():
+    calls: dict = {}
+    async with _Harness(_create_mocks(calls, dhcp_error=DhcpApiAuthError("401"))) as client:
+        with pytest.raises(WorkflowFailureError) as exc_info:
+            await _create(client)
+    assert _error(exc_info.value).type == "DhcpApiAuthError"
+    assert [s[0] for s in calls["steps"]] == ["prepare", "dns", "dhcp"]
+
+
 async def test_a_rerun_of_an_installed_cluster_resumes_at_readiness():
-    """Whatever failed after the install: `prepare` would refuse the volume, so neither Job is run."""
+    """Whatever failed after the install: `prepare` would refuse the volume, so neither Job is run.
+    Its DNS is made again: a cluster without *.apps is one that never became Available."""
     calls: dict = {}
     async with _Harness(_create_mocks(calls, installed=True)) as client:
         result = await _create(client)
-    assert "steps" not in calls
+    assert [s[0] for s in calls["steps"]] == ["dns", "dhcp"]
     assert calls["ready"] == [CLUSTER] and calls["argo"] == ["mce"] and calls["mr"] == [f"create-upi-cluster/{CLUSTER}"]
     assert result.already_installed and result.segment == "10.1.5.0/24" and result.merged_sha == "abc123"
 
@@ -297,7 +328,7 @@ async def test_a_closed_merge_request_fails_the_run_and_a_rerun_opens_another():
             await _create(client)
         assert _error(exc_info.value).type == "MergeRequestClosedError"
         assert (await _create(client)).merged_sha == "abc123"
-    assert len(calls["mr"]) == 2 and "steps" not in calls
+    assert len(calls["mr"]) == 2 and not {"prepare", "install"} & {s[0] for s in calls["steps"]}
 
 
 async def test_a_state_carried_from_before_the_installed_check_goes_on_from_where_it_was():
@@ -311,13 +342,14 @@ async def test_a_state_carried_from_before_the_installed_check_goes_on_from_wher
         run_token="abcd1234", segments=SegmentAllocations(node=allocation("MCE"), inventory=allocation("INVENTORY")),
         prepared=InstallerStepResult(step=InstallerStep.PREPARE, job_name="p"),
         installed=InstallerStepResult(step=InstallerStep.INSTALL, job_name="i"),
+        status=UpiClusterStatus(api_url="https://api"),
     )
     old = CreateUpiClusterState.model_validate(state.model_dump(exclude={"already_installed"}))
     calls: dict = {}
     async with _Harness(_create_mocks(calls)) as client:
         result = await _create(client, state=old)
-    assert not {"check", "allocate", "find", "steps"} & set(calls)
-    assert calls["ready"] == [CLUSTER] and result.merged_sha == "abc123"
+    assert not {"check", "allocate", "find", "steps", "ready"} & set(calls), "nor the DNS and DHCP of a cluster that serves"
+    assert calls["argo"] == ["mce"] and result.merged_sha == "abc123" and result.ingress_dns is None
 
 
 # --- add-server-to-upi ---------------------------------------------------------------------

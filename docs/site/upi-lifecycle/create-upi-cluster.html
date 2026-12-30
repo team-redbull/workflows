@@ -41,7 +41,7 @@
   <div class="masthead-inner">
     <div class="eyebrow">Temporal workflow · domain: upi-lifecycle</div>
     <h1>create-upi-cluster<span class="dim"> — what actually happens</span></h1>
-    <p class="lede">You send a <b>name</b>, a <b>site</b> and a <b>kind</b> (<code>mce</code> or <code>standalone</code>). The run allocates the cluster's segments, runs the team's <b>bootstrap-installer</b> as two Jobs on the hub (prepare, install), waits until the cluster serves, registers it in the hub's <b>Argo CD</b> — and, for an MCE, opens the merge request adding it to day1's MCEs and <em>waits for a person to merge it</em>. This is the operator's "Creation MCE 4.20" runbook, steps 1–9, end to end.</p>
+    <p class="lede">You send a <b>name</b>, a <b>site</b> and a <b>kind</b> (<code>mce</code> or <code>standalone</code>). The run allocates the cluster's segments, runs the team's <b>bootstrap-installer</b> as two Jobs on the hub (prepare, install) with the cluster's <b>DNS records and DHCP scope</b> made between them, waits until the cluster serves, registers it in the hub's <b>Argo CD</b> — and, for an MCE, opens the merge request adding it to day1's MCEs and <em>waits for a person to merge it</em>. This is the operator's "Creation MCE 4.20" runbook, steps 1–9, end to end.</p>
     <div class="facts"><div class="fact"><span class="k">Trigger</span><span class="v">POST /workflows/upi-lifecycle/create-upi-cluster</span></div><div class="fact"><span class="k">Workflow id</span><span class="v">create-upi-cluster-&lt;cluster&gt;</span></div><div class="fact"><span class="k">Workflow queue</span><span class="v">create-upi-cluster-workflow</span></div><div class="fact"><span class="k">Activity queues</span><span class="v">upi-provisioning-activity, cluster-lifecycle-activity (+ segment-lifecycle through the children)</span></div></div>
   </div>
 </header>
@@ -96,8 +96,32 @@
             <h3>run_installer_step(prepare) — a Job on the hub</h3>
             <span class="phase">phase <b>preparing</b></span>
           </div>
-          <p>The upi-cluster-worker writes the cluster's work volume (<code>upi-&lt;cluster&gt;-work</code>, kept for ever: terraform's state), its cluster YAML (<code>upi-&lt;cluster&gt;-config</code>: your <code>install_config</code> plus the run's keys — segment, VLAN, port group) and the Job <code>upi-&lt;cluster&gt;-prepare-&lt;token&gt;</code> running <b>bootstrap-installer</b> (<code>bootstrap.py --skip-terraform --skip-argocd</code>): the IPs from the segment (infra .1–.3, masters .4–.6, bootstrap .7, gateway .254 unless the site profile says otherwise), install-config, the v4InternalSubnet CR, the ignition configs and the <code>*.apps</code> DNS record. The Job then stores the admin kubeconfig and the node IPs in <code>upi-&lt;cluster&gt;-kubeconfig</code>. The pull secret, the SSH key and the optional trust bundle of the install Secret are mounted at the fixed paths bootstrap-installer reads. A volume whose terraform state still lists VMs is <b>refused</b> and left as it is — destroy the cluster first; otherwise the last attempt's openshift-install state is deleted (its certificates live 24 h). A <code>*.apps</code> record the DNS API refused fails the Job: without it the cluster would never become Available.</p>
+          <p>The upi-cluster-worker writes the cluster's work volume (<code>upi-&lt;cluster&gt;-work</code>, kept for ever: terraform's state), its cluster YAML (<code>upi-&lt;cluster&gt;-config</code>: your <code>install_config</code> plus the run's keys — segment, VLAN, port group) and the Job <code>upi-&lt;cluster&gt;-prepare-&lt;token&gt;</code> running <b>bootstrap-installer</b> (<code>bootstrap.py --skip-dns --skip-terraform --skip-argocd</code>): the IPs from the segment (infra .1–.3, masters .4–.6, bootstrap .7, gateway .254 unless the site profile says otherwise), install-config, the v4InternalSubnet CR and the ignition configs. The Job then stores the admin kubeconfig and the cluster's addresses in <code>upi-&lt;cluster&gt;-kubeconfig</code>. The pull secret, the SSH key and the optional trust bundle of the install Secret are mounted at the fixed paths bootstrap-installer reads. A volume whose terraform state still lists VMs is <b>refused</b> and left as it is — destroy the cluster first; otherwise the last attempt's openshift-install state is deleted (its certificates live 24 h). A <code>*.apps</code> record the DNS API refused fails the Job: without it the cluster would never become Available.</p>
           <div class="calls"><div class="call nxt"><span class="verb">K8S</span><span class="path">PVC, ConfigMap, Job in the worker's namespace · the Job polled every 15 s, heartbeating</span></div></div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="marker">&#8226;</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>ensure_upi_ingress_dns</h3>
+            <span class="phase">phase <b>creating-dns-records</b></span>
+          </div>
+          <p>Three names, each put whole, so a retry or a re-run changes nothing: <code>avi.&lt;cluster&gt;.&lt;domain&gt;</code>, one A record per infra node; <code>ingress</code>, a CNAME to <code>avi</code>; <code>*.apps</code>, a CNAME to <code>ingress</code>. Whatever else was at these names is replaced. Without <code>*.apps</code> a cluster installs and never becomes Available. <code>api</code> and <code>api-int</code> stay bootstrap-installer's: it must bring a cluster up on a network without the hub's services.</p>
+          <div class="calls"><div class="call nxt"><span class="verb">PUT</span><span class="path">DNS API: /api/v1/records/{name} <em>· three times</em></span></div></div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="marker">&#8226;</div>
+        <div class="card">
+          <div class="card-title">
+            <h3>ensure_upi_dhcp_scope</h3>
+            <span class="phase">phase <b>creating-dhcp-scope</b></span>
+          </div>
+          <p>The scope of the node network, for the servers <a href="/upi-lifecycle/add-server-to-upi.html">add-server-to-upi</a> joins later: every address of the segment but the gateway, with the VMs' static ones (infra, masters, bootstrap, compute) as exclusions; the cluster's DNS servers and domain; the site's lease and failover. Read back before the run goes on. A scope that is <b>already there</b> is kept: a UPI segment can hold several clusters, so only the exclusions it lacks are added, and what differs from this cluster (mask, gateway, DNS servers) is named in the result's <code>dhcp_scope.note</code>. Both steps come before any VM, so a refused token costs nothing. An MCE's INVENTORY segment gets no scope here.</p>
+          <div class="calls"><div class="call nxt"><span class="verb">API</span><span class="path">DHCP API: GET, then POST (or PUT with the exclusions), GET /api/v1/scopes/{network}</span></div></div>
         </div>
       </div>
 
@@ -108,7 +132,7 @@
             <h3>run_installer_step(install)</h3>
             <span class="phase">phase <b>installing</b></span>
           </div>
-          <p>Job <code>upi-&lt;cluster&gt;-install-&lt;token&gt;</code>: <code>bootstrap.py --skip-ignition --skip-dns --skip-argocd</code> — <code>terraform apply</code> of the VMs and their DNS records (the script answers its "yes" prompt) and bootstrap-installer's own CSR loop. A loop that times out exits 0, so the next step decides.</p>
+          <p>Job <code>upi-&lt;cluster&gt;-install-&lt;token&gt;</code>: <code>bootstrap.py --skip-ignition --skip-dns --skip-argocd</code> — <code>terraform apply</code> of the VMs and their DNS records (the script answers its "yes" prompt), bootstrap-installer's own CSR loop and, once the bootstrap says it is done, its address out of <code>api</code> and <code>api-int</code>. A loop that times out exits 0, so the next step decides.</p>
         </div>
       </div>
 
@@ -171,7 +195,7 @@ compute_num_cpus compute_memory compute_disk_size bootstrap_disk_size vm_templat
 control_plane_ip_offsets bootstrap_ip_offset compute_ip_offsets cluster_network_cidr cluster_network_host_prefix
 service_network_cidr dns_servers image_mirrors</code>, their values numbers and plain words, or a <code>vm_network</code>
 with a quote, a backslash or a line break. The vCenter and its
-credentials, <code>openshift_install_bin</code> (the OpenShift version), <code>base_domain</code>, the placement and the APIs
+credentials, <code>openshift_version</code>, the mirror <code>openshift-install</code> is taken from, <code>base_domain</code>, the placement and the APIs
 are the site profile's: a request that could set them could send the site's vCenter password anywhere. A second request
 while the run goes is a 409. The API has no auth: this route creates VMs.</p>
   </section>
@@ -180,8 +204,9 @@ while the run goes is a 409. The API has no auth: this route creates VMs.</p>
     <div class="sec-head"><h2>Failures — outages are out-waited, real errors stop the run</h2></div>
     <ul>
 <li><code>AllocateSegmentFailedError</code> / <code>AllocateSegmentAlreadyRunningError</code> — the child's own type in the message.</li>
-<li><code>InstallerConfigRejectedError</code> — an <code>install_config</code> key that may not be set, a site with no profile in the sites ConfigMap, a key missing from the install Secret, or an installed cluster whose nodes are not in this run's segment (another <code>kind</code> or <code>site</code> than it was built with).</li>
+<li><code>InstallerConfigRejectedError</code> — an <code>install_config</code> key that may not be set, a site with no profile in the sites ConfigMap, a key missing from the install Secret, a site without <code>dns_api_url</code> or <code>dhcp_api_url</code> or their tokens, or an installed cluster whose nodes are not in this run's segment (another <code>kind</code> or <code>site</code> than it was built with).</li>
 <li><code>InstallerJobFailedError</code> — a Job failed; its last log lines are in the message. Read the Job's log, fix, destroy what terraform made if the install failed, start again. Also a Job a person deleted while the run watched it (never made again by the same run), and a Job whose pod did not start in 15 minutes (an image it cannot pull, a volume it cannot mount, no node; at once for a wrong image name or container config): fix it and delete that Job, or the next run waits for it.</li>
+<li><code>DnsApiAuthError</code>, <code>DnsRecordRejectedError</code>, <code>DhcpApiAuthError</code>, <code>DhcpScopeInvalidError</code> — the DNS or DHCP API refused the token (401/403) or the request (400/404/422), its words in the message. No VM was made: fix it and start again. Anything else it answers is retried.</li>
 <li><code>UpiClusterNotReadyError</code> — 2 h after the install, a node not Ready or ClusterVersion not Available: named. Once the cluster's API answers, run it again: it resumes at this wait.</li>
 <li><code>UpiClusterAccessError</code>, <code>HubAccessError</code> — a missing kubeconfig Secret, a 403, a TLS failure.</li>
 <li><code>ArgoClusterSecretConflictError</code>, <code>MceFolderConflictError</code>, <code>Day1SiteNotFoundError</code> — never overwritten.</li>
@@ -195,8 +220,8 @@ while the run goes is a 409. The API has no auth: this route creates VMs.</p>
     <p>Inside one run nothing is done twice: every phase's outcome is in its state, kept across
 continue-as-new. A <b>new</b> run of the same cluster re-allocates idempotently, then goes by what the earlier one left:</p>
 <ul>
-<li><b>Its install finished</b> (step "checking-cluster"): both Jobs are skipped and the run goes on at readiness, then
-Argo CD, then day1 — so a cluster slow to converge, an Argo CD or day1 refusal, a closed merge request or a terminated run
+<li><b>Its install finished</b> (step "checking-cluster"): both Jobs are skipped; the DNS records and the DHCP scope are
+checked again, and the run goes on at readiness, then Argo CD, then day1 — so a cluster slow to converge, an Argo CD or day1 refusal, a closed merge request or a terminated run
 costs a re-run, never the cluster. The result says <code>already_installed: true</code>. Past the merge it finds the folder at
 <code>main</code> and opens nothing.</li>
 <li><b>Its Job is still running</b>: the new run waits for it, then decides.</li>
@@ -214,6 +239,7 @@ destroyed.</p></div>
     <div class="sec-head"><h2>Dependencies</h2></div>
     <ul>
 <li><b>upi-cluster-worker</b> (hub, <code>deploy/charts/upi-cluster-worker</code>): INSTALLER_IMAGE (bootstrap-installer <code>main</code>), the install Secret, the sites ConfigMap, Argo CD's namespace.</li>
+<li><b>DNS Record Manager</b> and <b>DHCP Scope Manager</b>: <code>dns_api_url</code> and <code>dhcp_api_url</code> in the site profile, their Bearer tokens in the install Secret (<code>dns-api-token</code>, <code>dhcp-api-token</code>).</li>
 <li><b>cluster-lifecycle-worker</b>: the day1 token and GitLab merge requests (<code>check_mce_folder</code>, <code>publish_mce_folder</code>).</li>
 <li><b>segment-lifecycle-worker</b>: the Segments Manager, through allocate-segment.</li>
 </ul>
@@ -221,7 +247,7 @@ destroyed.</p></div>
 
   <footer>
     <span>workflow_domains/upi_lifecycle/create_upi_cluster.py</span>
-    <span>activities/upi_provisioning/activities.py · installer_job.py · hub_api.py · spoke_api.py · cluster_ready.py</span>
+    <span>activities/upi_provisioning/activities.py · installer_job.py · hub_api.py · spoke_api.py · network_services.py · cluster_network.py · cluster_ready.py</span>
     <span>activities/cluster_lifecycle/mce_folder.py</span>
     <span>shared/models/upi_lifecycle.py</span>
   </footer>

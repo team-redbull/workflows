@@ -2,7 +2,8 @@
 
 Settings, `activity.logger`, and calls into installer_job.py (the Jobs, pure),
 hub_api.py (the hub's API), spoke_api.py (the installed cluster's API, as its
-admin) and cluster_ready.py (the rules, pure).
+admin), network_services.py (the DNS and DHCP APIs), cluster_ready.py and
+cluster_network.py (the rules, pure).
 
 Budgets, under the workflow's timeouts (workflow_domains/upi_lifecycle/create_upi_cluster.py):
   * find_installed_upi_cluster: a few hub reads, then at most three tries of the
@@ -10,6 +11,8 @@ Budgets, under the workflow's timeouts (workflow_domains/upi_lifecycle/create_up
   * run_installer_step: one heartbeating activity per Job, polling every 15 s; the
     Job's own activeDeadlineSeconds (INSTALLER_ACTIVE_DEADLINE_SECONDS) ends a hung
     installer, below the workflow's start_to_close.
+  * ensure_upi_ingress_dns: three calls; ensure_upi_dhcp_scope: at most three, each
+    within network_services.py's own timeout.
   * await_upi_cluster_ready: one heartbeating activity polling every 20 s, its
     clock (started_at) in the heartbeat details so a retry resumes the wait.
   * register_upi_cluster_in_argocd: a handful of calls on each side.
@@ -22,9 +25,17 @@ from datetime import UTC, datetime
 
 from temporalio import activity
 
-from activities.upi_provisioning import cluster_ready, hub_api, installer_job, spoke_api
+from activities.upi_provisioning import (
+    cluster_network,
+    cluster_ready,
+    hub_api,
+    installer_job,
+    network_services,
+    spoke_api,
+)
 from shared.exceptions import (
     ArgoClusterSecretConflictError,
+    DhcpApiError,
     HubApiError,
     InstallerConfigRejectedError,
     InstallerJobFailedError,
@@ -38,9 +49,13 @@ from shared.models.upi_lifecycle import (
     ClusterReadyRequest,
     InstalledCluster,
     InstalledClusterRequest,
+    InstallerStep,
     InstallerStepRequest,
     InstallerStepResult,
     UpiClusterStatus,
+    UpiDhcpScope,
+    UpiIngressDns,
+    UpiNetworkRequest,
 )
 from shared.settings.upi_provisioning import UpiProvisioningActivitySettings
 
@@ -95,6 +110,10 @@ async def _start_job(request: InstallerStepRequest, name: str) -> dict:
         raise InstallerConfigRejectedError(
             f"the install Secret {namespace}/{secret_name} is missing, or has no {', '.join(missing)}"
         )
+    if request.step == InstallerStep.PREPARE:  # refused now, not after the Job
+        profile = cluster_network.site_profile(sites, request.site)
+        for name in ("dns", "dhcp"):
+            cluster_network.service(profile, name, site=request.site, secret_name=secret_name, secret_keys=keys)
     vm_network = installer_job.vm_network_for(_settings.vm_network_template, request=request)
     text = installer_job.cluster_yaml(request, vm_network=vm_network)
     if await hub_api.ensure_pvc(namespace, installer_job.pvc_manifest(
@@ -163,6 +182,56 @@ async def run_installer_step(request: InstallerStepRequest) -> InstallerStepResu
     return InstallerStepResult(
         step=request.step, job_name=name, started_at=started_at, completed_at=completed_at, log_tail=tail
     )
+
+
+async def _cluster_network(request: UpiNetworkRequest, name: str) -> tuple[network_services.Service, dict, dict]:
+    """The site's `name` API with its token, the site profile, and what the prepare Job recorded."""
+    namespace, secret_name = _settings.namespace, _settings.installer_secret_name
+    sites = await hub_api.read_config_map_data(namespace, _settings.installer_sites_configmap) or {}
+    secret = await hub_api.read_secret(namespace, secret_name) or {}
+    stored = await hub_api.read_secret(namespace, installer_job.kubeconfig_secret_name(request.cluster)) or {}
+    profile = cluster_network.site_profile(sites, request.site)
+    url, key = cluster_network.service(profile, name, site=request.site, secret_name=secret_name,
+                                       secret_keys=[key for key, value in secret.items() if value.strip()])
+    service = network_services.Service(url, secret[key].strip(), f"{key} of the install Secret {secret_name}")
+    return service, profile, cluster_network.recorded(stored.get(installer_job.NODES_KEY))
+
+
+@activity.defn
+async def ensure_upi_ingress_dns(request: UpiNetworkRequest) -> UpiIngressDns:
+    dns, profile, nodes = await _cluster_network(request, "dns")
+    domain = cluster_network.cluster_domain(request.cluster, profile, nodes, site=request.site)
+    records = cluster_network.ingress_records(domain, nodes, segment=request.segment)
+    for name, specs in records.items():
+        await network_services.put_records(dns, name, specs)
+        activity.logger.info("DNS %s: %s", name, ", ".join(spec.get("address") or spec["alias"] for spec in specs))
+    return UpiIngressDns(names=list(records), addresses=list(nodes["infra_ips"]))
+
+
+@activity.defn
+async def ensure_upi_dhcp_scope(request: UpiNetworkRequest) -> UpiDhcpScope:
+    dhcp, profile, nodes = await _cluster_network(request, "dhcp")
+    domain = cluster_network.cluster_domain(request.cluster, profile, nodes, site=request.site)
+    wanted = cluster_network.scope_request(request.cluster, domain, nodes, profile, segment=request.segment)
+    if wanted is None:
+        return UpiDhcpScope(note=f"{request.cluster} was prepared before this step existed: its scope is made by hand")
+    network = request.segment.partition("/")[0]
+    found = await network_services.read_scope(dhcp, network)
+    added: list[str] = []
+    if found is None:
+        await network_services.create_scope(dhcp, network, wanted)
+    else:
+        added = cluster_network.still_given_out(found, wanted)
+        if added:
+            await network_services.replace_scope(dhcp, network, cluster_network.with_exclusions(found, wanted))
+    scope = found if found is not None and not added else await network_services.read_scope(dhcp, network)
+    missing = [network] if scope is None else cluster_network.still_given_out(scope, wanted)
+    if missing:
+        raise DhcpApiError(f"DHCP scope {network} did not read back as written, without {', '.join(missing)}; retrying")
+    note = "; ".join(cluster_network.differences(scope, wanted)) or None
+    activity.logger.info("DHCP scope %s: %s, excluded %s, %s", network, "created" if found is None else "found",
+                         ", ".join(added) or "nothing more", note or "as expected")
+    return UpiDhcpScope(network=network, created=found is None, excluded=added, note=note)
 
 
 async def _cluster_credentials(cluster: str) -> tuple[spoke_api.Credentials, list[str]]:

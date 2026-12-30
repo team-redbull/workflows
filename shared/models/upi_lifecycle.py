@@ -56,13 +56,15 @@ def node_segment_type(kind: UpiClusterKind) -> SegmentType:
 class InstallerStep(str, Enum):
     """One bootstrap-installer invocation, run as one Kubernetes Job on the hub.
 
-    `prepare` = `bootstrap.py --skip-terraform --skip-argocd`: the IPs from the
-    segment, the rendered install-config / tfvars / v4InternalSubnet, the
-    ignition configs and the `*.apps` wildcard DNS record; the Job then stores
-    the cluster's admin kubeconfig and cluster-context.yaml in a Secret.
+    `prepare` = `bootstrap.py --skip-dns --skip-terraform --skip-argocd`: the IPs
+    from the segment, the rendered install-config / tfvars / v4InternalSubnet and
+    the ignition configs; the Job then stores the cluster's admin kubeconfig and
+    its addresses in a Secret.
     `install` = `bootstrap.py --skip-ignition --skip-dns --skip-argocd`:
-    `terraform apply` (the VMs and their DNS records) and bootstrap-installer's
-    own CSR approval loop. Argo CD registration is the limb's, never the Job's.
+    `terraform apply` (the VMs, their DNS records, api and api-int),
+    bootstrap-installer's own CSR approval loop, and the bootstrap's address out
+    of api and api-int. The ingress DNS records, the DHCP scope and the Argo CD
+    registration are the limb's, never the Job's.
     """
 
     PREPARE = "prepare"
@@ -191,6 +193,34 @@ class InstallerStepResult(BaseModel):
     log_tail: str = ""
 
 
+class UpiNetworkRequest(BaseModel):
+    """Which cluster's DNS records or DHCP scope: the rest is the site profile's and the prepare Job's."""
+
+    cluster: str = Field(min_length=1)
+    site: str = Field(min_length=1)
+    segment: str = Field(min_length=1)
+
+
+class UpiIngressDns(BaseModel):
+    """The ingress records, as put: `avi` has the addresses, `ingress` and `*.apps` are CNAMEs."""
+
+    names: list[str]
+    addresses: list[str]
+
+
+class UpiDhcpScope(BaseModel):
+    """The node network's DHCP scope, read back.
+
+    `created=False`: it was there, and only `excluded` (this cluster's addresses it could
+    still give out) was added to it. `note` names what else of it is not what this cluster
+    expects, or why there is none (`network` None)."""
+
+    network: str | None = None
+    created: bool = False
+    excluded: list[str] = Field(default_factory=list)
+    note: str | None = None
+
+
 class ClusterReadyRequest(BaseModel):
     """Wait until the installed cluster serves: every expected node Ready, ClusterVersion Available."""
 
@@ -266,6 +296,8 @@ class CreateUpiClusterState(BaseModel):
     # An earlier run installed the cluster: `prepared` and `installed` stay None.
     already_installed: bool | None = None
     prepared: InstallerStepResult | None = None
+    ingress_dns: UpiIngressDns | None = None
+    dhcp_scope: UpiDhcpScope | None = None
     installed: InstallerStepResult | None = None
     status: UpiClusterStatus | None = None
     argo: ArgoRegistration | None = None
@@ -311,6 +343,9 @@ class CreateUpiClusterResult(BaseModel):
     merged_sha: str | None = None
     already_installed: bool | None = None
     requested_by: str | None = None
+    # None from a run past the install before these steps existed (2026-12-29).
+    ingress_dns: UpiIngressDns | None = None
+    dhcp_scope: UpiDhcpScope | None = None
 
 
 # --- add-server-to-upi ---------------------------------------------------------------------

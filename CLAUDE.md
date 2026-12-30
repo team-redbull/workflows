@@ -2125,10 +2125,18 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
 - **create-upi-cluster: bootstrap-installer stays the ONE install implementation; the workflow
   drives it** (the operator, 2026-11-27, automating his "Creation MCE 4.20" runbook). Two Jobs per
   run, `upi-<cluster>-<prepare|install>-<run token>`, from INSTALLER_IMAGE: `prepare` =
-  `bootstrap.py --skip-terraform --skip-argocd` (configs, ignition, `*.apps` DNS; then the admin
-  kubeconfig and ONLY the node IP lists — cluster-context.yaml also holds the vCenter password — into
-  `upi-<cluster>-kubeconfig`), `install` = `--skip-ignition --skip-dns --skip-argocd` (terraform apply,
-  its "yes" prompt answered by the script, and its CSR loop). The work volume `upi-<cluster>-work`
+  `bootstrap.py --skip-dns --skip-terraform --skip-argocd` (configs, ignition; then the admin
+  kubeconfig and ONLY the cluster's addresses, `RECORDED_KEYS` — cluster-context.yaml also holds the
+  vCenter password — into `upi-<cluster>-kubeconfig`), `install` = `--skip-ignition --skip-dns
+  --skip-argocd` (terraform apply, its "yes" prompt answered by the script, its CSR loop, and the
+  bootstrap's address out of api/api-int). **DNS and DHCP between the two Jobs (2026-12-29):**
+  bootstrap-installer brings a cluster up on ANY network, so it makes only api, api-int and the node
+  records (nsupdate); what needs the hub's services is the LIMB's, before any VM and again on a re-run:
+  `ensure_upi_ingress_dns` PUTs `avi` (an A per infra node), `ingress` and `*.apps` (CNAMEs) through the
+  DNS Record Manager, and `ensure_upi_dhcp_scope` creates the node network's scope with the static
+  addresses excluded. A scope that EXISTS only gains the exclusions it lacks, never a replacement: a UPI
+  segment may be shared. The APIs are the site profile's (`dns_api_url`, `dhcp_api_url`), the tokens keys
+  of the install Secret (`dns_api_token_env: DNS_API_TOKEN` = `dns-api-token`) that no Job gets. The work volume `upi-<cluster>-work`
   holds terraform's state and is NEVER deleted; a `prepare` refuses one whose state lists resources
   (destroy first), and only past that check deletes the last attempt's openshift-install state (24 h
   certificates). A re-run of an INSTALLED cluster resumes at readiness (2026-12-27, a review: until
@@ -2218,14 +2226,15 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `main` ONLY (`hcAppset.yaml` pins `revision`/`targetRevision: main`): the scope appears only after
   the merge, the merge comes after the pipeline, and the pipeline is waiting on this run — a
   deadlock, not a slow wait. The principles it embodied still hold: git is the single source of
-  truth and Crossplane the only CREATOR/UPDATER of scopes (we never POST or PUT one), and convergence
+  truth and Crossplane the only CREATOR/UPDATER of a HOSTED cluster's scope (a UPI cluster has no
+  `Request`: create-upi-cluster makes its own), and convergence
   is judged on the EXCLUSIONS we wrote, never the DHCP API's own derived range. `get_dhcp_scope`,
   `DhcpScopeState`, `DhcpApiError` and `DHCP_API_URL` are back — for release-segment's safety net
   (next bullet), not for this wait; when provision-cluster verifies the scope after ITS merge wait
   (a follow-up), it reuses them with a bounded deadline (`git log -S dhcp_scope_ready` has the
   removed loop).
-- **release-segment gives a decommissioned cluster's segment back — and is the ONE DHCP API writer,
-  delete-only.** Decommissioning a hosted cluster is deleting its `<cluster>.yaml` from the day1
+- **release-segment gives a decommissioned cluster's segment back — and is the ONE writer of a hosted
+  cluster's DHCP scope, delete-only.** Decommissioning a hosted cluster is deleting its `<cluster>.yaml` from the day1
   repo's `main`: the ApplicationSet deletes the Application, its resources finalizer deletes the
   Crossplane `Request`, and provider-http DELETEs the scope. Nothing in that cascade releases the
   segment, so release-segment (input `cluster` + `type`, HC only) finds the Segments Manager's
@@ -2233,7 +2242,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   reads back its absence, then re-reads the owner, releases and reads back Available/no
   cluster/no type. The scope goes BEFORE the pool — a re-allocated segment must never collide with
   live leases — so a DHCP API outage holds the release back (RUNNING, retried) by design. This
-  amends "Crossplane the only writer": it remains the only CREATOR/UPDATER; release-segment DELETEs,
+  amends "Crossplane the only writer": it remains a hosted cluster's only CREATOR/UPDATER; release-segment DELETEs,
   and only once the Application and its Request are gone (a Request still alive re-POSTs the scope
   ~60s later — `DhcpScopeStillPresentError` catches the case where it already has). The DELETE needs
   a token, so the worker carries a COPY of the DHCP API's (§8). The client is

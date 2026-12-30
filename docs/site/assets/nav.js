@@ -41,7 +41,7 @@
         {
           name: "create-upi-cluster",
           href: "/upi-lifecycle/create-upi-cluster.html",
-          blurb: "a UPI cluster on vSphere (an MCE is one kind): segments, installer Jobs, Argo CD, day1"
+          blurb: "a UPI cluster on vSphere (an MCE is one kind): segments, installer Jobs, DNS and DHCP, Argo CD, day1"
         },
         {
           name: "add-server-to-upi",

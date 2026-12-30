@@ -2144,8 +2144,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   terraform "yes": a FIXED_KEYS setting changed (terraform would replace the VMs, or silently leave it
   out), ignition past 12 h without a control plane, a finished install whose API is down. Only where
   terraform made nothing is the last attempt's openshift-install state deleted (24 h certificates).
-  Same runs: the port group's template is per SITE (`vm_network_template`; a vCenter may name them by
-  path), and `dns_update_server` sends bootstrap-installer's nsupdate past the hub's CoreDNS, which
+  Same runs: ACI names a port group by its path, so bootstrap-installer (it has the vCenter login, the
+  limb does not) FINDS the one that ends in the EPG, the operator's choice over a prefix per site;
+  `vm_network_template` in a site profile is only for several that end alike. And `dns_update_server` sends bootstrap-installer's nsupdate past the hub's CoreDNS, which
   claims every in-addr.arpa zone. A re-run of an INSTALLED cluster resumes at readiness (2026-12-27, a review: until
   then `prepare` refused it, so any failure after the install stranded a working cluster): proof is
   the label `redbull.io/upi-installed=true`, which the install Job puts on the kubeconfig Secret when

@@ -39,18 +39,21 @@ installer:
       vcenter: ...
       base_domain: ...
       openshift_version: "4.22.30"                     # exactly the release in the mirror
-      vm_network_template: "tenant|app|{epg_name}"     # only if a port group is not named as its EPG
+      vsphere_insecure_skip_verify: true               # only for a self-signed vCenter
 ```
 
-- **`vm_network_template`**: how this vCenter names the port group of a segment, with the fields of
-  `vmNetworkTemplate` (`{epg_name}`, `{vlan_id}`, `{site}`, `{cluster}`), which it stands over. A
-  request's own `vm_network` wins over both.
+- **The port group needs no setting.** The Job asks the site's vCenter for the port group whose name is the
+  segment's EPG, or whose path ends in it (`tenant|app|<EPG>`, as Cisco ACI names them). None, or several,
+  stops the run at `prepare`, before any VM, with the names it found. For several, set the site's
+  `vm_network_template: "tenant|app|{epg_name}"`, with the fields of `vmNetworkTemplate`, or a request's own
+  `vm_network`. The search needs an `installer.image` of 2026-12-30 or newer; an older one takes only the
+  whole name.
 - **`dns_update_server`**: bootstrap-installer adds `api`, `api-int` and the nodes' A and PTR records with
   `nsupdate`. In a pod, `nsupdate` asks the cluster's CoreDNS which server has a zone, and CoreDNS says
   it has every `in-addr.arpa` one itself: the PTR updates go there and fail with `NOTIMP`. With this key
   they go to the server it names, one that takes dynamic updates.
-- **`vsphere_insecure_skip_verify: true`**: only for a site that uses bootstrap-installer's tag guard
-  (`vsphere_required_tag_*`) with a vCenter whose CA is not in `additional-trust-bundle.pem`.
+- **`vsphere_insecure_skip_verify: true`**: for a vCenter whose CA is not in `additional-trust-bundle.pem`.
+  Without either, the port group is not searched, and must be named whole.
 
 A `*_token_env` value names a key of the install Secret: small letters, `-` for `_`, as
 `VSPHERE_PASSWORD` is `vsphere-password`. The worker reads these two tokens and calls the APIs;

@@ -67,7 +67,7 @@ class CreateUpiClusterRequest(BaseModel):
     kind: UpiClusterKind = Field(default=UpiClusterKind.MCE, description="`mce` (MCE + INVENTORY segments, the "
                                  "day1 MCE folder) or `standalone` (a UPI segment, no day1 folder).")
     vm_network: str | None = Field(default=None, pattern=VM_NETWORK_PATTERN, description="The vSphere port group; "
-                                   "default the site profile's vm_network_template, or VM_NETWORK_TEMPLATE, filled from the "
+                                   "default the one whose name ends in the EPG of the "
                                    "allocated segment.")
     install_config: dict[str, Any] = Field(default_factory=dict, description="bootstrap-installer keys on top of "
                                            "its defaults and the site profile: node sizing (`compute_num_cpus`…, "

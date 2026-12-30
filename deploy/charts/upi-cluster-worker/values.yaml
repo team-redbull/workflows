@@ -39,11 +39,13 @@ installer:
   #     mode: HotStandby
   #     reservePercent: 5
   #     maxClientLeadTimeMinutes: 60     (the default)
-  # And two that differ per vCenter or because the Jobs run in this cluster:
-  #   vm_network_template: "tenant|app|{epg_name}"   when port group names are more than the EPG's;
-  #                                      stands over vmNetworkTemplate below
+  # And what the Jobs need because they run in this cluster, and with a self-signed vCenter:
   #   dns_update_server: <dns server>    takes the Jobs' own records (nsupdate). Without it the PTR
   #                                      ones go to this cluster's CoreDNS, which refuses them (NOTIMP)
+  #   vsphere_insecure_skip_verify: true   or vCenter's CA in additional-trust-bundle.pem: the Jobs
+  #                                      find the port group by the EPG's name in vCenter
+  # Optional: vm_network_template, over vmNetworkTemplate below, where several port groups end
+  # in the same EPG: "tenant|app|{epg_name}".
   # Only here: a request's install_config sets node sizing, IP offsets and networking.
   sites: {}
   # What every site has in common, once: image_mirrors, the APIs above, dns_servers... The
@@ -58,6 +60,7 @@ workVolume:
   storageClassName: ""
 
 # The vSphere port group from the allocated segment: {epg_name} {vlan_id} {site} {cluster}.
+# The end of its name is enough: bootstrap-installer finds "tenant|app|<EPG>" in vCenter.
 # For the sites whose profile has no vm_network_template.
 vmNetworkTemplate: "{epg_name}"
 

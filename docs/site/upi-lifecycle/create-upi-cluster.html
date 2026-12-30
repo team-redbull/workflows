@@ -180,7 +180,7 @@
   "cluster": "ocp4-prod-mce-tlv-a",       // ≤27; an MCE: ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;
   "site": "tlv",                          // Segments Manager site = site profile = day1 sites/&lt;site&gt;
   "kind": "mce",                          // or "standalone"
-  "vm_network": null,                     // default the site's vm_network_template, from the segment
+  "vm_network": null,                     // default: the port group whose name ends in the segment's EPG
   "install_config": {"compute_ip_offsets": [8, 9]},  // sizing, IP offsets, networking: the list below
   "mce_values": "imagePath: registry/ocp\n",         // kind mce only, one YAML mapping
   "requested_by": "noa"                             // in the merge request and the result

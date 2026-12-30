@@ -2137,9 +2137,17 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   addresses excluded. A scope that EXISTS only gains the exclusions it lacks, never a replacement: a UPI
   segment may be shared. The APIs are the site profile's (`dns_api_url`, `dhcp_api_url`), the tokens keys
   of the install Secret (`dns_api_token_env: DNS_API_TOKEN` = `dns-api-token`) that no Job gets. The work volume `upi-<cluster>-work`
-  holds terraform's state and is NEVER deleted; a `prepare` refuses one whose state lists resources
-  (destroy first), and only past that check deletes the last attempt's openshift-install state (24 h
-  certificates). A re-run of an INSTALLED cluster resumes at readiness (2026-12-27, a review: until
+  holds terraform's state and is NEVER deleted. **A re-run of an install that failed half way GOES ON
+  (2026-12-30, the first real runs: `prepare` refused every one, and no path led forward):** `prepare`
+  keeps the ignition configs — new ones would not fit the VMs that stand — and terraform makes the
+  rest. `resume_check.py`, whose source the Job runs, refuses what is not safe under an unread
+  terraform "yes": a FIXED_KEYS setting changed (terraform would replace the VMs, or silently leave it
+  out), ignition past 12 h without a control plane, a finished install whose API is down. Only where
+  terraform made nothing is the last attempt's openshift-install state deleted (24 h certificates).
+  Same runs: ACI names a port group by its path, so bootstrap-installer (it has the vCenter login, the
+  limb does not) FINDS the one that ends in the EPG, the operator's choice over a prefix per site;
+  `vm_network_template` in a site profile is only for several that end alike. And `dns_update_server` sends bootstrap-installer's nsupdate past the hub's CoreDNS, which
+  claims every in-addr.arpa zone. A re-run of an INSTALLED cluster resumes at readiness (2026-12-27, a review: until
   then `prepare` refused it, so any failure after the install stranded a working cluster): proof is
   the label `redbull.io/upi-installed=true`, which the install Job puts on the kubeconfig Secret when
   bootstrap-installer finished, AND the cluster's API answering — never the kubeconfig alone, the

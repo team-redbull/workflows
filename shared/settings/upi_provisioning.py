@@ -54,8 +54,8 @@ class UpiProvisioningActivitySettings(BaseSettings):
 
     # --- what the run fills in ------------------------------------------------
     # The vSphere port group a cluster's VMs attach to, from its allocated
-    # segment: `{epg_name}`, `{vlan_id}`, `{site}`, `{cluster}`. A request's own
-    # `vm_network` wins.
+    # segment: `{epg_name}`, `{vlan_id}`, `{site}`, `{cluster}`. A site profile's own
+    # `vm_network_template` stands over it, and a request's `vm_network` over both.
     vm_network_template: str = "{epg_name}"
 
     # --- Argo CD on the hub ----------------------------------------------------

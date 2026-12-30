@@ -239,7 +239,10 @@ def test_the_sites_failover_gets_the_scopes_own_relationship():
     scope = _wanted(profile=standby)
     assert scope["leaseDurationDays"] == 15
     assert scope["failover"] == {"partnerServer": "dhcp02", "mode": "HotStandby", "serverRole": "Active", "reservePercent": 5,
-                                 "loadBalancePercent": 0, "relationshipName": f"{CLUSTER.upper()}-failover"}
+                                 "loadBalancePercent": 0, "relationshipName": f"{CLUSTER.upper()}-failover",
+                                 "maxClientLeadTimeMinutes": 60}, "the API answers 422 without a lead time"
+    standby["dhcp_failover"]["maxClientLeadTimeMinutes"] = 30
+    assert _wanted(profile=standby)["failover"]["maxClientLeadTimeMinutes"] == 30
     with pytest.raises(InstallerConfigRejectedError, match="dhcp_failover"):
         _wanted(profile={**PROFILE, "dhcp_failover": {"mode": "HotStandby"}})
 

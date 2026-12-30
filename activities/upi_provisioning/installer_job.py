@@ -43,22 +43,24 @@ bootstrap-installer writes into its terraform folder (tfvars, .providers.tfrc,
 .terraform), so the script copies /app/vsphere into the work volume first and the
 cluster YAML points `terraform_dir` there.
 
-A `prepare` refuses a work volume whose terraform state still lists resources (or
-cannot be read): a cluster terraform made must be destroyed (`bootstrap.py
---destroy`) before it is prepared again, or new ignition would meet old VMs. Only
-past that check does it delete the previous attempt's openshift-install state,
-whose bootstrap certificates live 24 h.
+A `prepare` that finds things terraform made on the work volume makes no new ignition
+configs, which would not fit those VMs: resume_check.py, in the Job, says whether the
+install goes on with the old ones (an install that failed half way) or is refused. Only
+on a volume where nothing was made does it delete the previous attempt's
+openshift-install state, whose bootstrap certificates live 24 h.
 """
 
 from __future__ import annotations
 
 import hashlib
+import inspect
 import ipaddress
 import re
 from typing import Any
 
 import yaml
 
+from activities.upi_provisioning import resume_check
 from shared.exceptions import InstallerConfigRejectedError
 from shared.models.upi_lifecycle import (
     VM_NETWORK_PATTERN,
@@ -130,14 +132,14 @@ def job_name(cluster: str, step: InstallerStep, run_token: str) -> str:
 
 
 def vm_network_for(template: str, *, request: InstallerStepRequest) -> str:
-    """The vSphere port group: the request's own, else VM_NETWORK_TEMPLATE filled in."""
+    """The vSphere port group: the request's own, else the template filled in."""
     try:
         name = request.vm_network or template.format(
             epg_name=request.epg_name, vlan_id=request.vlan_id, site=request.site, cluster=request.cluster
         )
     except (KeyError, IndexError, ValueError) as err:
         raise InstallerConfigRejectedError(
-            f"VM_NETWORK_TEMPLATE {template!r} names a field it cannot have ({err}); "
+            f"the port group template {template!r} names a field it cannot have ({err}); "
             "it may use {epg_name}, {vlan_id}, {site}, {cluster}"
         ) from None
     if not re.fullmatch(VM_NETWORK_PATTERN, name):
@@ -192,27 +194,24 @@ def job_script(cluster: str, step: InstallerStep, *, csr_timeout_minutes: int) -
     ]
     if step == InstallerStep.PREPARE:
         lines += [
-            # Refuse a volume whose terraform state still lists resources, or cannot be
-            # read (see the module doc). First: a refused volume is left as it is.
-            'if [ -s "$W/terraform.tfstate" ] && ! python3 -c '
-            "'import json,sys; sys.exit(1 if json.load(open(sys.argv[1])).get(\"resources\") else 0)' "
-            '"$W/terraform.tfstate"; then',
-            '  echo "REFUSED: $W/terraform.tfstate still lists resources (or cannot be read), and no finished '
-            "install of this cluster answers at its API. If it IS installed: bring its API back"
-            f" (and, if its install Job did not finish, oc label --overwrite secret {secret} {INSTALLED_LABEL}=true),"
-            ' then run it again. If not: destroy it (bootstrap.py --destroy) before preparing it again" >&2',
-            "  exit 3",
-            "fi",
-            # A fresh openshift-install directory (its bootstrap certificates live 24 h).
-            'rm -rf "$W/install" "$W/ignition" "$W/auth"',
+            # First: a refused volume is left as it is.
+            "RESUME=0",
+            f'python3 - "$W" {q(CLUSTER_MOUNT + "/" + CLUSTER_FILE)} {q(secret)} {INSTALLED_LABEL}'
+            " <<'RESUME_CHECK' || RESUME=$?",
+            inspect.getsource(resume_check) + "RESUME_CHECK",
+            f'[ "$RESUME" = 0 ] || [ "$RESUME" = {resume_check.RESUME} ] || exit "$RESUME"',
         ]
     # A writable copy of the terraform code (and its provider mirror), fresh each step.
     lines.append('rm -rf "$W/vsphere" && cp -r /app/vsphere "$W/vsphere"')
     args = f"--config {q(CLUSTER_MOUNT + '/' + CLUSTER_FILE)} --work-dir {q(WORK_MOUNT)}"
     if step == InstallerStep.PREPARE:
         lines += [
+            'if [ "$RESUME" = 0 ]; then',
+            # A fresh openshift-install directory (its bootstrap certificates live 24 h).
+            '  rm -rf "$W/install" "$W/ignition" "$W/auth"',
             # --skip-dns: an image of before 2026-12-29 would ask the old *.apps service.
-            f"python3 bootstrap.py {args} --skip-dns --skip-terraform --skip-argocd",
+            f"  python3 bootstrap.py {args} --skip-dns --skip-terraform --skip-argocd",
+            "fi",
             # The admin kubeconfig and the cluster's addresses, for the limb.
             'KC=""',
             'for f in "$W/auth/kubeconfig" "$W/install/auth/kubeconfig" "$W/ignition/auth/kubeconfig"; do',
@@ -235,7 +234,7 @@ def job_script(cluster: str, step: InstallerStep, *, csr_timeout_minutes: int) -
             f"printf 'yes\\n' | python3 bootstrap.py {args} --skip-ignition --skip-dns --skip-argocd"
             f" --csr-timeout {int(csr_timeout_minutes)}",
             # The proof a later run resumes on. The VMs stand either way, so a hub API
-            # that stays down does not fail the Job: that run is then refused by prepare.
+            # that stays down does not fail the Job: that run then resumes, with nothing to make.
             "for i in 1 2 3 4 5; do",
             f"  if oc label --overwrite secret {q(secret)} {INSTALLED_LABEL}=true; then exit 0; fi",
             "  sleep 10",

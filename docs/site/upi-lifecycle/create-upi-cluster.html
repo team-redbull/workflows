@@ -96,7 +96,7 @@
             <h3>run_installer_step(prepare) — a Job on the hub</h3>
             <span class="phase">phase <b>preparing</b></span>
           </div>
-          <p>The upi-cluster-worker writes the cluster's work volume (<code>upi-&lt;cluster&gt;-work</code>, kept for ever: terraform's state), its cluster YAML (<code>upi-&lt;cluster&gt;-config</code>: your <code>install_config</code> plus the run's keys — segment, VLAN, port group) and the Job <code>upi-&lt;cluster&gt;-prepare-&lt;token&gt;</code> running <b>bootstrap-installer</b> (<code>bootstrap.py --skip-dns --skip-terraform --skip-argocd</code>): the IPs from the segment (infra .1–.3, masters .4–.6, bootstrap .7, gateway .254 unless the site profile says otherwise), install-config, the v4InternalSubnet CR and the ignition configs. The Job then stores the admin kubeconfig and the cluster's addresses in <code>upi-&lt;cluster&gt;-kubeconfig</code>. The pull secret, the SSH key and the optional trust bundle of the install Secret are mounted at the fixed paths bootstrap-installer reads. A volume whose terraform state still lists VMs is <b>refused</b> and left as it is — destroy the cluster first; otherwise the last attempt's openshift-install state is deleted (its certificates live 24 h). A <code>*.apps</code> record the DNS API refused fails the Job: without it the cluster would never become Available.</p>
+          <p>The upi-cluster-worker writes the cluster's work volume (<code>upi-&lt;cluster&gt;-work</code>, kept for ever: terraform's state), its cluster YAML (<code>upi-&lt;cluster&gt;-config</code>: your <code>install_config</code> plus the run's keys — segment, VLAN, port group) and the Job <code>upi-&lt;cluster&gt;-prepare-&lt;token&gt;</code> running <b>bootstrap-installer</b> (<code>bootstrap.py --skip-dns --skip-terraform --skip-argocd</code>): the IPs from the segment (infra .1–.3, masters .4–.6, bootstrap .7, gateway .254 unless the site profile says otherwise), install-config, the v4InternalSubnet CR and the ignition configs. The Job then stores the admin kubeconfig and the cluster's addresses in <code>upi-&lt;cluster&gt;-kubeconfig</code>. The pull secret, the SSH key and the optional trust bundle of the install Secret are mounted at the fixed paths bootstrap-installer reads. On a volume where terraform already made something, the ignition configs are kept and the install goes on (<a href="#rerun">Run it again</a>); otherwise the last attempt's openshift-install state is deleted (its certificates live 24 h).</p>
           <div class="calls"><div class="call nxt"><span class="verb">K8S</span><span class="path">PVC, ConfigMap, Job in the worker's namespace · the Job polled every 15 s, heartbeating</span></div></div>
         </div>
       </div>
@@ -180,7 +180,7 @@
   "cluster": "ocp4-prod-mce-tlv-a",       // ≤27; an MCE: ocp4-&lt;lifecycle&gt;-mce-&lt;site&gt;-&lt;id&gt;
   "site": "tlv",                          // Segments Manager site = site profile = day1 sites/&lt;site&gt;
   "kind": "mce",                          // or "standalone"
-  "vm_network": null,                     // default VM_NETWORK_TEMPLATE from the segment
+  "vm_network": null,                     // default: the port group whose name ends in the segment's EPG
   "install_config": {"compute_ip_offsets": [8, 9]},  // sizing, IP offsets, networking: the list below
   "mce_values": "imagePath: registry/ocp\n",         // kind mce only, one YAML mapping
   "requested_by": "noa"                             // in the merge request and the result
@@ -205,7 +205,7 @@ while the run goes is a 409. The API has no auth: this route creates VMs.</p>
     <ul>
 <li><code>AllocateSegmentFailedError</code> / <code>AllocateSegmentAlreadyRunningError</code> — the child's own type in the message.</li>
 <li><code>InstallerConfigRejectedError</code> — an <code>install_config</code> key that may not be set, a site with no profile in the sites ConfigMap, a key missing from the install Secret, a site without <code>dns_api_url</code> or <code>dhcp_api_url</code> or their tokens, or an installed cluster whose nodes are not in this run's segment (another <code>kind</code> or <code>site</code> than it was built with).</li>
-<li><code>InstallerJobFailedError</code> — a Job failed; its last log lines are in the message. Read the Job's log, fix, destroy what terraform made if the install failed, start again. Also a Job a person deleted while the run watched it (never made again by the same run), and a Job whose pod did not start in 15 minutes (an image it cannot pull, a volume it cannot mount, no node; at once for a wrong image name or container config): fix it and delete that Job, or the next run waits for it.</li>
+<li><code>InstallerJobFailedError</code> — a Job failed; its last log lines are in the message. Read the Job's log, fix, start again: an install that failed half way goes on. Also a Job a person deleted while the run watched it (never made again by the same run), and a Job whose pod did not start in 15 minutes (an image it cannot pull, a volume it cannot mount, no node; at once for a wrong image name or container config): fix it and delete that Job, or the next run waits for it.</li>
 <li><code>DnsApiAuthError</code>, <code>DnsRecordRejectedError</code>, <code>DhcpApiAuthError</code>, <code>DhcpScopeInvalidError</code> — the DNS or DHCP API refused the token (401/403) or the request (400/404/422), its words in the message. No VM was made: fix it and start again. Anything else it answers is retried.</li>
 <li><code>UpiClusterNotReadyError</code> — 2 h after the install, a node not Ready or ClusterVersion not Available: named. Once the cluster's API answers, run it again: it resumes at this wait.</li>
 <li><code>UpiClusterAccessError</code>, <code>HubAccessError</code> — a missing kubeconfig Secret, a 403, a TLS failure.</li>
@@ -225,10 +225,13 @@ checked again, and the run goes on at readiness, then Argo CD, then day1 — so 
 costs a re-run, never the cluster. The result says <code>already_installed: true</code>. Past the merge it finds the folder at
 <code>main</code> and opens nothing.</li>
 <li><b>Its Job is still running</b>: the new run waits for it, then decides.</li>
-<li><b>Anything else</b>: <b>new Jobs</b> (the run's token is in their names), and <code>prepare</code> refuses a work volume whose
-terraform state still lists VMs. A failed install is destroyed first (<code>bootstrap.py --destroy</code> against that volume).
-A cluster that did install but whose Job never said so (killed at its deadline) is taken over after a person labels its
-Secret: <code>oc label --overwrite secret upi-&lt;cluster&gt;-kubeconfig redbull.io/upi-installed=true</code>.</li>
+<li><b>Its install failed half way</b>, or was killed at its deadline: <b>new Jobs</b> (the run's token is in their names) go on
+with it. <code>prepare</code> keeps the ignition configs, which the VMs that stand were made from, and terraform makes what is
+missing. What the VMs do not carry may be corrected in between: the port group, <code>dns_update_server</code>, credentials, sizes.</li>
+<li><b>Refused</b>, in <code>prepare</code>'s log and with the volume left as it is, when that is not safe: a setting the VMs carry changed
+(addresses, version, template, mirrors, network, time servers), the ignition configs are over 12 hours old and the control
+plane never came up, the install finished but the API does not answer, or terraform's state cannot be read. Destroy it first
+(<code>bootstrap.py --destroy</code> against that volume).</li>
 </ul>
 <div class="panel warn"><h3>Not this run's</h3><p>The bootstrap VM is not removed (bootstrap-installer has no step for
 it). Workers are added by <a href="/upi-lifecycle/add-server-to-upi.html">add-server-to-upi</a>. Nothing is ever

@@ -1900,10 +1900,9 @@ class InstallerJobFailedError(OrchestratorError):
     """A bootstrap-installer Job (prepare or install) ended Failed, or ran past its
     activeDeadlineSeconds. The message carries the last lines of its log, bounded.
     Deterministic for this run: the Job is not started again by a retry (its name is
-    the run's). A person reads the log, fixes the cause — and, after a failed
-    `install`, destroys what terraform made — then starts the cluster again: the new
-    run makes new Jobs, and its `prepare` refuses a work volume whose terraform state
-    still holds resources."""
+    the run's). A person reads the log, fixes the cause and starts the cluster again:
+    the new run makes new Jobs, and after a failed `install` goes on with what terraform
+    made — or its `prepare` says why it cannot, and that it must be destroyed first."""
 
 
 class HubApiError(OrchestratorError):
